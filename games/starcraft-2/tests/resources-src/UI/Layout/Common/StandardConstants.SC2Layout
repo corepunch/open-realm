@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<Desc>
+    <Constant name="GlueButtonWidth" val="300"/>
+    <Constant name="GlueButtonHeight" val="60"/>
+    <Constant name="GlueButtonGap" val="8"/>
+</Desc>

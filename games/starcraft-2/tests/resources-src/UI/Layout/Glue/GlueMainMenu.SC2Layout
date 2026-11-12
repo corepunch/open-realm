@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<Desc>
+    <Frame type="Frame" name="GlueMainMenu">
+        <Anchor relative="$parent"/>
+
+        <Frame type="Image" name="BackgroundImage">
+            <Anchor relative="$parent"/>
+        </Frame>
+
+        <Frame type="Button" name="CampaignButton" template="GlueButton">
+            <Anchor side="Top" relative="$parent" pos="Mid" offset="-100"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Frame type="Label" name="ButtonLabel">
+                <Anchor relative="$parent"/>
+            </Frame>
+        </Frame>
+
+        <Frame type="Button" name="CustomButton" template="GlueButton">
+            <Anchor side="Top" relative="$parent/CampaignButton" pos="Max" offset="#GlueButtonGap"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Frame type="Label" name="ButtonLabel">
+                <Anchor relative="$parent"/>
+            </Frame>
+        </Frame>
+
+        <Frame type="Button" name="OptionsButton" template="GlueButton">
+            <Anchor side="Top" relative="$parent/CustomButton" pos="Max" offset="#GlueButtonGap"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Frame type="Label" name="ButtonLabel">
+                <Anchor relative="$parent"/>
+            </Frame>
+        </Frame>
+
+        <Frame type="Button" name="QuitButton" template="GlueButton">
+            <Anchor side="Top" relative="$parent/OptionsButton" pos="Max" offset="#GlueButtonGap"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Frame type="Label" name="ButtonLabel">
+                <Anchor relative="$parent"/>
+            </Frame>
+        </Frame>
+    </Frame>
+</Desc>

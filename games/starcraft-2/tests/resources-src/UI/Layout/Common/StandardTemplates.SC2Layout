@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<Desc>
+    <Frame type="Button" name="GlueButton">
+        <Width val="#GlueButtonWidth"/>
+        <Height val="#GlueButtonHeight"/>
+        <AcceptsMouse val="true"/>
+        <Frame type="Image" name="NormalImage">
+            <Anchor relative="$parent"/>
+        </Frame>
+        <Frame type="Label" name="ButtonLabel">
+            <Anchor relative="$parent"/>
+        </Frame>
+    </Frame>
+</Desc>

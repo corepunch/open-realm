@@ -443,6 +443,38 @@ TEST(sc2_layout, layout_find_by_type) {
 }
 
 
+/* ---- Test: SC2_LayoutBuildMainMenu loads glue frames ---- */
+TEST(sc2_layout, layout_build_main_menu) {
+    setup_sc2_layout_tests();
+
+    T_ASSERT(SC2_LayoutBuildMainMenu());
+
+    uint32_t count = 0;
+    sc2BaseFrame_t *frames = SC2_LayoutGetFrames(&count);
+    (void)frames;
+    T_ASSERT(count >= 6);
+
+    sc2BaseFrame_t *root = SC2_LayoutFindFrameByName("GlueMainMenu");
+    T_NOT_NULL(root);
+    T_EQ(root->parent_index, (uint32_t)-1);
+
+    sc2BaseFrame_t *campaign = SC2_LayoutFindFrameByName("CampaignButton");
+    sc2BaseFrame_t *custom   = SC2_LayoutFindFrameByName("CustomButton");
+    sc2BaseFrame_t *options  = SC2_LayoutFindFrameByName("OptionsButton");
+    sc2BaseFrame_t *quit     = SC2_LayoutFindFrameByName("QuitButton");
+    T_NOT_NULL(campaign);
+    T_NOT_NULL(custom);
+    T_NOT_NULL(options);
+    T_NOT_NULL(quit);
+
+    T_FEQ(campaign->size.width, 300.0f, 0.01f);
+    T_FEQ(campaign->size.height, 60.0f, 0.01f);
+    T_FEQ(custom->size.width, 300.0f, 0.01f);
+    T_FEQ(quit->size.width, 300.0f, 0.01f);
+
+    SC2_LayoutShutdown();
+}
+
 /* Native console cameras survive flattening and partial template overrides, including explicit zeroes. */
 TEST(sc2_layout, model_camera_payload) {
     setup_sc2_layout_tests(); SC2_LayoutInit();
