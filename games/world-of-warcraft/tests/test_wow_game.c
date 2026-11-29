@@ -44,6 +44,7 @@ static bool test_worldmap_fixture;
 static bool test_landmarks_fixture;
 static edict_t *test_quest_giver;
 static bool test_vendor_fixture;
+static bool test_no_spawn_fixture;
 static bool test_worldmap_many_zones;
 static bool test_subzone_terrain;
 static uint32_t test_game_time;
@@ -164,7 +165,7 @@ static handle_t make_map_dbc(uint32_t *size_out) {
     uint32_t map_name = add_string(strings, &cursor, "Azeroth");
     uint32_t title = add_string(strings, &cursor, "Elwynn Test");
 
-    putfield(record, 0, test_vendor_fixture ? 0 : 1);
+    putfield(record, 0, test_no_spawn_fixture ? 50000 : test_vendor_fixture ? 0 : 1);
     putfield(record, 1, map_name);
     putfield(record, 3, title);
     putfield(record, 4, 42);
@@ -638,6 +639,7 @@ static void reset_test_state(void) {
     test_landmarks_fixture = false;
     test_quest_giver = NULL;
     test_vendor_fixture = false;
+    test_no_spawn_fixture = false;
     test_worldmap_many_zones = false;
     test_subzone_terrain = false;
     test_game_time = 0;
@@ -3830,6 +3832,75 @@ TEST(wow_game, character_progress_survives_logout_and_isolated_by_id) {
     T_EQ(client->inventory[3].count, 2); T_EQ(client->bank[0].count, 2);
     T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 77);
     game->Shutdown();
+}
+
+static bool test_save_bytes_equal(char const *a_path, char const *b_path) {
+    FILE *a = fopen(a_path, "rb"), *b = fopen(b_path, "rb");
+    bool equal = false;
+    if (a && b) {
+        unsigned char a_bytes[4096], b_bytes[4096];
+        for (;;) {
+            size_t n = fread(a_bytes, 1, sizeof(a_bytes), a);
+            size_t m = fread(b_bytes, 1, sizeof(b_bytes), b);
+            if (n != m || memcmp(a_bytes, b_bytes, n) != 0) break;
+            if (n < sizeof(a_bytes)) {
+                equal = !ferror(a) && !ferror(b) && feof(a) && feof(b);
+                break;
+            }
+        }
+    }
+    if (a) fclose(a);
+    if (b) fclose(b);
+    return equal;
+}
+
+TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {
+    static char const map[] = "World/Maps/Azeroth/Azeroth.wdt";
+    static char const incoming[] = "\\race\\Orc\\sex\\Male\\class\\1\\charid\\2000000000000002";
+    static char const outgoing[] = "\\race\\Orc\\sex\\Male\\class\\1\\charid\\2000000000000001";
+    char path[512], reference[512];
+    wowClient_t source = {0};
+    wowEntityLocal_t progression = { .copper = 625, .experience = 901 };
+    test_save_path("wow-character-2000000000000002.sav", path, sizeof(path));
+    test_save_path("character-before-failed-spawn.sav", reference, sizeof(reference));
+    source.inventory[0] = (wowHudIcon_t){ .icon = "potion", .name = "Potion", .count = 3, .item_id = 118 };
+    T_ASSERT(Wow_CharacterSavePath(reference, &source, &progression));
+
+    /* Both a first load and a switch from another character can reach the
+     * real game spawn selection after the collision map loads successfully. */
+    for (unsigned switching = 0; switching < 2; switching++) {
+        struct game_export *game = init_game();
+        T_ASSERT(Wow_CharacterSavePath(path, &source, &progression));
+        if (switching) {
+            snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", outgoing);
+            T_ASSERT(game->LoadMap(map));
+            Wow_EntityLocal(&wow_edicts[0])->copper = 777;
+        }
+        snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", incoming);
+        test_no_spawn_fixture = true;
+        uint32_t clears_before = test_clear_world_calls;
+        T_ASSERT(!game->LoadMap(map));
+        T_EQ(CM_WowGetMapId(), 50000);
+        T_EQ(test_clear_world_calls, clears_before + 1);
+        game->Shutdown(); /* Same game hook SV_Shutdown calls on a failed load. */
+        T_ASSERT(test_save_bytes_equal(path, reference));
+
+        game = init_game();
+        snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", incoming);
+        T_ASSERT(game->LoadMap(map));
+        T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 625);
+        T_EQ(Wow_EntityLocal(&wow_edicts[0])->experience, 901);
+        T_EQ(wow_clients[0].inventory[0].item_id, 118);
+        T_EQ(wow_clients[0].inventory[0].count, 3);
+        if (switching) {
+            snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", outgoing);
+            T_ASSERT(game->LoadMap(map));
+            T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 777);
+        }
+        game->Shutdown();
+    }
+    remove(path);
+    remove(reference);
 }
 
 TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {

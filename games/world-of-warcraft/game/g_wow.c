@@ -1515,11 +1515,11 @@ uint32_t Wow_GetPlayerClass(void) {
 /* Character progress is keyed by the opaque ID supplied by character select.
  * No selected ID means transient development/preview sessions. */
 static char wow_character_id[17], wow_character_path[1024];
-static bool wow_character_started, wow_character_save_blocked, wow_character_same;
+static bool wow_character_ready, wow_character_save_blocked, wow_character_same;
 static uint32_t wow_character_copper, wow_character_xp;
 
 static bool Wow_CharacterFlush(void) {
-    if (!wow_character_started || !wow_character_path[0] || wow_character_save_blocked) return true;
+    if (!wow_character_ready || !wow_character_path[0] || wow_character_save_blocked) return true;
     if (!Wow_CharacterSavePath(wow_character_path, &wow_clients[0], &wow_entity_locals[0])) {
         fprintf(stderr, "WoW: could not save character progress\n");
         return false;
@@ -1537,8 +1537,11 @@ static bool Wow_CharacterPrepare(void) {
             if (!((id[i] >= '0' && id[i] <= '9') || (id[i] >= 'a' && id[i] <= 'f'))) valid = false;
         if (valid) memcpy(next, id, 16);
     }
-    wow_character_same = wow_character_started && !strcmp(next, wow_character_id);
+    wow_character_same = wow_character_ready && !strcmp(next, wow_character_id);
     if (!Wow_CharacterFlush() && !wow_character_same) return false;
+    /* The outgoing session is checkpointed. Shutdown after a failed spawn
+     * must not flush again until the incoming player state has been restored. */
+    wow_character_ready = false;
     if (wow_character_same) {
         wow_character_copper = wow_entity_locals[0].copper;
         wow_character_xp = wow_entity_locals[0].experience;
@@ -1552,7 +1555,6 @@ static bool Wow_CharacterPrepare(void) {
         gi.SavePath(rel, path, sizeof(path));
     }
     snprintf(wow_character_path, sizeof(wow_character_path), "%s", path);
-    wow_character_started = true;
     return true;
 }
 
@@ -1568,6 +1570,7 @@ static void Wow_CharacterFinish(edict_t *ent) {
             wow_character_save_blocked = true;
         }
     }
+    wow_character_ready = true;
     Wow_UpdatePlayerHud(ent);
 }
 
@@ -1647,7 +1650,7 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
 }
 
 static void Wow_Init(void) {
-    wow_character_started = wow_character_save_blocked = false;
+    wow_character_ready = wow_character_save_blocked = false;
     wow_character_id[0] = wow_character_path[0] = 0;
     memset(wow_edicts, 0, sizeof(wow_edicts));
     memset(wow_entity_locals, 0, sizeof(wow_entity_locals));
