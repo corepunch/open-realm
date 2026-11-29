@@ -408,22 +408,20 @@ uses Restart/Load/Quit Mission for the supported single-player defeat subset, us
 victory, and routes those executable actions through game/session boundaries. Observer continuation remains deferred
 until observer-on-death simulation policy exists.
 
-End-of-session operations cross `gi.MenuAction` instead of making the WC3 HUD own client teardown:
+End-of-session operations cross the typed `gi.RequestSession` boundary rather than making the WC3 HUD own teardown:
 
 ```text
 JASS / result UI
   -> G_RequestEndGame / G_RequestChangeLevel / G_RequestRestartGame
-      -> gi.MenuAction
-          -> client MenuAction (copy/defer request)
-              -> next CL_Frame after SV_Frame returns
-                  -> frontend menu or SV_Map
+     -> server copies and defers request
+        -> listen host drains after SV_Frame and optional cinematics
+           OR dedicated server drains map/zone requests at its frame boundary
+        -> server executes the authoritative transition
 ```
 
-`gi.MenuAction` is deliberately a deferred session boundary. A JASS native such as `ChangeLevel` can run while the
-old map's VM is still on the C stack; calling `SV_Map` inline from that native destroys/reinitializes map-owned state
-under the active VM. `MenuAction` therefore copies the resolved map/menu argument and `CL_Frame` consumes it only
-after the enclosing `SV_Frame` has returned. Keep `CustomVictoryOkBJ` itself synchronous so its `PauseGame(false)`
-executes, but keep the actual world replacement deferred.
+A native such as `ChangeLevel` can run with the old map's VM on the C stack. Keep the actual world replacement
+deferred so it cannot tear down that VM inline. Keep `CustomVictoryOkBJ` itself synchronous so its
+`PauseGame(false)` executes. See the [engine session lifecycle](../../../architecture/runtime.md#command-line-arguments).
 
 `EndGame(doScoreScreen)` returns single-player campaign maps to the campaign selector and other sessions to the main
 menu, consuming an explicit `ForceCampaignSelectScreen` request as well. When score presentation is requested, the

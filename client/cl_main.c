@@ -51,23 +51,8 @@ static uint32_t cl_connect_attempt;
 
 uint32_t CL_RealTime(void) { return cl_realtime; }
 
-typedef enum {
-    CL_MENU_ACTION_NONE,
-    CL_MENU_ACTION_MAP,
-    CL_MENU_ACTION_LEVEL,
-    CL_MENU_ACTION_MENU,
-    CL_MENU_ACTION_LOAD,
-    CL_MENU_ACTION_SCRIPT_LOAD,
-    CL_MENU_ACTION_QUIT,
-} clMenuActionType_t;
-
-typedef struct {
-    clMenuActionType_t type;
-    PATHSTR arg;
-} clPendingMenuAction_t;
-
-static clPendingMenuAction_t cl_pending_menu_action;
-static clPendingMenuAction_t cl_movie_deferred_action;
+static sessionRequest_t cl_pending_menu_action;
+static sessionRequest_t cl_movie_deferred_action;
 /* Queued in authored order: scripts can request a movie followed by a model
  * scene (or vice versa) before the same deferred map transition. */
 #define CL_MAX_QUEUED_CINEMATICS 8 // scenes; bounds deferred model and movie presentation until transition completion
@@ -711,36 +696,32 @@ static void CL_Disconnect_f(void) {
     if (host) SV_Shutdown();
 }
 
-/* Game modules request session-boundary actions through gi.MenuAction while
- * their simulation/JASS call stack may still be active.  Never tear down or
- * replace the current world inline from that callback.  Copy the request and
- * execute it from the following client frame, after SV_Frame has returned. */
+/* A local front-end action shares the deferred transition path with server
+ * requests. Do not replace or tear down the world inline. */
 void MenuAction(cstring_t action, cstring_t arg) {
-    clPendingMenuAction_t pending = { 0 };
+    sessionRequest_t pending = { 0 };
 
     if (!action || !*action) return;
     if (!strcmp(action, "map")) {
         if (!arg || !*arg) return;
         if (!Com_ResolveMapArgument(arg, pending.arg, sizeof(pending.arg))) return;
-        pending.type = CL_MENU_ACTION_MAP;
+        pending.type = SESSION_MAP;
     } else if (!strcmp(action, "level")) {
         if (!arg || !*arg) return;
         if (!Com_ResolveMapArgument(arg, pending.arg, sizeof(pending.arg))) return;
-        pending.type = CL_MENU_ACTION_LEVEL;
+        pending.type = SESSION_LEVEL;
     } else if (!strcmp(action, "menu")) {
-        pending.type = CL_MENU_ACTION_MENU;
+        pending.type = SESSION_MENU;
         if (arg && *arg) strlcpy(pending.arg, arg, sizeof(pending.arg));
     } else if (!strcmp(action, "load") || !strcmp(action, "scriptload")) {
         if (!arg || !*arg || strlen(arg) >= sizeof(pending.arg)) return;
-        pending.type = !strcmp(action, "scriptload") ? CL_MENU_ACTION_SCRIPT_LOAD : CL_MENU_ACTION_LOAD;
+        pending.type = !strcmp(action, "scriptload") ? SESSION_SCRIPT_LOAD : SESSION_LOAD;
         strlcpy(pending.arg, arg, sizeof(pending.arg));
-    } else if (!strcmp(action, "quit")) {
-        pending.type = CL_MENU_ACTION_QUIT;
     } else {
         return;
     }
 
-    if (cl_pending_menu_action.type != CL_MENU_ACTION_NONE) {
+    if (cl_pending_menu_action.type != SESSION_NONE) {
         fprintf(stderr, "MenuAction: replacing pending session action %u with %u\n",
                 (unsigned)cl_pending_menu_action.type, (unsigned)pending.type);
     }
@@ -759,8 +740,8 @@ static void CL_QueueCinematic(cstring_t path, bool model) {
     cl_cinematic_queue_count++;
 }
 
-void CL_QueueMovie(cstring_t path) { CL_QueueCinematic(path, false); }
-void CL_QueueModelCinematic(cstring_t path) { CL_QueueCinematic(path, true); }
+static void CL_QueueMovie(cstring_t path) { CL_QueueCinematic(path, false); }
+static void CL_QueueModelCinematic(cstring_t path) { CL_QueueCinematic(path, true); }
 
 /* The client owns the session pause and deferred transition. A presentation
  * renderer may only start/stop its own asset, never change the game session. */
@@ -854,14 +835,42 @@ TEST(client_cinematic, queue_capacity_never_discards_existing_scenes) {
 }
 #endif
 
+/* Serial prepare runs after the previous server tick has finished. Rendering
+ * may overlap the server worker, so it must never consume this mailbox. */
+static void CL_TakeServerSessionRequests(void) {
+    sessionRequest_t request;
+    while (SV_TakeSessionPresentation(&request)) {
+        switch (request.type) {
+        case SESSION_MOVIE:
+            CL_QueueMovie(request.arg);
+            break;
+        case SESSION_MODEL_CINEMATIC:
+            CL_QueueModelCinematic(request.arg);
+            break;
+        case SESSION_SAVE_SIDECAR:
+            if (!CL_ControlGroupsSave(request.arg))
+                fprintf(stderr, "save: could not persist local control groups\n");
+            break;
+        default:
+            break;
+        }
+    }
+    if (SV_TakeSessionTransition(&request)) cl_pending_menu_action = request;
+}
+
+static void CL_PrepareSessionMap(cstring_t map) {
+    CL_SetGameplayBindings();
+    CL_BeginLoadingMap(map);
+}
+
 static void CL_ProcessPendingMenuAction(void) {
-    clPendingMenuAction_t pending;
+    sessionRequest_t pending;
 
     if (CL_MovieActive()) return;
     if (cl_cinematic_paused) {
         /* The previous scene completed/skipped. Keep the simulation frozen
          * while the next queued scene starts; execute transition only at EOF. */
-        bool transition_pending = cl_movie_deferred_action.type != CL_MENU_ACTION_NONE;
+        bool transition_pending = cl_movie_deferred_action.type != SESSION_NONE;
         if (CL_CanStartCinematic(transition_pending) &&
             CL_StartNextCinematic(transition_pending)) return;
         pending = cl_movie_deferred_action;
@@ -869,9 +878,9 @@ static void CL_ProcessPendingMenuAction(void) {
         cl_cinematic_paused = false;
         if (SV_IsActive()) SV_SetPaused(cl_cinematic_previous_pause);
         cl_cinematic_previous_pause = false;
-        if (pending.type != CL_MENU_ACTION_NONE) goto execute;
+        if (pending.type != SESSION_NONE) goto execute;
     }
-    if (!CL_CanStartCinematic(cl_pending_menu_action.type != CL_MENU_ACTION_NONE)) return;
+    if (!CL_CanStartCinematic(cl_pending_menu_action.type != SESSION_NONE)) return;
 
     pending = cl_pending_menu_action;
     memset(&cl_pending_menu_action, 0, sizeof(cl_pending_menu_action));
@@ -880,7 +889,7 @@ static void CL_ProcessPendingMenuAction(void) {
         cl_cinematic_paused = true;
         cl_cinematic_previous_pause = SV_IsActive() && Cvar_Integer("paused", 0) != 0;
         if (SV_IsActive()) SV_SetPaused(true);
-        if (CL_StartNextCinematic(pending.type != CL_MENU_ACTION_NONE)) return;
+        if (CL_StartNextCinematic(pending.type != SESSION_NONE)) return;
         /* Every queued asset failed. Restore the original scheduler state and
          * perform the authored transition rather than freezing the campaign. */
         if (SV_IsActive()) SV_SetPaused(cl_cinematic_previous_pause);
@@ -891,62 +900,58 @@ static void CL_ProcessPendingMenuAction(void) {
     }
 execute:
     switch (pending.type) {
-    case CL_MENU_ACTION_MAP:
-        /* A map selected by the user starts a fresh untrusted-map save scope.
-         * JASS ChangeLevel uses "level" to retain its current campaign scope. */
-        FS_ResetScriptSaveScope();
-        /* fallthrough */
-    case CL_MENU_ACTION_LEVEL:
-        CL_SetGameplayBindings();
-        CL_BeginLoadingMap(pending.arg);
-        SV_Map(pending.arg);
-        if (SV_IsActive()) CL_SetLoadingProgress(0.05f);
+    case SESSION_MAP:
+    case SESSION_LEVEL:
+        if (SV_ExecuteSessionTransition(&pending, CL_PrepareSessionMap))
+            CL_SetLoadingProgress(0.05f);
         break;
-    case CL_MENU_ACTION_MENU:
-        /* Returning from a world is a session boundary, not an in-place menu
-         * navigation.  Shut the client/server world down first, then rebuild
-         * the menu after clearing the map asset scope so FDF/model state is
-         * valid again even after a runtime menu restart. */
+    case SESSION_MENU:
         CL_DisconnectInternal("Game ended.", false, false);
-        SV_Shutdown();
-        /* Workspace cleanup now removes files: finish game shutdown first. */
-        FS_ResetScriptSaveScope();
+        SV_ExecuteSessionTransition(&pending, NULL);
         CL_RebuildMenu(pending.arg[0] ? pending.arg : "menu_main");
         break;
-    case CL_MENU_ACTION_LOAD: {
-        PATHSTR map;
-        /* Do not delete the running campaign workspace when the named save
-         * is missing or has an unreadable map identity. Restoration itself
-         * starts a fresh scope after this validation succeeds. */
-        if (!SV_GetSaveMap(pending.arg, map, sizeof(map))) break;
-        /* Only a player-selected manual save may reauthorize its original
-         * private campaign storage. Missing/stale bindings leave a new scope. */
-        FS_RestoreScriptSaveScope(pending.arg);
-        CL_SetGameplayBindings();
-        CL_BeginLoadingMap(map);
-        if (SV_LoadGame(pending.arg, map)) CL_ControlGroupsLoad(pending.arg);
+    case SESSION_LOAD:
+        if (SV_ExecuteSessionTransition(&pending, CL_PrepareSessionMap))
+            CL_ControlGroupsLoad(pending.arg);
         break;
-    }
-    case CL_MENU_ACTION_SCRIPT_LOAD: {
-        PATHSTR map;
-        /* Unlike a player-selected load, retain the active campaign's private
-         * script storage. Never forward these names to the manual-save path. */
-        if (!SV_GetScriptSaveMap(pending.arg, map, sizeof(map))) break;
-        CL_SetGameplayBindings();
-        CL_BeginLoadingMap(map);
-        if (!SV_LoadScriptGame(pending.arg, map))
+    case SESSION_SCRIPT_LOAD:
+        if (!SV_ExecuteSessionTransition(&pending, CL_PrepareSessionMap))
             fprintf(stderr, "script load: failed to restore zone %s\n", pending.arg);
         break;
-    }
-    case CL_MENU_ACTION_QUIT:
-        CL_Quit_f();
-        break;
-    case CL_MENU_ACTION_NONE:
+    default:
         break;
     }
 }
 
 #ifdef BZ_TESTS
+TEST(client_cinematic, listen_handoff_preserves_model_before_movie_and_level) {
+    PATHSTR path;
+    bool model;
+    int const dedicated = Cvar_Integer("dedicated", 0);
+    /* The in-engine test host sets dedicated when running headlessly. This
+     * fixture drives its listen inbox, not the renderer or decoder. */
+    Cvar_Set("dedicated", "0");
+    cl_cinematic_queue_count = 0;
+    cl_pending_menu_action.type = SESSION_NONE;
+    SV_RequestSession(SESSION_MOVIE, "Movies/Ending.mpq");
+    SV_RequestSession(SESSION_MODEL_CINEMATIC, "Ending.mdl");
+    SV_RequestSession(SESSION_LEVEL, "Maps\\Campaign\\Human02.w3m");
+    T_EQ(cl_cinematic_queue_count, 0);
+    T_EQ(cl_pending_menu_action.type, SESSION_NONE);
+
+    CL_TakeServerSessionRequests();
+    T_EQ(cl_pending_menu_action.type, SESSION_LEVEL);
+    T_STREQ(cl_pending_menu_action.arg, "Maps\\Campaign\\Human02.w3m");
+    T_ASSERT(CL_PopCinematic(path, &model, false));
+    T_ASSERT(model); T_STREQ(path, "Ending.mdl");
+    T_ASSERT(!CL_PopCinematic(path, &model, false));
+    T_ASSERT(CL_PopCinematic(path, &model, true));
+    T_ASSERT(!model); T_STREQ(path, "Movies/Ending.mpq");
+    T_ASSERT(!CL_PopCinematic(path, &model, true));
+    cl_pending_menu_action.type = SESSION_NONE;
+    Cvar_Set("dedicated", dedicated ? "1" : "0");
+}
+
 TEST(client_loading, server_worker_requires_completed_client_activation) {
     connstate_t const saved_state = cls.state;
     bool const saved_prepped = cl.refresh_prepped, saved_precache = cl.precache_ready;
@@ -1022,7 +1027,7 @@ TEST(client_session, menu_action_map_is_deferred_until_client_frame) {
 
     MenuAction("map", "Maps\\Campaign\\Human02.w3m");
 
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_MAP);
+    T_EQ(cl_pending_menu_action.type, SESSION_MAP);
     T_STREQ(cl_pending_menu_action.arg, "Maps\\Campaign\\Human02.w3m");
 
     /* Do not call CL_ProcessPendingMenuAction here: the regression contract is
@@ -1033,7 +1038,7 @@ TEST(client_session, menu_action_map_is_deferred_until_client_frame) {
 TEST(client_session, script_level_change_preserves_session_action_type) {
     memset(&cl_pending_menu_action, 0, sizeof(cl_pending_menu_action));
     MenuAction("level", "Maps\\Campaign\\Human02.w3m");
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_LEVEL);
+    T_EQ(cl_pending_menu_action.type, SESSION_LEVEL);
     T_STREQ(cl_pending_menu_action.arg, "Maps\\Campaign\\Human02.w3m");
     memset(&cl_pending_menu_action, 0, sizeof(cl_pending_menu_action));
 }
@@ -1041,7 +1046,7 @@ TEST(client_session, script_level_change_preserves_session_action_type) {
 TEST(client_session, script_load_uses_distinct_deferred_action) {
     memset(&cl_pending_menu_action, 0, sizeof(cl_pending_menu_action));
     MenuAction("scriptload", "Blizzard/Zones/OrcX01_02.w3z");
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_SCRIPT_LOAD);
+    T_EQ(cl_pending_menu_action.type, SESSION_SCRIPT_LOAD);
     T_STREQ(cl_pending_menu_action.arg, "Blizzard/Zones/OrcX01_02.w3z");
     /* The scriptload execution path must not call FS_ResetScriptSaveScope.
      * Do not invoke a real map load from the unit test. */
@@ -1053,7 +1058,7 @@ TEST(client_session, menu_action_named_load_is_deferred_until_client_frame) {
 
     MenuAction("load", "chapter-01");
 
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_LOAD);
+    T_EQ(cl_pending_menu_action.type, SESSION_LOAD);
     T_STREQ(cl_pending_menu_action.arg, "chapter-01");
 
     /* Loading rebuilds the server/map, so MenuAction must only capture the
@@ -1066,7 +1071,7 @@ TEST(client_session, menu_action_menu_is_deferred_until_client_frame) {
 
     MenuAction("menu", "menu_main");
 
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_MENU);
+    T_EQ(cl_pending_menu_action.type, SESSION_MENU);
     T_STREQ(cl_pending_menu_action.arg, "menu_main");
 
     /* Client-owned leave buttons use this path so they cannot rebuild FDF/menu
@@ -1257,7 +1262,7 @@ TEST(process_client_session, host_disconnect_command_ends_its_local_server) {
     cls.state = ca_active; /* in a world: the exit is deferred to the next client frame */
     T_ASSERT(!CL_MenuActive());
     CL_Disconnect_f();
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_MENU);
+    T_EQ(cl_pending_menu_action.type, SESSION_MENU);
     T_STREQ(cl_pending_menu_action.arg, "menu_main");
     T_EQ(cls.state, ca_active);
     T_ASSERT(SV_IsActive());
@@ -1269,7 +1274,7 @@ TEST(process_client_session, host_disconnect_command_ends_its_local_server) {
     T_EQ(cls.state, ca_disconnected);
     T_ASSERT(!SV_IsActive());
     T_STREQ(Cvar_String("map", "x"), ""); /* back to the main menu */
-    T_EQ(cl_pending_menu_action.type, CL_MENU_ACTION_NONE);
+    T_EQ(cl_pending_menu_action.type, SESSION_NONE);
 
     while (NET_GetLoopPacket(NS_SERVER, &from, &packet)) {}
     while (NET_GetLoopPacket(NS_CLIENT, &from, &packet)) {}
@@ -1923,6 +1928,7 @@ void CL_FramePrepare(uint32_t msec) {
     }
     if (cls.netchan.remote_address.type == NA_EOS && cls.state != ca_disconnected && !Online_InLobby())
         CL_Disconnect("The Internet room has closed.", true);
+    CL_TakeServerSessionRequests();
     CL_ProcessPendingMenuAction();
     CL_Input();
     CL_CanvasFrame(cl_realtime);

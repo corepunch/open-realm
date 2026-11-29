@@ -935,7 +935,7 @@ void G_RunMapConfig(void) {
     }
 }
 
-void G_SpawnEntities(cstring_t map_path) {
+void G_SpawnEntities(cstring_t map_path, mapLoadYield_t yield) {
     mapInfo_t const *mapinfo = CM_GetMapInfo();
     doodad_t const *entities = CM_GetDoodads();
     uint32_t local_player = G_LocalMapPlayerNumber(mapinfo);
@@ -1003,7 +1003,7 @@ void G_SpawnEntities(cstring_t map_path) {
     uint32_t spawn_count = 0, spawned_entities = 0, spawned_units = 0;
     uint32_t spawned_destructables = 0, spawned_static_scenery = 0, skipped_script_owned = 0;
     FOR_EACH_LIST(doodad_t const, doodad, entities) {
-        if ((spawn_count++ & 127u) == 0) gi.LoadingFrame();
+        if ((spawn_count++ & 127u) == 0) yield();
         if (!G_LoadMapUnitData() && G_MapObjectCreatedByMapScript(doodad->doodID)) {
             skipped_script_owned++;
             continue;
@@ -1081,9 +1081,9 @@ void G_SpawnEntities(cstring_t map_path) {
         if (common) gi.MemFree(common);
     }
     jass_dofile(level.vm, "Scripts\\common.j");
-    gi.LoadingFrame();
+    yield();
     jass_dofile(level.vm, "Scripts\\Blizzard.j");
-    gi.LoadingFrame();
+    yield();
 //    jass_dofilenative(level.vm, "/Users/igor/Desktop/war3map.j");
     G_DumpPrologue02BurrowHandoffSource(level.mapinfo->mapscript);
     if (level.mapinfo->mapscript) {
@@ -1091,7 +1091,7 @@ void G_SpawnEntities(cstring_t map_path) {
         jass_dobuffer(level.vm, level.mapinfo->mapscript);
     } else
         fprintf(stderr, "G_SpawnEntities: missing mapscript; skipping jass_dobuffer\n");
-    gi.LoadingFrame();
+    yield();
 
     G_RunMapConfig();
 

@@ -210,7 +210,7 @@ server-owned state ([multiboard-and-texttag.md](../../docs/games/warcraft-3/mult
 server-authored HUD and texttags publish keyed generic world-text events. Remaining DotA holes are shop events and hero attributes. See
 [DotA Custom-Map Playability](../../docs/games/warcraft-3/dota-map-playability.md) and [Save/Load](../../docs/games/warcraft-3/save-load.md).
 
-`EndGame`, `ChangeLevel`, `RestartGame`, and `DisplayLoadDialog` cross the existing `gi.MenuAction` session boundary.
+`EndGame`, `ChangeLevel`, `RestartGame`, and `DisplayLoadDialog` cross the existing typed `gi.RequestSession` session boundary.
 `EndGame` returns the local client to the frontend, `ChangeLevel` loads the requested map, `RestartGame` reloads the
 current `map` cvar, and `DisplayLoadDialog` opens the in-game Load panel, entering the frontend load-game screen only
 when that panel is unavailable. `ForceCampaignSelectScreen` is different:

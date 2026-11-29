@@ -3,6 +3,7 @@
 
 #include "../common/common.h"
 #include "game.h"
+#include "common/server_api.h"
 
 #include "../common/mpq.h"
 
@@ -185,6 +186,7 @@ bool SV_HasExternalControl(void);
 bool SV_NeedsFrame(void);
 bool SV_RequestMap(cstring_t map);
 void SV_RequestQuit(void);
+void SV_ClearSessionRequests(void);
 void SV_ParseClientMessage(sizeBuf_t *msg, client_t *client);
 int SV_ModelIndex(cstring_t name);
 int SV_SoundIndex(cstring_t name);

@@ -2015,8 +2015,10 @@ static void Com_Map_f(void) {
     PATHSTR map;
     if (Cmd_Argc() < 2) { fprintf(stderr, "Usage: map <map>\n"); return; }
     if (!Com_ResolveMapArgument(Cmd_ArgsFrom(1), map, sizeof(map))) return;
-    CL_SetGameplayBindings();
-    CL_BeginLoadingMap(map);
+    if (!Cvar_Integer("dedicated", 0)) {
+        CL_SetGameplayBindings();
+        CL_BeginLoadingMap(map);
+    }
     SV_Map(map);
 }
 

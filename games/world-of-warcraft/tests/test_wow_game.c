@@ -578,7 +578,6 @@ static struct game_import test_import(void) {
     import.ReadFile = test_read_file;
     import.GetTime = test_get_time;
     import.ClearWorld = test_clear_world;
-    import.LoadingFrame = test_loading_frame;
     import.ApplyLobbySettings = test_apply_lobby_settings;
     import.configstring = test_configstring;
     import.GetConfigstring = test_get_configstring;
@@ -801,7 +800,7 @@ TEST(wow_game, quest_givers_receive_creature_frame_for_idle_animation) {
     vec2_t origin = { -8947.64f, -132.319f }; /* Deputy Willem (entry 823, display 2072) */
     bool found = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame(); /* reset spawn budget */
 
     Wow_SpawnQuestLocations(&origin);
@@ -832,7 +831,7 @@ TEST(wow_game, quest_marker_transitions_on_acceptance) {
     entityState_t state;
     uint32_t avail_model;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
     Wow_SpawnQuestLocations(&origin);
     FOR_LOOP(i, globals.num_edicts) {
@@ -934,7 +933,7 @@ TEST(wow_game, deputy_willem_opens_classic_first_human_quest_frame) {
     char entnum[16];
 
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\%u\\appearance\\0", (unsigned)WOW_CLASS_PALADIN);
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     game->RunFrame();
@@ -1015,7 +1014,7 @@ TEST(wow_game, quest_hud_is_server_authored_on_quest_layer) {
     bool found_quest_title = false;
     bool found_accept = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     FOR_LOOP(i, test_ui_frame_count) {
@@ -1051,7 +1050,7 @@ TEST(wow_game, hud_draws_race_portrait_on_console_layer) {
     bool found_portrait = false, found_minimap = false, found_level = false;
     uint32_t status_bars = 0;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     FOR_LOOP(i, test_ui_frame_count) {
@@ -1102,7 +1101,7 @@ TEST(wow_game, quest_accept_adds_to_quest_log) {
     cstring_t accept_command[] = { "quest_accept", "788" };
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1121,7 +1120,7 @@ TEST(wow_game, quest_prerequisite_blocks_accept) {
     cstring_t accept12[] = { "quest_accept", "12" };
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1151,7 +1150,7 @@ TEST(wow_game, quest_complete_delivers_rewards) {
     cstring_t complete_command[] = { "quest_complete", "788" };
     player_t *ps;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     ps = &player->client->ps;
@@ -1177,7 +1176,7 @@ TEST(wow_game, quest_completion_delivers_server_message_queue) {
     cstring_t complete_command[] = { "quest_complete", "788" };
     bool found = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     test_command_with_quest_giver(game, player, 2, accept_command);
@@ -1204,7 +1203,7 @@ TEST(wow_game, message_open_and_close_are_server_owned) {
     cstring_t open_command[] = { "message_open", "788" };
     cstring_t close_command[] = { "message_close" };
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     test_command_with_quest_giver(game, player, 2, accept_command);
@@ -1225,7 +1224,7 @@ TEST(wow_game, quest_turn_in_flow_accept_complete_reward) {
     player_t *ps;
     bool found_complete = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     ps = &player->client->ps;
@@ -1256,7 +1255,7 @@ TEST(wow_game, quest_log_shows_active_and_complete_quests) {
     cstring_t questlog_cmd[] = { "questlog" };
     bool found_header = false, found_title = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     test_command_with_quest_giver(game, player, 2, accept788);
@@ -1289,7 +1288,7 @@ TEST(wow_game, quest_kill_progress_increments_and_auto_completes) {
     wowClient_t *wc;
     svQuestEntry_t *state;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1314,7 +1313,7 @@ TEST(wow_game, quest_kill_credit_only_on_accepted_quest) {
     edict_t *player;
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1336,7 +1335,7 @@ TEST(wow_game, quest_kill_credit_wrong_creature_no_progress) {
     wowClient_t *wc;
     svQuestEntry_t *state;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1355,7 +1354,7 @@ TEST(wow_game, quest_kill_credit_wrong_creature_no_progress) {
 
 TEST(wow_game, welcome_window_does_not_block_gameplay_input) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(&wow_edicts[0]);
     T_ASSERT(test_welcome_window_seen);
     T_ASSERT(test_welcome_has_dismiss_button);
@@ -1379,7 +1378,7 @@ TEST(wow_game, wow_load_map_initializes_player_state) {
     T_STREQ(test_images[1].name, "Interface\\Glues\\LoadingBar\\Loading-BarFill.blp");
     /* SV_BuildLoadingScreen packs and consumes this initial multicast before LoadMap. */
     test_multicast_size = 0;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     local = Wow_EntityLocal(player);
 
@@ -1435,7 +1434,7 @@ TEST(wow_game, wow_load_map_falls_back_on_mismatched_playercreate_map) {
     game = init_game();
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Female\\class\\%u\\appearance\\0", (unsigned)WOW_CLASS_WARRIOR);
     /* test DBC has map_id=1 (Kalimdor); Human Warrior home is map=0 — mismatch */
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt")); /* succeeds via fallback */
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame)); /* succeeds via fallback */
     T_ASSERT(wow_edicts[0].inuse);                             /* player was spawned */
     if (game->Shutdown) game->Shutdown();
 }
@@ -1450,7 +1449,7 @@ TEST(wow_game, wow_load_map_spawns_and_runs_creature_state) {
     char target_num[16];
     cstring_t attack_argv[] = { "attack", target_num };
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -1497,7 +1496,7 @@ TEST(wow_game, wow_load_map_spawns_and_runs_creature_state) {
 TEST(wow_game, melee_approach_obeys_the_same_terrain_step_limit_as_manual_input) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     vec3_t const *ledge = CM_WowGetSpawnPos(1);
     edict_t *target = first_creature();
     T_NOT_NULL(ledge);
@@ -1531,7 +1530,7 @@ TEST(wow_game, selecting_target_does_not_start_combat_or_chase) {
     char target_num[16];
     cstring_t select_argv[] = { "select", target_num };
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     creature = first_creature();
     snprintf(target_num, sizeof(target_num), "%u", (unsigned)creature->s.number);
@@ -1559,7 +1558,7 @@ TEST(wow_game, wow_fireball_cast_interrupts_melee_and_launches) {
     cstring_t action_argv[] = { "wow_action", "4" };
 
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     creature = first_creature();
     local = Wow_EntityLocal(player);
@@ -1605,7 +1604,7 @@ TEST(wow_game, wow_fireball_movement_cancels) {
     cstring_t stop_argv[] = { "move", "0", "0", "328", "8.5" };
 
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     creature = first_creature();
     local = Wow_EntityLocal(player);
@@ -1638,7 +1637,7 @@ TEST(wow_game, quest_log_full_rejects_new_quests) {
     wowClient_t *wc;
     uint32_t available_quests[] = { 1, 8, 16, 47, 60, 62, 73, 83, 85, 106, 108, 117, 137, 176, 179, 182, 183 };
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1665,7 +1664,7 @@ TEST(wow_game, quest_accept_same_quest_twice_is_idempotent) {
     edict_t *player;
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1684,7 +1683,7 @@ TEST(wow_game, quest_kill_credit_does_not_overflow) {
     wowClient_t *wc;
     svQuestEntry_t *state;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1706,7 +1705,7 @@ TEST(wow_game, quest_accept_invalid_id_no_crash) {
     edict_t *player;
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1724,7 +1723,7 @@ TEST(wow_game, quest_complete_without_accept_no_reward) {
     edict_t *player;
     player_t *ps;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     ps = &player->client->ps;
@@ -1746,7 +1745,7 @@ TEST(wow_game, quest_log_toggle_open_close) {
     wowClient_t *wc;
     bool found_header;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1775,7 +1774,7 @@ TEST(wow_game, quest_dialog_shows_complete_button_only_when_done) {
     edict_t *player;
     bool found_complete;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
 
@@ -1814,7 +1813,7 @@ TEST(wow_game, quest_open_via_selected_npc_entity) {
     edict_t *npc;
     bool found_title = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1855,7 +1854,7 @@ TEST(wow_game, quest_open_via_interact_command) {
     bool found_accept = false;
     char cmd_arg[16];
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1894,7 +1893,7 @@ TEST(wow_game, quest_chain_sequential_unlock) {
     wowClient_t *wc;
     player_t *ps;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1931,7 +1930,7 @@ TEST(wow_game, quest_kill_credit_from_combat_death) {
     wowClient_t *wc;
     svQuestEntry_t *state;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
@@ -1954,7 +1953,7 @@ TEST(wow_game, quest_complete_already_rewarded_no_double_reward) {
     edict_t *player;
     player_t *ps;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     ps = &player->client->ps;
@@ -1980,7 +1979,7 @@ TEST(wow_game, quest_dialog_shows_kill_progress_text) {
     edict_t *player;
     bool found_progress = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
 
@@ -2012,7 +2011,7 @@ TEST(wow_game, wow_directional_movement_animations) {
     cstring_t back[] = { "move", "2", "0", "328", "8.5" };
     float facing;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     back_animation = G_GetAnimation(player->s.model, "WalkBackwards");
     facing = player->s.angle;
     game->ClientCommand(player, 5, left);
@@ -2073,7 +2072,7 @@ TEST(wow_game, loot_roll_wolf_copper_in_range) {
     edict_t *creature;
     wowEntityLocal_t *local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(&wow_edicts[0]);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2092,7 +2091,7 @@ TEST(wow_game, loot_command_auto_takes_copper) {
     wowClient_t *wc;
     wowEntityLocal_t *creature_local, *player_local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2124,7 +2123,7 @@ TEST(wow_game, loot_take_moves_item_to_inventory) {
     wowEntityLocal_t *creature_local;
     uint32_t inv_slot;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2167,7 +2166,7 @@ TEST(wow_game, loot_close_clears_window) {
     wowClient_t *wc;
     wowEntityLocal_t *creature_local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2197,7 +2196,7 @@ TEST(wow_game, backpack_toggles_open_closed) {
     edict_t *player = &wow_edicts[0];
     wowClient_t *wc;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     wc = (wowClient_t *)player->client;
 
@@ -2215,7 +2214,7 @@ TEST(wow_game, backpack_window_emits_on_console_layer) {
     edict_t *player = &wow_edicts[0];
     bool found_title = false, found_close = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
 
     test_ui_frame_count = 0;
@@ -2243,7 +2242,7 @@ TEST(wow_game, damage_flash_incoming_set_on_player_hit) {
     wowClient_t *wc;
     wowEntityLocal_t *player_local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2269,7 +2268,7 @@ TEST(wow_game, damage_flash_outgoing_set_on_enemy_hit) {
     wowClient_t *wc;
     wowEntityLocal_t *creature_local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2294,7 +2293,7 @@ TEST(wow_game, gcd_blocks_second_instant_cast) {
     edict_t *player = &wow_edicts[0];
     wowEntityLocal_t *local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     local = Wow_EntityLocal(player);
     T_NOT_NULL(local);
     local->health = 50;
@@ -2333,7 +2332,7 @@ TEST(wow_game, cast_progress_stat_shows_countdown) {
     wowEntityLocal_t *local;
 
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     creature = first_creature();
     T_NOT_NULL(creature);
     if (!creature) { if (game->Shutdown) game->Shutdown(); return; }
@@ -2383,7 +2382,7 @@ TEST(wow_game, action_buttons_use_the_same_class_bindings_as_commands) {
     edict_t *player = &wow_edicts[0];
     bool attack_click = false, heal_click = false, empty_click = false;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     FOR_LOOP(i, test_ui_frame_count) {
         if (!strcmp(test_ui_frames[i].onclick, "wow_action 0")) attack_click = true;
@@ -2400,7 +2399,7 @@ TEST(wow_game, action_buttons_use_the_same_class_bindings_as_commands) {
 TEST(wow_game, action_icons_receive_one_clock_based_cooldown_payload) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     Wow_EntityLocal(player)->health = 50;
     test_game_time = 4000;
@@ -2429,7 +2428,7 @@ TEST(wow_game, fire_blast_cooldown_blocks_only_that_spell_and_updates_icon) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     edict_t *target = first_creature();
     T_NOT_NULL(target);
@@ -2469,7 +2468,7 @@ TEST(wow_game, fire_blast_damage_and_rejected_casts) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *target = first_creature();
     T_NOT_NULL(target);
     if (!target) { game->Shutdown(); return; }
@@ -2506,7 +2505,7 @@ TEST(wow_game, casts_reject_invalid_targets_and_cancel_when_target_moves_out_of_
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *target = first_creature();
     T_NOT_NULL(target);
     wowEntityLocal_t *local = Wow_EntityLocal(player);
@@ -2530,7 +2529,7 @@ TEST(wow_game, casts_reject_invalid_targets_and_cancel_when_target_moves_out_of_
 TEST(wow_game, healing_touch_accepts_its_actual_mana_cost_without_turning) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     local->health = 50;
     local->mana = 8;
@@ -2547,7 +2546,7 @@ TEST(wow_game, creature_spawns_with_rf_hostile_flag) {
     struct game_export *game = init_game();
     edict_t *creature;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2564,7 +2563,7 @@ TEST(wow_game, creature_death_transitions_to_corpse_frame) {
     edict_t *creature;
     wowEntityLocal_t *local;
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -2589,7 +2588,7 @@ TEST(wow_game, target_selection_reconciles_client_groups) {
     char number[16];
     uint32_t selected;
     cstring_t args[] = { "select", number };
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *target = first_creature();
     snprintf(number, sizeof(number), "%u", target->s.number);
     test_selection_size = 0;
@@ -2605,7 +2604,7 @@ TEST(wow_game, target_selection_reconciles_client_groups) {
 
 TEST(wow_game, controller_orbits_authoritative_actor_focus) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *player = &wow_edicts[0];
     game->ClientBegin(player);
     float ground = player->s.origin.z;
@@ -2637,7 +2636,7 @@ TEST(wow_game, quest_turn_in_waits_for_kills_and_survives_frame_updates) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     uint32_t xp = player->client->ps.stats[WOW_STAT_XP];
     test_command_with_quest_giver(game, player, 2, (cstring_t[]){ "quest_accept", "788" });
@@ -2657,7 +2656,7 @@ TEST(wow_game, quest_turn_in_waits_for_kills_and_survives_frame_updates) {
 TEST(wow_game, quest_abandon_shifts_progress_and_allows_restart) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     test_command_with_quest_giver(game, player, 2, (cstring_t[]){ "quest_accept", "788" });
     test_command_with_quest_giver(game, player, 2, (cstring_t[]){ "quest_accept", "12" });
@@ -2687,7 +2686,7 @@ TEST(wow_game, quest_abandon_shifts_progress_and_allows_restart) {
 TEST(wow_game, rewarded_quests_leave_room_in_journal_and_preserve_currency) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     wowClient_t *client = (wowClient_t *)player->client;
     uint32_t initial_copper = local->copper;
@@ -2711,7 +2710,7 @@ TEST(wow_game, quest_journal_paginates_and_clamps_after_abandon) {
     static uint32_t const quests[] = { 1, 8, 16, 47, 60, 62, 73, 83, 85, 106, 108, 117, 137 };
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     FOR_LOOP(i, sizeof(quests) / sizeof(quests[0])) {
         char id[16];
@@ -2733,7 +2732,7 @@ TEST(wow_game, full_backpack_and_stale_loot_commands_do_not_remove_items) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *corpse = first_creature();
     T_NOT_NULL(corpse);
     wowClient_t *client = (wowClient_t *)player->client;
@@ -2773,7 +2772,7 @@ TEST(wow_game, full_backpack_and_stale_loot_commands_do_not_remove_items) {
 TEST(wow_game, loot_all_preserves_excess_items_and_rejects_stale_generation) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *corpse = first_creature();
     T_NOT_NULL(corpse);
     wowClient_t *client = (wowClient_t *)player->client;
@@ -2816,7 +2815,7 @@ TEST(wow_game, loot_all_preserves_excess_items_and_rejects_stale_generation) {
 TEST(wow_game, loot_interaction_rejects_out_of_range_and_expired_corpses) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *corpse = first_creature();
     T_NOT_NULL(corpse);
     wowEntityLocal_t *local = Wow_EntityLocal(corpse);
@@ -2846,7 +2845,7 @@ TEST(wow_game, unbound_action_slots_and_malformed_commands_are_inert) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
 
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     edict_t *target = first_creature();
     T_NOT_NULL(target);
     target->s.origin2 = player->s.origin2;
@@ -2864,7 +2863,7 @@ TEST(wow_game, unbound_action_slots_and_malformed_commands_are_inert) {
 TEST(wow_game, world_map_displays_current_zone_and_live_position) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     test_worldmap_fixture = true;
     player->s.origin.x = 0;
@@ -2900,7 +2899,7 @@ TEST(wow_game, world_map_displays_current_zone_and_live_position) {
 TEST(wow_game, world_map_zone_chooser_keeps_selected_zone) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     test_worldmap_fixture = true;
     player->s.origin = (vec3_t){500, 500, 0};
     game->ClientCommand(player, 1, (cstring_t[]){"worldmap"});
@@ -2947,7 +2946,7 @@ TEST(wow_game, world_map_zone_chooser_keeps_selected_zone) {
 TEST(wow_game, world_map_chooser_paginates_and_stays_static) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     test_worldmap_fixture = true;
     test_worldmap_many_zones = true;
     game->ClientCommand(player, 1, (cstring_t[]){"worldmap"});
@@ -2979,7 +2978,7 @@ TEST(wow_game, world_map_chooser_paginates_and_stays_static) {
 TEST(wow_game, world_map_handles_missing_data_and_resolves_larger_area) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *wc = (wowClient_t *)player->client;
     game->ClientCommand(player, 1, (cstring_t[]){ "worldmap" });
     T_ASSERT(wc->worldmap_open);
@@ -2999,7 +2998,7 @@ TEST(wow_game, world_map_handles_missing_data_and_resolves_larger_area) {
 TEST(wow_game, open_world_map_refreshes_position_and_area_from_scheduler) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     test_worldmap_fixture = true;
     player->s.origin = (vec3_t){0, 0, 0};
     player->s.origin2 = (vec2_t){0, 0};
@@ -3027,7 +3026,7 @@ TEST(wow_game, open_world_map_refreshes_position_and_area_from_scheduler) {
 TEST(wow_game, continent_view_stays_selected_until_recentered) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     test_worldmap_fixture = true;
     player->s.origin = (vec3_t){0, 0, 0};
     game->ClientCommand(player, 2, (cstring_t[]){ "worldmap", "continent" });
@@ -3050,7 +3049,7 @@ TEST(wow_game, continent_view_stays_selected_until_recentered) {
 TEST(wow_game, backpack_commands_validate_and_preserve_stacks) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     local->health = 50;
@@ -3081,7 +3080,7 @@ TEST(wow_game, spellbook_bind_clear_and_shared_cooldown) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     local->spell_cooldown[WOW_SPELL_FIRE_BLAST] = 5000;
@@ -3117,7 +3116,7 @@ TEST(wow_game, spellbook_class_restriction) {
 TEST(wow_game, merchant_transactions_validate_range_and_balance) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     edict_t *npc = Wow_Spawn();
@@ -3172,7 +3171,7 @@ TEST(wow_game, inventory_stack_limits_and_atomic_insert) {
 TEST(wow_game, quest_journal_requires_nearby_giver_for_transactions) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     game->ClientCommand(player, 2, (cstring_t[]){ "quest_accept", "788" });
     T_EQ(client->quest_count, 0);
@@ -3238,7 +3237,7 @@ TEST(wow_game, fireball_rank_training_and_cast) {
     struct game_export *game = init_game();
     edict_t *player, *creature, *projectile = NULL;
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\appearance\\0");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
@@ -3278,7 +3277,7 @@ TEST(wow_game, taxi_discovery_fare_and_arrival) {
     wowClient_t *client;
     wowEntityLocal_t *local;
     float x, y, z;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     client = (wowClient_t *)player->client;
@@ -3312,7 +3311,7 @@ TEST(wow_game, taxi_discovery_fare_and_arrival) {
 TEST(wow_game, merchant_commands_roll_back_and_buyback_all_slots) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     edict_t *npc = Wow_Spawn();
@@ -3373,7 +3372,7 @@ TEST(wow_game, merchant_commands_roll_back_and_buyback_all_slots) {
 TEST(wow_game, bank_transactions_require_live_nearby_banker_and_space) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     edict_t *banker = Wow_Spawn();
     T_ASSERT(banker);
@@ -3402,7 +3401,7 @@ TEST(wow_game, bank_transactions_require_live_nearby_banker_and_space) {
 TEST(wow_game, bank_command_rejects_stale_snapshot) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     edict_t *banker = Wow_Spawn();
     T_ASSERT(banker);
@@ -3424,7 +3423,7 @@ TEST(wow_game, bank_command_rejects_stale_snapshot) {
 TEST(wow_game, imported_vendor_spawn_is_nearby_and_interactable) {
     struct game_export *game = init_game();
     test_vendor_fixture = true;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     for (uint32_t i = MAX_CLIENTS; i < WOW_MAX_EDICTS; i++) wow_edicts[i].inuse = false;
     globals.num_edicts = MAX_CLIENTS;
     wow_spawns_this_frame = 0;
@@ -3456,7 +3455,7 @@ TEST(wow_game, imported_vendor_spawn_is_nearby_and_interactable) {
 TEST(wow_game, bank_and_inventory_survive_map_change_and_close_sessions) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     edict_t *banker = Wow_Spawn();
     T_ASSERT(banker);
@@ -3465,7 +3464,7 @@ TEST(wow_game, bank_and_inventory_survive_map_change_and_close_sessions) {
     T_ASSERT(Wow_BankOpen(player, banker));
     T_ASSERT(Wow_BankTransfer(player, true, 3, false));
     client->merchant_target = client->merchant_entry = 42;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_EQ(client->inventory[3].count, 0);
     T_EQ(client->bank[0].count, 5);
     T_EQ(client->bank_target, 0);
@@ -3476,7 +3475,7 @@ TEST(wow_game, bank_and_inventory_survive_map_change_and_close_sessions) {
 TEST(wow_game, first_aid_crafting_atomic_inventory) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     memset(client->inventory, 0, sizeof(client->inventory));
     client->inventory[0] = (wowHudIcon_t){"Interface\\Icons\\INV_Fabric_Linen_01.blp", "Linen Cloth", 1, 2589};
@@ -3508,7 +3507,7 @@ TEST(wow_game, visiting_a_subzone_reveals_its_map_art_to_that_player) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
     test_subzone_terrain = true;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->ClientBegin(player);
     test_worldmap_fixture = true;
     player->s.origin = (vec3_t){0, 0, 0};
@@ -3549,7 +3548,7 @@ TEST(wow_game, visiting_a_subzone_reveals_its_map_art_to_that_player) {
 TEST(wow_game, bandage_healing_interrupt_and_cooldown) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     client->inventory[6] = (wowHudIcon_t){"bandage", "Linen Bandage", 3, 1251};
@@ -3582,7 +3581,7 @@ TEST(wow_game, bandage_healing_interrupt_and_cooldown) {
 TEST(wow_game, world_map_landmarks_list_and_selection) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     test_worldmap_fixture = test_landmarks_fixture = true;
     player->s.origin = (vec3_t){0, 0, 0};
     player->s.origin2 = (vec2_t){0, 0};
@@ -3622,7 +3621,7 @@ TEST(wow_game, world_map_landmarks_list_and_selection) {
 TEST(wow_game, bandage_channel_stops_for_spell_and_completes) {
     struct game_export *game = init_game();
     edict_t *player = &wow_edicts[0];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     client->inventory[6] = (wowHudIcon_t){"bandage", "Linen Bandage", 2, 1251};
@@ -3667,7 +3666,7 @@ TEST(wow_game, landmark_rows_validate_bounds_and_locales) {
 TEST(wow_game, service_npcs_refresh_on_travel_and_reject_reuse) {
     struct game_export *game = init_game();
     test_vendor_fixture = true;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     for (uint32_t i = MAX_CLIENTS; i < WOW_MAX_EDICTS; i++) wow_edicts[i].inuse = false;
     globals.num_edicts = MAX_CLIENTS;
     wow_spawns_this_frame = 0;
@@ -3737,7 +3736,7 @@ TEST(wow_game, taxi_flightmaster_and_per_player_state) {
     wowEntityLocal_t *first_local, *second_local, *npc_local;
     float x, y, z;
     char npc_id[32];
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     player = &wow_edicts[0];
     game->ClientBegin(player);
     first = (wowClient_t *)player->client;
@@ -3806,7 +3805,7 @@ TEST(wow_game, taxi_flightmaster_and_per_player_state) {
     T_ASSERT(second->taxi_flying);
     Wow_ApplyDamage(player, npc, 25);
     T_EQ(first_local->health, 100);
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_ASSERT(!first->taxi_flying);
     T_ASSERT(!second->taxi_flying);
     game->Shutdown();
@@ -3816,19 +3815,19 @@ TEST(wow_game, taxi_flightmaster_and_per_player_state) {
 TEST(wow_game, character_progress_survives_logout_and_isolated_by_id) {
     struct game_export *game = init_game();
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Orc\\sex\\Male\\class\\1\\charid\\1000000000000001");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = &wow_clients[0];
     client->inventory[3].count = 2; client->bank[0] = client->inventory[3];
     Wow_EntityLocal(&wow_edicts[0])->copper = 77;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_EQ(client->inventory[3].count, 2); T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 77);
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Orc\\sex\\Male\\class\\1\\charid\\1000000000000002");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_EQ(client->inventory[3].count, 5); T_EQ(client->bank[0].count, 0);
     game->Shutdown();
     game = init_game();
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Orc\\sex\\Male\\class\\1\\charid\\1000000000000001");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_EQ(client->inventory[3].count, 2); T_EQ(client->bank[0].count, 2);
     T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 77);
     game->Shutdown();
@@ -3873,13 +3872,13 @@ TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {
         T_ASSERT(Wow_CharacterSavePath(path, &source, &progression));
         if (switching) {
             snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", outgoing);
-            T_ASSERT(game->LoadMap(map));
+            T_ASSERT(game->LoadMap(map, test_loading_frame));
             Wow_EntityLocal(&wow_edicts[0])->copper = 777;
         }
         snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", incoming);
         test_no_spawn_fixture = true;
         uint32_t clears_before = test_clear_world_calls;
-        T_ASSERT(!game->LoadMap(map));
+        T_ASSERT(!game->LoadMap(map, test_loading_frame));
         T_EQ(CM_WowGetMapId(), 50000);
         T_EQ(test_clear_world_calls, clears_before + 1);
         game->Shutdown(); /* Same game hook SV_Shutdown calls on a failed load. */
@@ -3887,14 +3886,14 @@ TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {
 
         game = init_game();
         snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", incoming);
-        T_ASSERT(game->LoadMap(map));
+        T_ASSERT(game->LoadMap(map, test_loading_frame));
         T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 625);
         T_EQ(Wow_EntityLocal(&wow_edicts[0])->experience, 901);
         T_EQ(wow_clients[0].inventory[0].item_id, 118);
         T_EQ(wow_clients[0].inventory[0].count, 3);
         if (switching) {
             snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", outgoing);
-            T_ASSERT(game->LoadMap(map));
+            T_ASSERT(game->LoadMap(map, test_loading_frame));
             T_EQ(Wow_EntityLocal(&wow_edicts[0])->copper, 777);
         }
         game->Shutdown();
@@ -3907,7 +3906,7 @@ TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {
     char path[512]; snprintf(path, sizeof(path), "%s", Test_TempPath("character-actions.sav"));
     struct game_export *game = init_game();
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8");
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = &wow_clients[0]; wowEntityLocal_t *local = Wow_EntityLocal(&wow_edicts[0]);
     client->fireball_rank2_learned = false;
     client->action_spells[0] = SPELL_NONE;
@@ -3924,7 +3923,7 @@ TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {
     T_ASSERT(Wow_CharacterSavePath(path, client, local));
     T_EQ(Wow_CharacterLoadPath(path, client, local), 1);
     T_EQ(client->action_spells[1], WOW_SPELL_FIREBALL_RANK2);
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_EQ(client->action_spells[0], SPELL_NONE);
     T_EQ(client->action_spells[1], WOW_SPELL_FIREBALL_RANK2);
     game->Shutdown(); remove(path);

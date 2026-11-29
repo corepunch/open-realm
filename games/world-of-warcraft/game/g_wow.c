@@ -42,7 +42,7 @@ char wow_loading_texture[MAX_PATHLEN] = "Interface\\Glues\\LoadingScreens\\LoadS
 char wow_loading_title[128] = "World of Warcraft";
 
 /* Pending cross-map teleport: set by Wow_CheckAreaTriggers / warp command before
- * gi.MenuAction("map", ...) fires; consumed once by Wow_SpawnEntities on the new map. */
+ * gi.RequestSession(SESSION_MAP, ...) fires; consumed once by Wow_SpawnEntities on the new map. */
 typedef struct { bool pending; float x, y, z, orientation; } wowPendingTeleport_t;
 static wowPendingTeleport_t wow_pending_teleport;
 
@@ -1675,7 +1675,7 @@ static void Wow_Shutdown(void) {
 
 static bool Wow_SpawnEntities(void);
 
-static bool Wow_LoadMap(cstring_t mapFilename) {
+static bool Wow_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
     /* "preview" pseudo-map: no collision, no spawns, black background.
      * The renderer logs a missing WDT and draws nothing for the world.
      * Use as: make run-wow-preview  then type "quest <id>" in-game. */
@@ -1686,7 +1686,7 @@ static bool Wow_LoadMap(cstring_t mapFilename) {
         Wow_InitPlayer(&wow_edicts[0], (vec2_t){0, 0}, -1);
         return true;
     }
-    if (!CM_LoadMap(mapFilename, gi.LoadingFrame)) {
+    if (!CM_LoadMap(mapFilename, yield)) {
         return false;
     }
     if (!Wow_CharacterPrepare()) return false;
@@ -1773,7 +1773,7 @@ static void Wow_CheckAreaTriggers(edict_t *ent) {
         if (Wow_WdtPathForMapId(dest->target_map, wdt, sizeof(wdt))) {
             fprintf(stderr, "WoW: area trigger %u → map %u (%s)\n",
                     (unsigned)t->id, (unsigned)dest->target_map, wdt);
-            gi.MenuAction("map", wdt);
+            gi.RequestSession(SESSION_MAP, wdt);
         } else {
             fprintf(stderr, "WoW: area trigger %u: no WDT for map %u\n",
                     (unsigned)t->id, (unsigned)dest->target_map);
@@ -3039,7 +3039,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
                 wow_pending_teleport = (wowPendingTeleport_t){ true,
                     at->target_x, at->target_y, at->target_z, at->target_orientation };
                 fprintf(stderr, "WoW: warp '%s' → map %u (%s)\n", query, (unsigned)at->target_map, wdt);
-                gi.MenuAction("map", wdt);
+                gi.RequestSession(SESSION_MAP, wdt);
                 found = true;
             }
         }

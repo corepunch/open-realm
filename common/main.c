@@ -453,6 +453,11 @@ void Com_ServerWorkerShutdown(void) {
 }
 
 /* Stage wall time includes driver waits; loop calls are not necessarily rendered frames. */
+/* Server map loads yield to the host, not directly into a client. */
+void Com_PumpMapPresentation(void) {
+    if (!Cvar_Integer("dedicated", 0)) CL_LoadingFrame();
+}
+
 static void Com_ProfileFrame(bool enabled, bool async_server, double worker_ms, Uint64 start, Uint64 wait_end, Uint64 online_end, Uint64 prepare_end, Uint64 server_end, Uint64 client_end) {
     static struct {
         bool active;

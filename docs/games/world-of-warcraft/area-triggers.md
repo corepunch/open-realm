@@ -80,7 +80,7 @@ Wow_RunFrame (every tick)
   → Wow_CheckAreaTriggers(player)
       for each trigger: sphere or OBB overlap test
       on hit: set wow_pending_teleport{x,y,z,orientation}
-               gi.MenuAction("map", "World\\Maps\\Deadmines\\Deadmines.wdt")
+               gi.RequestSession(SESSION_MAP, "World\\Maps\\Deadmines\\Deadmines.wdt")
 
 Map B loads (Deadmines)
   → Wow_SpawnEntities

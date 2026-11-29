@@ -209,7 +209,6 @@ static struct game_import test_import(void) {
     import.ReadFile = test_read_file;
     /* Map-load tests provide required server callbacks; the old fixture crashed at a null call. */
     import.ClearWorld = test_clear_world;
-    import.LoadingFrame = test_loading_frame;
     import.ApplyLobbySettings = test_apply_lobby_settings;
     import.configstring = test_configstring;
     import.GetConfigstring = test_get_configstring;
@@ -273,7 +272,7 @@ static uint32_t count_with_think(void (*think)(edict_t *)) {
 TEST(wow_entities, dying_creature_becomes_corpse) {
     struct game_export *game = init_game();
     uint32_t num_edicts;
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame(); /* reset spawn budget */
 
     edict_t *creature = first_with_think(Wow_RunCreatureFrame);
@@ -302,7 +301,7 @@ TEST(wow_entities, dying_creature_becomes_corpse) {
 
 TEST(wow_entities, corpse_decays_over_time) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     edict_t *creature = first_with_think(Wow_RunCreatureFrame);
@@ -323,7 +322,7 @@ TEST(wow_entities, corpse_decays_over_time) {
 
 TEST(wow_entities, corpse_removed_after_timer_expires) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     edict_t *creature = first_with_think(Wow_RunCreatureFrame);
@@ -342,7 +341,7 @@ TEST(wow_entities, corpse_removed_after_timer_expires) {
 
 TEST(wow_entities, walking_creature_reanchors_to_terrain) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     edict_t *creature = first_with_think(Wow_RunCreatureFrame);
@@ -367,7 +366,7 @@ TEST(wow_entities, walking_creature_reanchors_to_terrain) {
 
 TEST(wow_entities, dynamic_object_spawn_and_properties) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     vec2_t origin = { 100.0f, 200.0f };
@@ -393,7 +392,7 @@ TEST(wow_entities, dynamic_object_spawn_and_properties) {
 
 TEST(wow_entities, dynamic_object_despawns_after_duration) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     vec2_t origin = { 0, 0 };
@@ -412,7 +411,7 @@ TEST(wow_entities, dynamic_object_despawns_after_duration) {
 
 TEST(wow_entities, creature_info_cache_known_displays) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
 
     T_STREQ(Wow_CachedCreatureName(161), "Wolf");
     T_STREQ(Wow_CachedCreatureName(193), "Boar");
@@ -435,7 +434,7 @@ TEST(wow_entities, creature_info_cache_known_displays) {
 
 TEST(wow_entities, spawn_budget_resets_per_frame) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     vec2_t origin = { 0, 0 };
@@ -452,7 +451,7 @@ TEST(wow_entities, spawn_budget_resets_per_frame) {
 
 TEST(wow_entities, entity_counts_after_load) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
 
     uint32_t creatures = count_with_think(Wow_RunCreatureFrame);
     T_ASSERT(creatures > 0);
@@ -468,7 +467,7 @@ TEST(wow_entities, entity_counts_after_load) {
 
 TEST(wow_entities, edict_limit_reached_returns_null) {
     struct game_export *game = init_game();
-    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt"));
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     game->RunFrame();
 
     uint32_t num = (uint32_t)globals.num_edicts;
