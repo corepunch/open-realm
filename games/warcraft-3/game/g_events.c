@@ -44,12 +44,7 @@ static bool G_DispatchSaveLoadEvent(EVENTTYPE type, cstring_t name) {
     return ok;
 }
 
-bool G_BeforeSaveGame(cstring_t name) {
-    return G_DispatchSaveLoadEvent(EVENT_GAME_SAVE, name);
-}
-
-void G_AfterSaveGame(cstring_t name) {
-    (void)name;
+static void G_NotifySaveCommitted(void) {
     FOR_LOOP(i, game.max_clients) {
         edict_t *clent = G_GetPlayerEntityByNumber(i);
         if (clent && clent->client && clent->client->connected)
@@ -57,12 +52,12 @@ void G_AfterSaveGame(cstring_t name) {
     }
 }
 
-void G_AfterLoadGame(cstring_t name) {
+static void G_NotifyRestored(cstring_t name) {
     if (!G_DispatchSaveLoadEvent(EVENT_GAME_LOADED, name))
         fprintf(stderr, "WC3: restored game-loaded event handlers could not complete\n");
 }
 
-void G_AfterScriptLoadGame(cstring_t name) {
+static void G_NotifyScriptRestored(cstring_t name) {
     /* Rexxar zone snapshots omit travelling Heroes before saving. Run the
      * map's reload trigger after restoration so it imports those Heroes from
      * the transition cache. MAP_RELOADED selects that trigger while keeping
@@ -71,8 +66,25 @@ void G_AfterScriptLoadGame(cstring_t name) {
     uint32_t const reloaded_flag = 8192u * 64u;
     bool const was_reloaded = (level.setup.map_flags & reloaded_flag) != 0;
     SET_FLAG(level.setup.map_flags, reloaded_flag, true);
-    G_AfterLoadGame(name);
+    G_NotifyRestored(name);
     SET_FLAG(level.setup.map_flags, reloaded_flag, was_reloaded);
+}
+
+bool G_Checkpoint(gameCheckpointPhase_t phase, cstring_t name) {
+    switch (phase) {
+        case GAME_CHECKPOINT_BEFORE_SAVE:
+            return G_DispatchSaveLoadEvent(EVENT_GAME_SAVE, name);
+        case GAME_CHECKPOINT_SAVE_COMMITTED:
+            G_NotifySaveCommitted();
+            return true;
+        case GAME_CHECKPOINT_USER_RESTORED:
+            G_NotifyRestored(name);
+            return true;
+        case GAME_CHECKPOINT_SCRIPT_RESTORED:
+            G_NotifyScriptRestored(name);
+            return true;
+    }
+    return false;
 }
 
 bool G_LimitMatches(uint32_t op, float value, float limit) {

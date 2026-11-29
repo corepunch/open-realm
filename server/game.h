@@ -278,6 +278,13 @@ typedef struct {
     float progress;
 } gameQueueItem_t;
 
+typedef enum {
+    GAME_CHECKPOINT_BEFORE_SAVE,
+    GAME_CHECKPOINT_SAVE_COMMITTED,
+    GAME_CHECKPOINT_USER_RESTORED,
+    GAME_CHECKPOINT_SCRIPT_RESTORED,
+} gameCheckpointPhase_t;
+
 struct game_export {
     void (*Init)(void);
     void (*Shutdown)(void);
@@ -311,11 +318,10 @@ struct game_export {
     bool (*SaveGame)(cstring_t filename);
     bool (*LoadGame)(cstring_t filename);
     bool (*GetSaveMap)(cstring_t filename, string_t map, uint32_t map_size);
-    /* Optional map-owned JASS events around player save/load operations.
-     * The server passes the virtual filename, never its absolute disk path. */
-    bool (*BeforeSaveGame)(cstring_t name);
-    void (*AfterSaveGame)(cstring_t name);
-    void (*AfterLoadGame)(cstring_t name);
+    /* Optional checkpoint notification. Only BEFORE_SAVE can veto I/O.
+     * name is the virtual filename, borrowed for the duration of the call.
+     * A scripted restore is not a user restore: it uses live zone storage. */
+    bool (*Checkpoint)(gameCheckpointPhase_t phase, cstring_t name);
     box2_t (*GetWorldBounds)(void);
     bool (*PathingEntityIsIgnored)(edict_t const *ent);
     
@@ -324,9 +330,6 @@ struct game_export {
     int max_edicts;
     int max_clients;
     int edict_size;
-    /* Internal scripted zone restores notify the map after its snapshot has
-     * been applied, separately from user save-slot loads. */
-    void (*AfterScriptLoadGame)(cstring_t name);
 };
 
 struct game_export *GetGameAPI(struct game_import *game_import);

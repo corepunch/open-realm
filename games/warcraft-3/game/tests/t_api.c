@@ -4542,7 +4542,7 @@ TEST(wc3_api, command_error_uses_dedicated_replacing_hud_layer) {
     command_error_frame_count = 0;
     command_error_label_count = 0;
     command_error_recipient = NULL;
-    G_AfterSaveGame("quick");
+    G_Checkpoint(GAME_CHECKPOINT_SAVE_COMMITTED, "quick");
     T_EQ(command_error_header_count, 2);
     T_EQ(command_error_header[1], WC3_LAYER_COMMAND_ERROR);
     T_EQ(command_error_frame_count, 2);
@@ -10737,11 +10737,51 @@ TEST(wc3_api, game_save_loaded_events_have_scoped_filename_context) {
         " call BJassAssert(saves == 1 and loads == 1 and disabledSaves == 0, \"loaded event dispatch mismatch\")\n"
         " call BJassAssert(GetSaveBasicFilename() == \"\", \"load filename retained outside event\")\n"
         "endfunction\n"));
-    T_ASSERT(G_BeforeSaveGame("Slot One.sav"));
+    T_ASSERT(G_Checkpoint(GAME_CHECKPOINT_BEFORE_SAVE, "Slot One.sav"));
     jass_callbyname(level.vm, "verifySave", false);
     T_ASSERT(!jass_rterror_pending(level.vm));
-    G_AfterLoadGame("Blizzard\\Slots\\Slot Two.w3z");
+    G_Checkpoint(GAME_CHECKPOINT_USER_RESTORED, "Blizzard\\Slots\\Slot Two.w3z");
     jass_callbyname(level.vm, "verifyLoad", false);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
+
+TEST(wc3_api, checkpoint_distinguishes_named_and_scripted_restores) {
+    const uint32_t reloaded_flag = 8192u * 64u;
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        " integer named = 0\n"
+        " integer scripted = 0\n"
+        "endglobals\n"
+        "function onLoad takes nothing returns nothing\n"
+        " if IsMapFlagSet(ConvertMapFlag(524288)) then\n"
+        "  call BJassAssert(GetSaveBasicFilename() == \"zone\", \"wrong script filename\")\n"
+        "  set scripted = scripted + 1\n"
+        " else\n"
+        "  call BJassAssert(GetSaveBasicFilename() == \"slot\", \"wrong named filename\")\n"
+        "  set named = named + 1\n"
+        " endif\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        " local trigger t = CreateTrigger()\n"
+        " call TriggerRegisterGameEvent(t, EVENT_GAME_LOADED)\n"
+        " call TriggerAddAction(t, function onLoad)\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        " call BJassAssert(named == 1 and scripted == 2, \"restore event counts\")\n"
+        " call BJassAssert(GetSaveBasicFilename() == \"\", \"transient restore name leaked\")\n"
+        "endfunction\n"
+    ));
+    const uint32_t original_flags = level.setup.map_flags;
+    level.setup.map_flags &= ~reloaded_flag;
+    T_ASSERT(G_Checkpoint(GAME_CHECKPOINT_SCRIPT_RESTORED, "zone.w3z"));
+    T_ASSERT(!(level.setup.map_flags & reloaded_flag));
+    T_ASSERT(G_Checkpoint(GAME_CHECKPOINT_USER_RESTORED, "slot.sav"));
+    level.setup.map_flags |= reloaded_flag;
+    T_ASSERT(G_Checkpoint(GAME_CHECKPOINT_SCRIPT_RESTORED, "zone.w3z"));
+    T_ASSERT(level.setup.map_flags & reloaded_flag);
+    level.setup.map_flags = original_flags;
+    jass_callbyname(level.vm, "verify", false);
     T_ASSERT(!jass_rterror_pending(level.vm));
 }
 
@@ -10771,10 +10811,10 @@ TEST(wc3_api, game_save_event_registration_survives_snapshot) {
         "function verify takes nothing returns nothing\n"
         " call BJassAssert(saves == 1 and loads == 1, \"save/load event registrations were not restored\")\n"
         "endfunction\n"));
-    T_ASSERT(G_BeforeSaveGame("reloaded.sav"));
+    T_ASSERT(G_Checkpoint(GAME_CHECKPOINT_BEFORE_SAVE, "reloaded.sav"));
     T_ASSERT(WriteGame(filename));
     T_ASSERT(ReadGame(filename));
-    G_AfterLoadGame("reloaded.sav");
+    G_Checkpoint(GAME_CHECKPOINT_USER_RESTORED, "reloaded.sav");
     jass_callbyname(level.vm, "verify", false);
     T_ASSERT(!jass_rterror_pending(level.vm));
     remove(filename);
