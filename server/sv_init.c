@@ -52,20 +52,24 @@ bool SV_GetSaveMap(cstring_t name, string_t map, uint32_t map_size) {
     return true;
 }
 
+static bool SV_NotifyCheckpoint(gameCheckpointPhase_t phase, cstring_t name) {
+    return !ge->Checkpoint || ge->Checkpoint(phase, name);
+}
+
 void SV_SaveNamed(cstring_t requested_name) {
     PATHSTR path, name;
 
     if (sv.state != ss_game || !requested_name || strlcpy(name, requested_name, sizeof(name)) >= sizeof(name) ||
         !SV_SavePath(name, path)) return;
     if (!ge || !ge->SaveGame ||
-        (ge->BeforeSaveGame && !ge->BeforeSaveGame(name)) ||
+        !SV_NotifyCheckpoint(GAME_CHECKPOINT_BEFORE_SAVE, name) ||
         !ge->SaveGame(path))
         fprintf(stderr, "save: failed to write %s\n", path);
     else {
         SV_RequestSession(SESSION_SAVE_SIDECAR, name);
         if (!FS_BindScriptSaveScope(name))
             fprintf(stderr, "save: saved game but could not bind campaign zone storage\n");
-        if (ge->AfterSaveGame) ge->AfterSaveGame(name);
+        SV_NotifyCheckpoint(GAME_CHECKPOINT_SAVE_COMMITTED, name);
     }
 }
 
@@ -77,11 +81,21 @@ static void SV_SaveGame_f(void) {
 #ifdef BZ_TESTS
 static char sv_named_save_steps[8];
 static bool sv_named_save_fail;
+static bool sv_named_save_veto;
 
-static bool SV_TestNamedSaveBefore(cstring_t name) {
+static bool SV_TestNamedSaveCheckpoint(gameCheckpointPhase_t phase, cstring_t name) {
     (void)name;
-    strlcat(sv_named_save_steps, "B", sizeof(sv_named_save_steps));
-    return true;
+    switch (phase) {
+        case GAME_CHECKPOINT_BEFORE_SAVE:
+            strlcat(sv_named_save_steps, "B", sizeof(sv_named_save_steps));
+            return !sv_named_save_veto;
+        case GAME_CHECKPOINT_SAVE_COMMITTED:
+            strlcat(sv_named_save_steps, "A", sizeof(sv_named_save_steps));
+            return true;
+        default:
+            strlcat(sv_named_save_steps, "?", sizeof(sv_named_save_steps));
+            return false;
+    }
 }
 
 static bool SV_TestNamedSaveWrite(cstring_t path) {
@@ -92,16 +106,10 @@ static bool SV_TestNamedSaveWrite(cstring_t path) {
     return fclose(file) == 0;
 }
 
-static void SV_TestNamedSaveAfter(cstring_t name) {
-    (void)name;
-    strlcat(sv_named_save_steps, "A", sizeof(sv_named_save_steps));
-}
-
 TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failure) {
     struct game_export api = {
-        .BeforeSaveGame = SV_TestNamedSaveBefore,
         .SaveGame = SV_TestNamedSaveWrite,
-        .AfterSaveGame = SV_TestNamedSaveAfter,
+        .Checkpoint = SV_TestNamedSaveCheckpoint,
     };
     struct game_export *old_game = ge;
     serverState_t const old_state = sv.state;
@@ -118,6 +126,14 @@ TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failur
     Cvar_Set("dedicated", "0");
     SV_ClearSessionRequests();
 
+    sv_named_save_veto = true;
+    sv_named_save_fail = false;
+    sv_named_save_steps[0] = '\0';
+    SV_RequestSession(SESSION_SAVE_NAMED, name);
+    T_STREQ(sv_named_save_steps, "B");
+    T_ASSERT(!SV_TakeSessionPresentation(&request));
+
+    sv_named_save_veto = false;
     sv_named_save_fail = true;
     sv_named_save_steps[0] = '\0';
     SV_RequestSession(SESSION_SAVE_NAMED, name);
@@ -165,7 +181,7 @@ bool SV_GetScriptSaveMap(cstring_t name, string_t map, uint32_t map_size) {
     return true;
 }
 
-static bool SV_RestoreSaveFile(cstring_t path, cstring_t name, cstring_t map, bool notify_loaded) {
+static bool SV_RestoreSaveFile(cstring_t path, cstring_t name, cstring_t map, gameCheckpointPhase_t phase) {
     if (!path || !map || !*map) return false;
     /* Q2 SpawnEntities then SV_CheckForSavegame: ClearWorld + ReadLevel before
      * reconnect/begin. JASS main() must run during SV_Map before ReadGame. */
@@ -176,18 +192,16 @@ static bool SV_RestoreSaveFile(cstring_t path, cstring_t name, cstring_t map, bo
         SV_Map(map);
         return false;
     }
-    /* EVENT_GAME_LOADED is the named user-save callback that restores a
-     * campaign's backed-up zones. Internal zone loads must not fire it or
-     * overwrite the live Blizzard/Zones directory with an older backup. */
-    if (notify_loaded && ge->AfterLoadGame) ge->AfterLoadGame(name);
-    else if (!notify_loaded && ge->AfterScriptLoadGame) ge->AfterScriptLoadGame(name);
+    /* Keep named restores distinct from scripted zone restores: the latter
+     * must not replace live campaign zone storage with a slot's backup. */
+    SV_NotifyCheckpoint(phase, name);
     return true;
 }
 
 bool SV_LoadGame(cstring_t name, cstring_t map) {
     PATHSTR path;
     if (!name || !SV_SavePath(name, path)) return false;
-    return SV_RestoreSaveFile(path, name, map, true);
+    return SV_RestoreSaveFile(path, name, map, GAME_CHECKPOINT_USER_RESTORED);
 }
 
 bool SV_LoadScriptGame(cstring_t name, cstring_t map) {
@@ -195,7 +209,7 @@ bool SV_LoadScriptGame(cstring_t name, cstring_t map) {
     if (!SV_ScriptSavePath(name, path) ||
         !SV_GetScriptSaveMap(name, actual_map, sizeof(actual_map)) ||
         strcmp(actual_map, map)) return false;
-    return SV_RestoreSaveFile(path, name, map, false);
+    return SV_RestoreSaveFile(path, name, map, GAME_CHECKPOINT_SCRIPT_RESTORED);
 }
 #endif
 

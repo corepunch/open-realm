@@ -3546,10 +3546,7 @@ struct game_export *GetGameAPI(struct game_import *import) {
     globals.SaveGame = WriteGame;
     globals.LoadGame = ReadGame;
     globals.GetSaveMap = G_GetSaveMap;
-    globals.BeforeSaveGame = G_BeforeSaveGame;
-    globals.AfterSaveGame = G_AfterSaveGame;
-    globals.AfterLoadGame = G_AfterLoadGame;
-    globals.AfterScriptLoadGame = G_AfterScriptLoadGame;
+    globals.Checkpoint = G_Checkpoint;
     globals.GetWorldBounds = CM_GetWorldBounds;
     globals.PathingEntityIsIgnored = entity_is_pathing_ignored;
     globals.edict_size = sizeof(struct edict_s);
