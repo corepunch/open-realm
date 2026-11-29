@@ -134,12 +134,6 @@ void PF_Sleep(uint32_t msec) {
     usleep(msec * 1000);
 }
 
-static void PF_RequestSession(sessionAction_t action, cstring_t argument) {
-    /* Sidecars are completion notifications from the authoritative save path,
-     * not actions a game callback can emit on its own. */
-    if (action != SESSION_SAVE_SIDECAR) SV_RequestSession(action, argument);
-}
-
 static bool PF_RequestExternalTransition(gameExternalAction_t action, cstring_t map) {
     switch (action) {
     case GAME_EXTERNAL_MAP:
@@ -238,7 +232,7 @@ void SV_InitGameProgs(void) {
     import.LinkEntity = SV_LinkEntity;
     import.UnlinkEntity = SV_UnlinkEntity;
     import.BoxEdicts = SV_AreaEdicts;
-    import.RequestSession = PF_RequestSession;
+    import.RequestSession = SV_RequestSession;
     import.ResolveMap = Com_ResolveMapArgument;
     import.ClearWorld = SV_ClearWorld;
     import.configstring = PF_Configstring;

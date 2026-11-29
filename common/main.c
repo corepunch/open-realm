@@ -403,9 +403,57 @@ typedef struct {
 } server_worker_t;
 
 static server_worker_t server_worker;
+static _Thread_local bool com_in_server_worker;
+
+typedef struct comLocalCheckpoint {
+    struct comLocalCheckpoint *next;
+    char name[];
+} comLocalCheckpoint_t;
+
+/* The worker only appends; the host only takes the list after joining its tick.
+ * Unlike the cinematic FIFO this cannot silently discard a committed save. */
+static comLocalCheckpoint_t *com_checkpoint_head, *com_checkpoint_tail;
+
+static void Com_WriteLocalCheckpoint(cstring_t name) {
+    if (!CL_ControlGroupsSave(name))
+        fprintf(stderr, "save: could not persist local control groups for %s\n", name);
+}
+
+void Com_CommitLocalCheckpoint(cstring_t name) {
+    if (Cvar_Integer("dedicated", 0)) return;
+    if (!com_in_server_worker) {
+        /* A subsequent console command can immediately load/reset the groups. */
+        Com_WriteLocalCheckpoint(name);
+        return;
+    }
+
+    size_t len = strlen(name) + 1;
+    comLocalCheckpoint_t *checkpoint = malloc(sizeof(*checkpoint) + len);
+    if (!checkpoint) {
+        fprintf(stderr, "save: could not queue local control groups for %s\n", name);
+        return;
+    }
+    checkpoint->next = NULL;
+    memcpy(checkpoint->name, name, len);
+    if (com_checkpoint_tail) com_checkpoint_tail->next = checkpoint;
+    else com_checkpoint_head = checkpoint;
+    com_checkpoint_tail = checkpoint;
+}
+
+static void Com_FinishLocalCheckpoints(void) {
+    comLocalCheckpoint_t *checkpoint = com_checkpoint_head;
+    com_checkpoint_head = com_checkpoint_tail = NULL;
+    while (checkpoint) {
+        comLocalCheckpoint_t *next = checkpoint->next;
+        Com_WriteLocalCheckpoint(checkpoint->name);
+        free(checkpoint);
+        checkpoint = next;
+    }
+}
 
 static int Com_ServerWorkerMain(void *unused) {
     (void)unused;
+    com_in_server_worker = true;
     for (;;) {
         SDL_SemWait(server_worker.work);
         if (server_worker.stop) break;
@@ -438,6 +486,8 @@ static double Com_ServerWorkerWait(void) {
     if (!server_worker.pending) return 0.0;
     SDL_SemWait(server_worker.done);
     server_worker.pending = false;
+    /* This must precede pending map changes, client input/commands, and shutdown. */
+    Com_FinishLocalCheckpoints();
     return server_worker.last_ms;
 }
 

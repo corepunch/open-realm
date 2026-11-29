@@ -293,6 +293,7 @@ bool CL_ControlGroupsSave(cstring_t name);
 void CL_ControlGroupsLoad(cstring_t name);
 void CL_LoadingFrame(void);
 void Com_PumpMapPresentation(void);
+void Com_CommitLocalCheckpoint(cstring_t name);
 
 void SV_Init(void);
 void SV_Frame(uint32_t msec);

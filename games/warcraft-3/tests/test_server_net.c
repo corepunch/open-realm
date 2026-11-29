@@ -31,6 +31,7 @@ void SV_InitGameProgs(void) {}
 void Com_PumpMapPresentation(void) {
     if (cm_loading && !Cvar_Integer("dedicated", 0)) cm_loading_frame_calls++;
 }
+void Com_CommitLocalCheckpoint(cstring_t name) { (void)name; }
 void SV_ClearWorld(void) {}
 bool CM_LoadMap(cstring_t mapFilename, cmLoadYield_t yield) {
     (void)mapFilename;
@@ -1749,8 +1750,6 @@ TEST(server_net, listen_session_drains_typed_presentation_separately_from_transi
     test_client_stubs_set_cvar("dedicated", "0");
     SV_RequestSession(SESSION_MOVIE, "Movies/Ending.mpq");
     SV_RequestSession(SESSION_MODEL_CINEMATIC, "model.mdl");
-    SV_RequestSession(SESSION_SAVE_SIDECAR, "../outside");
-    SV_RequestSession(SESSION_SAVE_SIDECAR, "chapter-01");
     SV_RequestSession(SESSION_LEVEL, "Old.w3m");
     SV_RequestSession(SESSION_LEVEL, "Test.w3m");
     SV_Frame(FRAMETIME);
@@ -1760,8 +1759,6 @@ TEST(server_net, listen_session_drains_typed_presentation_separately_from_transi
     T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_MOVIE);
     T_STREQ(pending.arg, "Movies/Ending.mpq");
     T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_MODEL_CINEMATIC);
-    T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_SAVE_SIDECAR);
-    T_STREQ(pending.arg, "chapter-01");
     T_ASSERT(!SV_TakeSessionPresentation(&pending));
     T_ASSERT(SV_TakeSessionTransition(&pending)); T_EQ(pending.type, SESSION_LEVEL);
     T_STREQ(pending.arg, "Test.w3m");
@@ -1777,7 +1774,6 @@ TEST(server_net, dedicated_applies_authored_transitions_without_local_presentati
     uint32_t const local_pumps = cm_loading_frame_calls;
     SV_RequestSession(SESSION_MOVIE, "Movies/Ending.mpq");
     SV_RequestSession(SESSION_MODEL_CINEMATIC, "model.mdl");
-    SV_RequestSession(SESSION_SAVE_SIDECAR, "chapter-01");
     SV_RequestSession(SESSION_LOAD, "chapter-01");
     SV_RequestSession(SESSION_MENU, "menu_main");
     T_ASSERT(!SV_TakeSessionPresentation(&pending));

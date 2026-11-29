@@ -823,10 +823,6 @@ static void CL_TakeServerSessionRequests(void) {
         case SESSION_MODEL_CINEMATIC:
             CL_QueueModelCinematic(request.arg);
             break;
-        case SESSION_SAVE_SIDECAR:
-            if (!CL_ControlGroupsSave(request.arg))
-                fprintf(stderr, "save: could not persist local control groups\n");
-            break;
         default:
             break;
         }

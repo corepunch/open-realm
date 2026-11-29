@@ -63,11 +63,9 @@ void SV_RequestSession(sessionAction_t action, cstring_t arg) {
 #endif
         return;
     case SESSION_LOAD:
-    case SESSION_SAVE_SIDECAR:
         if (Cvar_Integer("dedicated", 0)) return;
         if (!arg || !*arg || strchr(arg, '/') || strchr(arg, '\\') ||
             strlen(arg) >= sizeof(pending.arg)) return;
-        local_only = action == SESSION_SAVE_SIDECAR;
         strlcpy(pending.arg, arg, sizeof(pending.arg));
         break;
     case SESSION_SCRIPT_LOAD:
