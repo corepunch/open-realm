@@ -483,7 +483,7 @@ extern wowClient_t wow_clients[MAX_CLIENTS];
 /* Game adapts gi.* onto stb_dbc.h's shared cache I/O table (see common/stb_dbc.h). */
 static inline void *G_DbcRead(cstring_t filename, uint32_t *size) {
     uint32_t s = 0;
-    void *data = gi.ReadFile(filename, &s);
+    void *data = Game_ReadFile(filename, &s);
     if (size) *size = s;
     return data;
 }

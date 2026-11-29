@@ -139,7 +139,7 @@ typedef struct {
 static g_cmodel_t g_models[G_MAX_MODELS];
 
 int G_RegisterModel(cstring_t filename) {
-    int index = gi.ModelIndex(filename);
+    int index = GI_ModelIndex(&gi, filename);
     if (index > 0 && index < G_MAX_MODELS && !g_models[index].filename[0])
         strncpy(g_models[index].filename, filename, MAX_PATHLEN - 1);
     return index;
@@ -150,7 +150,7 @@ static uint8_t *ReadModelFile(cstring_t filename, uint32_t *out_size) {
 
     if (!filename || !*filename)
         return NULL;
-    data = gi.ReadFile(filename, out_size);
+    data = Game_ReadFile(filename, out_size);
     if (!data) {
         PATHSTR path;
         size_t len = strlen(filename);
@@ -162,7 +162,7 @@ static uint8_t *ReadModelFile(cstring_t filename, uint32_t *out_size) {
         ext = strstr(path, ".m3");
         if (ext && ext[3] == '\0' && (size_t)(ext - path) + 5 <= sizeof(path)) {
             memcpy(ext, ".m3x", 5);
-            data = gi.ReadFile(path, out_size);
+            data = Game_ReadFile(path, out_size);
         }
     }
     return data;

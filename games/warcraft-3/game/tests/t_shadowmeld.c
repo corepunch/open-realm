@@ -544,16 +544,16 @@ TEST(wc3_shadowmeld, hide_state_changes_invalidate_command_card) {
         gameCommandButton_t button;
         gameCommandButton_t state = { .engaged = G_CommandButtonToggleOn(fix.unit, &item, false, -1) };
         void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-        int (*old_image_index)(cstring_t) = gi.ImageIndex;
+        int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
         gi.Write = shadowmeld_capture_write;
-        gi.ImageIndex = shadowmeld_test_image_index;
+        game_test_media.ImageIndex = shadowmeld_test_image_index;
         shadowmeld_command_frame_seen = false;
         UI_WriteCommandButtonFrame(&state);
         T_ASSERT(shadowmeld_command_frame_seen);
         T_ASSERT(shadowmeld_command_frame.flagsvalue & UIFLAG_ABILITY_ENGAGED);
         T_ASSERT(!(shadowmeld_command_frame.flagsvalue & UIFLAG_ALTERNATE_ACTIVE));
         gi.Write = old_write;
-        gi.ImageIndex = old_image_index;
+        game_test_media.ImageIndex = old_image_index;
         T_ASSERT(G_BuildCommandButton(fix.unit, "Ashm", false, 0, &button));
         T_EQ(button.engaged, 1);
     }

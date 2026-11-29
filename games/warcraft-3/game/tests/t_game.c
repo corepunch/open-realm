@@ -1835,9 +1835,15 @@ static handle_t status_icon_missing_read(cstring_t path, uint32_t *size) {
     if (size) *size = 0;
     return NULL;
 }
+static bool status_icon_missing_read_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = status_icon_missing_read(path, &io->size);
+    return io->bytes != NULL;
+}
+
 
 TEST(wc3_game, hud_status_icon_neutral_fallback_is_cached) {
-    handle_t (*saved_read)(cstring_t, uint32_t *) = gi.ReadFile;
+    __typeof__(gi.AccessAsset) saved_read = gi.AccessAsset;
     cstring_t texture;
 
     UI_TestResetInfoPanelIconCache();
@@ -1845,25 +1851,25 @@ TEST(wc3_game, hud_status_icon_neutral_fallback_is_cached) {
     T_STREQ(texture, "TestUI\\Textures\\solid_white.blp");
 
     status_icon_read_count = 0;
-    gi.ReadFile = status_icon_missing_read;
+    gi.AccessAsset = status_icon_missing_read_access;
     T_STREQ(UI_TestResolveTypedInfoPanelIcon("Armor", "Hero", false), texture);
     T_EQ(status_icon_read_count, 0);
-    gi.ReadFile = saved_read;
+    gi.AccessAsset = saved_read;
 }
 
 TEST(wc3_game, hud_status_icon_missing_candidates_cache_null) {
-    handle_t (*saved_read)(cstring_t, uint32_t *) = gi.ReadFile;
+    __typeof__(gi.AccessAsset) saved_read = gi.AccessAsset;
 
     UI_TestResetInfoPanelIconCache();
     status_icon_read_count = 0;
-    gi.ReadFile = status_icon_missing_read;
+    gi.AccessAsset = status_icon_missing_read_access;
     T_NULL(UI_TestResolveTypedInfoPanelIcon("Armor", "Divine", false));
     T_ASSERT(status_icon_read_count >= 1);
 
     status_icon_read_count = 0;
     T_NULL(UI_TestResolveTypedInfoPanelIcon("Armor", "Divine", false));
     T_EQ(status_icon_read_count, 0);
-    gi.ReadFile = saved_read;
+    gi.AccessAsset = saved_read;
 }
 
 TEST(wc3_game, hud_timed_status_fraction_is_owner_only_except_hex) {
@@ -2026,7 +2032,7 @@ TEST(wc3_game, multiselect_payload_marks_the_focused_unit_type_subgroup) {
 
 TEST(wc3_game, multiselect_icons_use_unit_profile_art) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameClient_t *client = &game.clients[0];
     edict_t *selected[2];
     UnitProfile_t elite_assassin_profile = { .art = "TestUI\\Textures\\EliteAssassinIcon.blp" };
@@ -2041,10 +2047,10 @@ TEST(wc3_game, multiselect_icons_use_unit_profile_art) {
     selected[1]->data.UnitProfile = &saboteur_profile;
     multiselect_capture_count = 0;
     gi.Write = selection_test_write;
-    gi.ImageIndex = multiselect_test_image_index;
+    game_test_media.ImageIndex = multiselect_test_image_index;
     UI_WriteMultiselect(selected, 2, client);
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 
     T_EQ(multiselect_capture_count, 2);
     T_EQ(multiselect_capture_images[0], 101);
@@ -2188,7 +2194,7 @@ TEST(wc3_game, multiselect_info_panel_refreshes_when_membership_shrinks) {
 TEST(wc3_game, multiselect_portrait_uses_focused_unit_and_safe_area_root) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     gameClient_t *client = &game.clients[0];
     edict_t *player = &g_edicts[0];
     edict_t *first, *second;
@@ -2220,11 +2226,11 @@ TEST(wc3_game, multiselect_portrait_uses_focused_unit_and_safe_area_root) {
     portrait_capture_text_relative = false;
     gi.Write = portrait_test_write;
     gi.unicast = selection_test_unicast;
-    gi.FontIndex = portrait_test_font;
+    game_test_media.FontIndex = portrait_test_font;
     UI_WriteSelectedPortraitLayer(player);
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
 
     T_ASSERT(!portrait_capture_root_widescreen);
     T_EQ(portrait_capture_root, 0);
@@ -2243,11 +2249,11 @@ TEST(wc3_game, multiselect_portrait_uses_focused_unit_and_safe_area_root) {
     portrait_capture_root_widescreen = false;
     gi.Write = portrait_test_write;
     gi.unicast = selection_test_unicast;
-    gi.FontIndex = portrait_test_font;
+    game_test_media.FontIndex = portrait_test_font;
     UI_WriteSelectedPortraitLayer(player);
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
 
     T_ASSERT(!portrait_capture_root_widescreen);
     T_EQ(portrait_capture_root, 0);
@@ -2276,7 +2282,7 @@ void test_sound_event(edict_t *ent, uint32_t request, uint32_t event);
 TEST(wc3_game, selected_unit_portrait_follows_confirmed_playback) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     gameClient_t *client = &game.clients[0];
     edict_t *player = &g_edicts[0];
     edict_t *unit;
@@ -2300,7 +2306,7 @@ TEST(wc3_game, selected_unit_portrait_follows_confirmed_playback) {
     portrait_capture_animation[0] = '\0';
     gi.Write = portrait_test_write;
     gi.unicast = selection_test_unicast;
-    gi.FontIndex = portrait_test_font;
+    game_test_media.FontIndex = portrait_test_font;
     UI_WriteSelectedPortraitLayer(player);
     T_STREQ(portrait_capture_animation, "Portrait Talk");
 
@@ -2311,7 +2317,7 @@ TEST(wc3_game, selected_unit_portrait_follows_confirmed_playback) {
     UI_WriteSelectedPortraitLayer(player);
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
     T_STREQ(portrait_capture_animation, "Portrait");
 }
 
@@ -2899,7 +2905,7 @@ static int hud_test_image_index(cstring_t name) {
 }
 
 TEST(wc3_game, hud_image_rebinds_after_configstring_wipe) {
-    int (*old_image)(cstring_t) = gi.ImageIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
     cstring_t (*old_get)(uint32_t) = gi.GetConfigstring;
     FRAMEDEF frame = { .Type = FT_TEXTURE };
     uiFrame_t wire = { 0 };
@@ -2907,7 +2913,7 @@ TEST(wc3_game, hud_image_rebinds_after_configstring_wipe) {
     char textbuf[128] = { 0 };
     uint32_t chrome, button, reused;
 
-    gi.ImageIndex = hud_test_image_index;
+    game_test_media.ImageIndex = hud_test_image_index;
     gi.GetConfigstring = hud_test_get_configstring;
     memset(hud_test_images, 0, sizeof(hud_test_images));
     UI_ResetHud();
@@ -2927,7 +2933,7 @@ TEST(wc3_game, hud_image_rebinds_after_configstring_wipe) {
     T_ASSERT(wire.tex.index != reused);
 
     UI_ResetHud();
-    gi.ImageIndex = old_image;
+    game_test_media.ImageIndex = old_image;
     gi.GetConfigstring = old_get;
 }
 
@@ -2972,7 +2978,7 @@ TEST(wc3_game, title_only_leaderboard_does_not_reserve_an_empty_row) {
     uint32_t old_dirty;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     setup_test_world();
     old_board = level.leaderboards[0];
@@ -2994,13 +3000,13 @@ TEST(wc3_game, title_only_leaderboard_does_not_reserve_an_empty_row) {
     leaderboard_measure_capture_text[0] = '\0';
     gi.Write = leaderboard_test_write;
     gi.unicast = selection_test_unicast;
-    gi.FontIndex = portrait_test_font;
+    game_test_media.FontIndex = portrait_test_font;
 
     UI_WriteLeaderboard(&g_edicts[0]);
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
     hud.leaderboard = old_binding;
     level.leaderboards[0] = old_board;
     level.player_leaderboards[0] = old_player_board;
@@ -3022,7 +3028,7 @@ TEST(wc3_game, leaderboard_preserves_blank_title_trailing_rows_and_authored_labe
     uint32_t old_dirty;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     leaderboard_t *board;
 
     setup_test_world();
@@ -3066,13 +3072,13 @@ TEST(wc3_game, leaderboard_preserves_blank_title_trailing_rows_and_authored_labe
     leaderboard_measure_capture_text[0] = '\0';
     gi.Write = leaderboard_test_write;
     gi.unicast = selection_test_unicast;
-    gi.FontIndex = portrait_test_font;
+    game_test_media.FontIndex = portrait_test_font;
 
     UI_WriteLeaderboard(&g_edicts[0]);
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
     hud.leaderboard = old_binding;
     level.leaderboards[0] = old_board;
     level.player_leaderboards[0] = old_player_board;
@@ -3109,14 +3115,14 @@ TEST(wc3_game, hud_save_panel_accepts_native_list_in_authored_frame_slot) {
 }
 
 TEST(wc3_game, hud_reset_drops_cached_image_names) {
-    int (*old_image)(cstring_t) = gi.ImageIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
     FRAMEDEF frame = { .Type = FT_TEXTURE };
     uiFrame_t wire = { 0 };
     uint8_t typedata[128] = { 0 };
     char textbuf[128] = { 0 };
     uint32_t chrome;
 
-    gi.ImageIndex = hud_test_image_index;
+    game_test_media.ImageIndex = hud_test_image_index;
     memset(hud_test_images, 0, sizeof(hud_test_images));
     UI_ResetHud();
     chrome = UI_LoadTexture("UI\\Console\\HumanUITile-InventoryCover.blp", false);
@@ -3131,7 +3137,7 @@ TEST(wc3_game, hud_reset_drops_cached_image_names) {
      * path is only reachable from a leftover FRAMEDEF. */
     T_EQ(wire.tex.index, chrome);
 
-    gi.ImageIndex = old_image;
+    game_test_media.ImageIndex = old_image;
 }
 
 TEST(wc3_game, hud_control_state_art_is_embedded_but_button_text_is_not_art) {
@@ -3262,12 +3268,12 @@ static void quest_test_write(pfWriteType_t type, void const *value) {
 /* Serialize the stock skin model as a passive foreground sprite, relative to the authored quest button. */
 TEST(wc3_game, hud_quest_indicator_uses_skin_anchor_and_timeout) {
     __typeof__(gi.Write) old_write = gi.Write;
-    __typeof__(gi.ModelIndex) old_model = gi.ModelIndex;
+    __typeof__(game_test_media.ModelIndex) old_model = game_test_media.ModelIndex;
     frameDef_t *old_button = hud.upper.UpperButtonBarQuestsButton;
     uint32_t oldtime = level.time;
     gameClient_t *client = &game.clients[0];
     FRAMEDEF button = { .Type = FT_FRAME };
-    gi.Write = quest_test_write; gi.ModelIndex = quest_test_model;
+    gi.Write = quest_test_write; game_test_media.ModelIndex = quest_test_model;
     hud.upper.UpperButtonBarQuestsButton = &button;
     UI_ResetFrameWriteList(); UI_WriteFrame(&button);
     level.time = 100; client->quest_until = 200; quest_sprite_count = 0;
@@ -3282,7 +3288,7 @@ TEST(wc3_game, hud_quest_indicator_uses_skin_anchor_and_timeout) {
     level.time = 200;
     UI_WriteQuestIndicator(client); T_EQ(quest_sprite_count, 1);
     client->quest_until = 0; level.time = oldtime;
-    gi.Write = old_write; gi.ModelIndex = old_model; hud.upper.UpperButtonBarQuestsButton = old_button;
+    gi.Write = old_write; game_test_media.ModelIndex = old_model; hud.upper.UpperButtonBarQuestsButton = old_button;
     UI_ResetFrameWriteList();
 }
 
@@ -3301,14 +3307,14 @@ static void autocast_test_write(pfWriteType_t type, void const *value) {
 /* Serialize the autocast skin model as a foreground sprite when alternate_active is set. */
 TEST(wc3_game, hud_autocast_indicator_uses_skin_model_and_overlay) {
     __typeof__(gi.Write) old_write = gi.Write;
-    __typeof__(gi.ModelIndex) old_model = gi.ModelIndex;
-    __typeof__(gi.ImageIndex) old_image = gi.ImageIndex;
+    __typeof__(game_test_media.ModelIndex) old_model = game_test_media.ModelIndex;
+    __typeof__(game_test_media.ImageIndex) old_image = game_test_media.ImageIndex;
     uint32_t oldnum = ui_next_frame_number;
     gameCommandButton_t button = { .command = "AHea", .art = "test", .alternate = "autocast AHea", .alternate_active = 1 };
 
     ui_next_frame_number = 1;
 
-    gi.Write = autocast_test_write; gi.ModelIndex = autocast_test_model; gi.ImageIndex = autocast_test_image;
+    gi.Write = autocast_test_write; game_test_media.ModelIndex = autocast_test_model; game_test_media.ImageIndex = autocast_test_image;
     autocast_sprite_count = 0;
     UI_ResetFrameWriteList();
     UI_WriteCommandButtonFrame(&button);
@@ -3346,21 +3352,21 @@ TEST(wc3_game, hud_autocast_indicator_uses_skin_model_and_overlay) {
     T_EQ(autocast_sprite.parent, autocast_parent);
 
     ui_next_frame_number = oldnum;
-    gi.Write = old_write; gi.ModelIndex = old_model; gi.ImageIndex = old_image;
+    gi.Write = old_write; game_test_media.ModelIndex = old_model; game_test_media.ImageIndex = old_image;
     UI_ResetFrameWriteList();
 }
 
 /* No autocast sprite when alternate_active is off. */
 TEST(wc3_game, hud_autocast_indicator_suppressed_when_off) {
     __typeof__(gi.Write) old_write = gi.Write;
-    __typeof__(gi.ModelIndex) old_model = gi.ModelIndex;
-    __typeof__(gi.ImageIndex) old_image = gi.ImageIndex;
+    __typeof__(game_test_media.ModelIndex) old_model = game_test_media.ModelIndex;
+    __typeof__(game_test_media.ImageIndex) old_image = game_test_media.ImageIndex;
     uint32_t oldnum = ui_next_frame_number;
     gameCommandButton_t button = { .command = "AHea", .art = "test" };
 
     ui_next_frame_number = 1;
 
-    gi.Write = autocast_test_write; gi.ModelIndex = autocast_test_model; gi.ImageIndex = autocast_test_image;
+    gi.Write = autocast_test_write; game_test_media.ModelIndex = autocast_test_model; game_test_media.ImageIndex = autocast_test_image;
     autocast_sprite_count = 0;
     UI_ResetFrameWriteList();
     UI_WriteCommandButtonFrame(&button);
@@ -3368,7 +3374,7 @@ TEST(wc3_game, hud_autocast_indicator_suppressed_when_off) {
     T_EQ(autocast_sprite_count, 0);
 
     ui_next_frame_number = oldnum;
-    gi.Write = old_write; gi.ModelIndex = old_model; gi.ImageIndex = old_image;
+    gi.Write = old_write; game_test_media.ModelIndex = old_model; game_test_media.ImageIndex = old_image;
     UI_ResetFrameWriteList();
 }
 
@@ -3599,14 +3605,14 @@ static void message_layout_test_write(pfWriteType_t type, void const *value) {
 TEST(wc3_game, message_input_layout_authors_prompt_and_panel) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     edict_t *player;
     setup_test_world(); player = &g_edicts[0]; player->client->connected = true;
     message_layout_pending = message_layer_seen = message_panel_seen = message_prompt_seen = false;
     hover_font_count = hover_unicast_count = 0;
-    gi.Write = message_layout_test_write; gi.unicast = hover_test_unicast; gi.FontIndex = hover_test_font;
+    gi.Write = message_layout_test_write; gi.unicast = hover_test_unicast; game_test_media.FontIndex = hover_test_font;
     UI_WriteMessageInputLayout(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.FontIndex = old_font;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.FontIndex = old_font;
     T_ASSERT(message_layer_seen); T_ASSERT(message_panel_seen); T_ASSERT(message_prompt_seen);
     T_EQ(hover_unicast_count, 1);
 }
@@ -3614,8 +3620,8 @@ TEST(wc3_game, message_input_layout_authors_prompt_and_panel) {
 TEST(wc3_game, hover_layout_is_server_authored_with_entity_context_bindings) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     edict_t *player;
 
     setup_test_world(); player = &g_edicts[0]; player->client->connected = true;
@@ -3627,9 +3633,9 @@ TEST(wc3_game, hover_layout_is_server_authored_with_entity_context_bindings) {
     hover_frame_count = hover_unicast_count = hover_image_count = hover_font_count = 0;
     hover_cargo_frame = hover_mana_row_frame = hover_health_row_frame = 0; hover_unicast_target = NULL;
     gi.Write = hover_test_write; gi.unicast = hover_test_unicast;
-    gi.ImageIndex = hover_test_image; gi.FontIndex = hover_test_font;
+    game_test_media.ImageIndex = hover_test_image; game_test_media.FontIndex = hover_test_font;
     UI_WriteHoverLayout(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image; gi.FontIndex = old_font;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image; game_test_media.FontIndex = old_font;
 
     T_ASSERT(hover_layer_seen); T_EQ(hover_frame_count, 8);
     T_ASSERT(hover_name_seen); T_ASSERT(hover_name_sized); T_ASSERT(hover_name_centered); T_ASSERT(hover_name_short);

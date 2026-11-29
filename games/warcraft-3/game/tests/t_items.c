@@ -665,14 +665,14 @@ TEST(wc3_items, roc_hero_inventory_does_not_read_attribute_bonus_as_capacity) {
     slkTestData_t *rows = parse_slk_string(roc_inventory_slk), *old = G_SetSLKRows("AbilityData", rows);
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     setup_test_world();
     UI_ResetHud(); // image counts assume an empty HUD texture cache, not one left by earlier tests
     ((mapInfo_t *)level.mapinfo)->fileFormat = 24;
     edict_t *player = &g_edicts[0], *hero = alloc_test_unit(MAKEFOURCC('H','p','a','l'), 0, 0);
     player->client->ps.race = kPlayerRaceUndead; G_SelectEntity(player->client, hero);
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     FOR_LOOP(i, 3) {
         hero->data.UnitAbilities = &abilities[i];
         capacity[i] = G_InventoryCapacity(hero);
@@ -680,7 +680,7 @@ TEST(wc3_items, roc_hero_inventory_does_not_read_attribute_bonus_as_capacity) {
         reset_inventory_panel_capture(); G_RefreshInventoryLayer(player);
         image_count[i] = inventory_panel_image_count;
     }
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
     FOR_LOOP(i, 3) {
         T_EQ(capacity[i], 6); T_EQ(image_count[i], 0); /* No blocked-slot texture requests. */
@@ -812,7 +812,7 @@ TEST(wc3_items, gold_powerup_uses_authored_grant_without_inventory_slot) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
     void (*saved_unicast)(edict_t *) = gi.unicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     gameClient_t *saved_entity_client = g_edicts[0].client;
     bool const saved_connected = game.clients[0].connected;
     gameClient_t *ally = &game.clients[1];
@@ -860,7 +860,7 @@ TEST(wc3_items, gold_powerup_uses_authored_grant_without_inventory_slot) {
     gi.Write = pickup_text_write;
     gi.multicast = pickup_text_multicast;
     gi.unicast = pickup_text_unicast;
-    gi.FontIndex = pickup_text_font;
+    game_test_media.FontIndex = pickup_text_font;
 
     T_ASSERT(G_PickupItem(unit, item));
     T_EQ(pickup_text_capture.unicasts, 2);
@@ -872,7 +872,7 @@ TEST(wc3_items, gold_powerup_uses_authored_grant_without_inventory_slot) {
     gi.Write = saved_write;
     gi.multicast = saved_multicast;
     gi.unicast = saved_unicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     g_edicts[0].client = saved_entity_client;
     owner->connected = saved_connected;
     g_edicts[1].client = saved_ally_entity_client;
@@ -937,7 +937,7 @@ TEST(wc3_items, lumber_powerup_uses_authored_grant_without_inventory_slot) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
     void (*saved_unicast)(edict_t *) = gi.unicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     gameClient_t *saved_entity_client = g_edicts[0].client;
     bool const saved_connected = game.clients[0].connected;
     gameClient_t *ally = &game.clients[1];
@@ -983,7 +983,7 @@ TEST(wc3_items, lumber_powerup_uses_authored_grant_without_inventory_slot) {
     gi.Write = pickup_text_write;
     gi.multicast = pickup_text_multicast;
     gi.unicast = pickup_text_unicast;
-    gi.FontIndex = pickup_text_font;
+    game_test_media.FontIndex = pickup_text_font;
 
     T_ASSERT(G_PickupItem(unit, item));
     T_EQ(pickup_text_capture.unicasts, 2);
@@ -1011,7 +1011,7 @@ TEST(wc3_items, lumber_powerup_uses_authored_grant_without_inventory_slot) {
     gi.Write = saved_write;
     gi.multicast = saved_multicast;
     gi.unicast = saved_unicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     g_edicts[0].client = saved_entity_client;
     owner->connected = saved_connected;
     g_edicts[1].client = saved_ally_entity_client;
@@ -1780,7 +1780,7 @@ TEST(wc3_items, pickup_refreshes_inventory_for_connected_reserved_client_edict) 
 TEST(wc3_items, inventory_panel_uses_race_cover_when_selected_unit_has_no_inventory) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *peasant;
     gameClient_t *client;
 
@@ -1793,9 +1793,9 @@ TEST(wc3_items, inventory_panel_uses_race_cover_when_selected_unit_has_no_invent
 
     reset_inventory_refresh_capture(); reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
 
     T_ASSERT(inventory_refresh_saw_inventory_layer);
     T_ASSERT(!inventory_refresh_saw_other_layer);
@@ -1821,7 +1821,7 @@ TEST(wc3_items, inventory_panel_uses_race_cover_when_selected_unit_has_no_invent
 TEST(wc3_items, inventory_panel_covers_inventory_of_selected_unit_without_control) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *hero;
     gameClient_t *client;
 
@@ -1839,9 +1839,9 @@ TEST(wc3_items, inventory_panel_covers_inventory_of_selected_unit_without_contro
     T_EQ(G_InventoryCapacity(hero), MAX_INVENTORY);
     reset_inventory_refresh_capture(); reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
 
     T_EQ(inventory_panel_image_count, 1);
     T_STREQ(inventory_panel_images[0], "ConsoleInventoryCoverTexture");
@@ -1850,7 +1850,7 @@ TEST(wc3_items, inventory_panel_covers_inventory_of_selected_unit_without_contro
 TEST(wc3_items, footman_unit_inventory_stays_covered_until_human_backpack_is_researched) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *footman;
     gameClient_t *client;
 
@@ -1864,9 +1864,9 @@ TEST(wc3_items, footman_unit_inventory_stays_covered_until_human_backpack_is_res
     T_EQ(G_InventoryCapacity(footman), 0);
     reset_inventory_refresh_capture(); reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 1);
     T_STREQ(inventory_panel_images[0], "ConsoleInventoryCoverTexture");
 
@@ -1874,9 +1874,9 @@ TEST(wc3_items, footman_unit_inventory_stays_covered_until_human_backpack_is_res
     T_EQ(G_InventoryCapacity(footman), 2);
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 4);
     FOR_LOOP(i, 4) T_STREQ(inventory_panel_images[i], "ConsoleInventoryNoCapacity");
 }
@@ -1998,7 +1998,7 @@ TEST(wc3_items, inventory_get_and_drop_flags_gate_orders_but_not_script_style_mu
 TEST(wc3_items, inventory_panel_uses_local_player_race_not_selected_unit_race) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *peasant; gameClient_t *client;
 
     setup_test_world(); player = &g_edicts[0]; client = player->client;
@@ -2007,8 +2007,8 @@ TEST(wc3_items, inventory_panel_uses_local_player_race_not_selected_unit_race) {
     client->ps.race = kPlayerRaceOrc; G_SelectEntity(client, peasant);
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 1);
     T_STREQ(inventory_panel_images[0], "ConsoleInventoryCoverTexture");
 }
@@ -2016,7 +2016,7 @@ TEST(wc3_items, inventory_panel_uses_local_player_race_not_selected_unit_race) {
 TEST(wc3_items, inventory_panel_falls_back_to_default_skin_for_unknown_player_race) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *peasant; gameClient_t *client;
 
     setup_test_world(); player = &g_edicts[0]; client = player->client;
@@ -2025,8 +2025,8 @@ TEST(wc3_items, inventory_panel_falls_back_to_default_skin_for_unknown_player_ra
     client->ps.race = kPlayerRaceNone; G_SelectEntity(client, peasant);
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 1);
     T_STREQ(inventory_panel_images[0], "ConsoleInventoryCoverTexture");
 }
@@ -2034,7 +2034,7 @@ TEST(wc3_items, inventory_panel_falls_back_to_default_skin_for_unknown_player_ra
 TEST(wc3_items, inventory_panel_marks_only_slots_outside_reduced_capacity) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *unit; gameClient_t *client;
 
     setup_test_world(); player = &g_edicts[0]; client = player->client;
@@ -2043,8 +2043,8 @@ TEST(wc3_items, inventory_panel_marks_only_slots_outside_reduced_capacity) {
     client->ps.race = kPlayerRaceHuman; G_SelectEntity(client, unit);
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(G_InventoryCapacity(unit), 2); T_EQ(inventory_panel_image_count, 4);
     FOR_LOOP(i, 4) T_STREQ(inventory_panel_images[i], "ConsoleInventoryNoCapacity");
 }
@@ -2052,7 +2052,7 @@ TEST(wc3_items, inventory_panel_marks_only_slots_outside_reduced_capacity) {
 TEST(wc3_items, inventory_panel_leaves_all_slots_visible_at_full_capacity) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *unit; gameClient_t *client;
 
     setup_test_world(); player = &g_edicts[0]; client = player->client;
@@ -2061,15 +2061,15 @@ TEST(wc3_items, inventory_panel_leaves_all_slots_visible_at_full_capacity) {
     client->ps.race = kPlayerRaceHuman; G_SelectEntity(client, unit);
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(G_InventoryCapacity(unit), MAX_INVENTORY); T_EQ(inventory_panel_image_count, 0);
 }
 
 TEST(wc3_items, multiselect_inventory_panel_follows_focused_selected_unit) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *peasant, *inventory_unit;
     gameClient_t *client;
 
@@ -2089,8 +2089,8 @@ TEST(wc3_items, multiselect_inventory_panel_follows_focused_selected_unit) {
 
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 1);
     T_STREQ(inventory_panel_images[0], "ConsoleInventoryCoverTexture");
 
@@ -2101,8 +2101,8 @@ TEST(wc3_items, multiselect_inventory_panel_follows_focused_selected_unit) {
 
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write; gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = capture_inventory_panel_image; G_RefreshInventoryLayer(player);
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_EQ(inventory_panel_image_count, 4);
     FOR_LOOP(i, 4)
         T_STREQ(inventory_panel_images[i], "ConsoleInventoryNoCapacity");
@@ -2138,7 +2138,7 @@ TEST(wc3_items, wand_of_the_wind_charge_count_is_written_to_inventory_layer) {
     static ItemData_t wind_data = { .abilList = "AIcy", .uses = 3, .perishable = true };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *player, *unit, *item;
 
     setup_test_world();
@@ -2156,11 +2156,11 @@ TEST(wc3_items, wand_of_the_wind_charge_count_is_written_to_inventory_layer) {
     reset_inventory_panel_capture();
     gi.Write = capture_inventory_refresh_write;
     gi.unicast = capture_inventory_refresh_unicast;
-    gi.ImageIndex = capture_inventory_panel_image;
+    game_test_media.ImageIndex = capture_inventory_panel_image;
     G_RefreshInventoryLayer(player);
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 
     T_ASSERT(inventory_panel_charge_three_seen);
 }
@@ -4857,14 +4857,14 @@ TEST(wc3_cursor, inventory_drag_publishes_icon_and_clears_after_cancel_or_remova
     T_EQ(client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION], 2);
     gameInventoryItem_t info;
     T_ASSERT(G_BuildInventoryItem(unit, item, 0, &info));
-    T_EQ(client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE], gi.ImageIndex(info.art));
+    T_EQ(client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE], GI_ImageIndex(&gi, info.art));
     /* Signal must preserve the actual inventory instance and both drop callbacks. */
     stbIniCache_t saved_skin = game.config.map_skin;
-    int (*saved_image_index)(cstring_t) = gi.ImageIndex;
+    int (*saved_image_index)(cstring_t) = game_test_media.ImageIndex;
     game.config.map_skin = (stbIniCache_t){0};
     T_ASSERT(Stb_IniCacheLoadBuffer(&game.config.map_skin,
         "[CustomSkin]\nTeamColors=7\nTeamColor=TestColors\\Color\n"));
-    gi.ImageIndex = item_cursor_test_image;
+    game_test_media.ImageIndex = item_cursor_test_image;
     cstring_t signal[] = {"signal"};
     G_ClientCommand(clent, 1, signal);
     T_EQ(client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION], 3);
@@ -4874,7 +4874,7 @@ TEST(wc3_cursor, inventory_drag_publishes_icon_and_clears_after_cancel_or_remova
     T_ASSERT(client->menu.dragged_item == item);
     T_NOT_NULL(client->menu.on_entity_selected);
     T_NOT_NULL(client->menu.on_location_selected);
-    gi.ImageIndex = saved_image_index;
+    game_test_media.ImageIndex = saved_image_index;
     Stb_IniCacheFree(&game.config.map_skin); game.config.map_skin = saved_skin;
     G_ClientCommand(clent, 1, cancel);
     T_NULL(client->menu.dragged_item);

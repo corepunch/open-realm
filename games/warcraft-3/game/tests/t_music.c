@@ -198,7 +198,7 @@ TEST(wc3_music, map_skin_overrides_stock_music_skin_fields) {
     gameClient_t client = { .ps.race = kPlayerRaceHuman };
     cstring_t expected_versioned;
 
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
     gi.SetPriorityArchive(archive);

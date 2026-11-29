@@ -147,6 +147,12 @@ static handle_t test_read_file(cstring_t filename, uint32_t *size) {
     if (size) *size = 1;
     return strstr(filename, "Missile") ? calloc(1, 1) : NULL;
 }
+static bool test_read_file_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = test_read_file(path, &io->size);
+    return io->bytes != NULL;
+}
+
 
 void UI_WriteWowHud(edict_t *ent) { (void)ent; }
 void UI_WriteTaxi(edict_t *ent) { (void)ent; }
@@ -158,14 +164,20 @@ void UI_WriteWowHover(edict_t *ent) { (void)ent; }
 void UI_WriteWelcomeWindow(edict_t *ent) { (void)ent; }
 void UI_WriteLoadingLayout(edict_t *ent) { (void)ent; }
 
+static int test_register_media(gameMediaRequest_t const *request) {
+    switch (request->kind) {
+    case GAME_MEDIA_MODEL: return test_model_index(request->name);
+    default: return 0;
+    }
+}
+
 static struct game_import test_import(void) {
     struct game_import import;
     memset(&import, 0, sizeof(import));
+    import.RegisterMedia = test_register_media;
     import.MemAlloc = test_mem_alloc;
     import.MemFree = test_mem_free;
-    import.ModelIndex = test_model_index;
-    import.ImageIndex = NULL;
-    import.ReadFile = test_read_file;
+    import.AccessAsset = test_read_file_access;
     import.ClearWorld = test_clear_world;
     import.ApplyLobbySettings = test_apply_lobby_settings;
     import.configstring = test_configstring;

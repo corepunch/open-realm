@@ -335,7 +335,7 @@ static bool sc2_send_available_maps(uint32_t id) {
 
     if (!sc2_ensure_response_buffer()) return false;
     mark = sc2_response_begin(&writer, 17);
-    if (gi.ListMaps) gi.ListMaps(sc2_write_available_map, &writer);
+    if (gi.VisitCatalog) gi.VisitCatalog(GAME_CATALOG_MAPS, sc2_write_available_map, &writer);
     return sc2_response_finish(&writer, mark, id, NULL);
 }
 
@@ -1087,7 +1087,7 @@ static void sc2_handle_create(uint32_t id, wc3Sc2PbReader_t *request) {
     if (!player_setup_count) { sc2_send_create_response(id, 6, "player_setup is required"); return; }
     if (disable_fog) { sc2_send_create_response(id, 7, "disable_fog is not supported"); return; }
     if (unsupported_setup) { sc2_send_create_response(id, 7, "unsupported player setup; Warcraft map slots remain authoritative"); return; }
-    if (!gi.RequestMap || !gi.RequestMap(map)) { sc2_send_create_response(id, 2, "map path could not be resolved"); return; }
+    if (!gi.RequestExternalTransition || !gi.RequestExternalTransition(GAME_EXTERNAL_MAP, map)) { sc2_send_create_response(id, 2, "map path could not be resolved"); return; }
     if (seed_set) srand(seed);
     session.player_setup_count = player_setup_count;
     FOR_LOOP(i, player_setup_count) { session.player_setup[i].type = setup_types[i]; session.player_setup[i].race = setup_races[i]; }
@@ -1245,7 +1245,7 @@ static void sc2_handle_step(uint32_t id, wc3Sc2PbReader_t *request) {
 
 static void sc2_handle_restart(uint32_t id) {
     cstring_t path = level.map_path[0] ? level.map_path : session.map_path;
-    if (!path || !*path || !gi.RequestMap || !gi.RequestMap(path)) {
+    if (!path || !*path || !gi.RequestExternalTransition || !gi.RequestExternalTransition(GAME_EXTERNAL_MAP, path)) {
         wc3Sc2PbWriter_t writer; wc3Sc2PbMessageMark_t response;
         if (!sc2_ensure_response_buffer()) return;
         response = sc2_response_begin(&writer, 3);
@@ -1301,7 +1301,7 @@ static void sc2_dispatch_request(uint8_t const *data, uint32_t size) {
             }
             break;
         case 8:
-            session.status = SC2_STATUS_QUIT; sc2_send_empty(8, id, NULL); if (gi.RequestQuit) gi.RequestQuit(); break;
+            session.status = SC2_STATUS_QUIT; sc2_send_empty(8, id, NULL); if (gi.RequestExternalTransition) gi.RequestExternalTransition(GAME_EXTERNAL_QUIT, NULL); break;
         case 9:
             if (session.status != SC2_STATUS_IN_GAME && session.status != SC2_STATUS_ENDED)
                 sc2_send_empty(9, id, "game_info is unavailable in the current state");

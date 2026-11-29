@@ -100,13 +100,20 @@ static int test_font_index(cstring_t name, uint32_t fontSize) {
     return 0;
 }
 
+static int test_register_media(gameMediaRequest_t const *request) {
+    switch (request->kind) {
+    case GAME_MEDIA_MODEL: return test_model_index(request->name);
+    case GAME_MEDIA_IMAGE: return test_image_index(request->name);
+    case GAME_MEDIA_FONT: return test_font_index(request->name, request->font_size);
+    default: return 0;
+    }
+}
+
 static void reset_test_gi(void) {
+    gi.RegisterMedia = test_register_media;
     memset(&gi, 0, sizeof(gi));
     gi.MemAlloc = test_mem_alloc;
     gi.MemFree = test_mem_free;
-    gi.ModelIndex = test_model_index;
-    gi.ImageIndex = test_image_index;
-    gi.FontIndex = test_font_index;
     gi.ClearWorld = SV_ClearWorld;
     gi.ApplyLobbySettings = SV_ApplyLobbySettings;
 }

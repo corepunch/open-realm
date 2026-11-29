@@ -1643,6 +1643,13 @@ static void campaign_progress_test_user_path(cstring_t rel, string_t out, uint32
     if (!out || !out_size) return;
     snprintf(out, out_size, "%s", campaign_progress_test_path);
 }
+static bool campaign_progress_test_user_path_storage(gameStorageKind_t kind, gameStorageAccess_t access,
+                            cstring_t path, string_t out, uint32_t size) {
+    if (kind != GAME_STORAGE_USER || access == GAME_STORAGE_PROBE || !out || !size) return false;
+    campaign_progress_test_user_path(path, out, size);
+    return out[0] != '\0';
+}
+
 
 static int ui_sound_calls;
 static int ui_sound_value;
@@ -3196,14 +3203,14 @@ TEST(wc3_time, false_time_transition_drives_game_state_events) {
 }
 
 TEST(wc3_time, set_day_night_models_publishes_registered_dnc_models) {
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     void (*old_configstring)(uint32_t, cstring_t) = gi.configstring;
 
     dnc_model_index_calls = 0;
     dnc_configstring_calls = 0;
     memset(dnc_configstring_index, 0, sizeof(dnc_configstring_index));
     memset(dnc_configstring_value, 0, sizeof(dnc_configstring_value));
-    gi.ModelIndex = capture_dnc_model_index;
+    game_test_media.ModelIndex = capture_dnc_model_index;
     gi.configstring = capture_dnc_configstring;
 
     T_ASSERT(run_test_jass(
@@ -3218,7 +3225,7 @@ TEST(wc3_time, set_day_night_models_publishes_registered_dnc_models) {
     T_EQ(dnc_configstring_index[1], CS_ENTITY_LIGHT_MODEL);
     T_STREQ(dnc_configstring_value[1], "42");
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     gi.configstring = old_configstring;
 }
 
@@ -3420,13 +3427,13 @@ TEST(wc3_environment_fog, invalid_extended_style_disables_scene_fog) {
 }
 
 TEST(wc3_api, set_sky_model_publishes_registered_model) {
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     void (*old_configstring)(uint32_t, cstring_t) = gi.configstring;
 
     sky_model_index_calls = sky_configstring_calls = 0;
     sky_configstring_index = 0;
     sky_configstring_value[0] = '\0';
-    gi.ModelIndex = capture_sky_model_index;
+    game_test_media.ModelIndex = capture_sky_model_index;
     gi.configstring = capture_sky_configstring;
 
     T_ASSERT(run_test_jass(
@@ -3448,7 +3455,7 @@ TEST(wc3_api, set_sky_model_publishes_registered_model) {
     T_EQ(sky_configstring_index, CS_SKY);
     T_STREQ(sky_configstring_value, "0");
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     gi.configstring = old_configstring;
 }
 
@@ -4490,7 +4497,7 @@ TEST(wc3_api, command_error_uses_dedicated_replacing_hud_layer) {
     edict_t *ent = &g_edicts[0];
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     gc->ps.number = 0;
     ent->client = gc;
@@ -4504,7 +4511,7 @@ TEST(wc3_api, command_error_uses_dedicated_replacing_hud_layer) {
     command_error_recipient = NULL;
     gi.Write = capture_command_error_write;
     gi.unicast = capture_command_error_unicast;
-    gi.FontIndex = capture_command_error_font;
+    game_test_media.FontIndex = capture_command_error_font;
 
     UI_WriteCommandError(ent, "Not enough gold.");
 
@@ -4555,7 +4562,7 @@ TEST(wc3_api, command_error_uses_dedicated_replacing_hud_layer) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
+    game_test_media.FontIndex = old_font;
     G_SetClientConnected(ent, false);
 }
 
@@ -4564,11 +4571,11 @@ TEST(wc3_api, command_error_expires_without_touching_message_state) {
     edict_t *ent = &g_edicts[0];
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
 
     gc->ps.number = 0;
     ent->client = gc;
@@ -4581,11 +4588,11 @@ TEST(wc3_api, command_error_expires_without_touching_message_state) {
     ui_sound_calls = 0;
     gi.Write = capture_command_error_write;
     gi.unicast = capture_command_error_unicast;
-    gi.FontIndex = capture_command_error_font;
-    gi.SoundPolicy = capture_ui_sound_policy;
-    gi.Sound = capture_ui_sound;
-    gi.SoundIndex = capture_ui_sound_index;
-    gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.FontIndex = capture_command_error_font;
+    game_test_media.SoundPolicy = capture_ui_sound_policy;
+    game_test_media.Sound = capture_ui_sound;
+    game_test_media.SoundIndex = capture_ui_sound_index;
+    game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     G_ShowCommandErrorText(ent, "OpenRealm-only failure.");
     T_EQ(command_error_header_count, 2);
@@ -4612,11 +4619,11 @@ TEST(wc3_api, command_error_expires_without_touching_message_state) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
-    gi.SoundPolicy = old_sound_policy;
-    gi.Sound = old_sound;
-    gi.SoundIndex = old_soundindex;
-    gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.FontIndex = old_font;
+    game_test_media.SoundPolicy = old_sound_policy;
+    game_test_media.Sound = old_sound;
+    game_test_media.SoundIndex = old_soundindex;
+    game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetClientConnected(ent, false);
     G_CommandErrorReset();
 }
@@ -4639,11 +4646,11 @@ TEST(wc3_api, command_error_key_resolves_commandstrings_and_race_variant) {
     static mapTrigStr_t trigstr;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
 
     InitUnitData();
     memset(&trigstr, 0, sizeof(trigstr));
@@ -4673,11 +4680,11 @@ TEST(wc3_api, command_error_key_resolves_commandstrings_and_race_variant) {
     ui_sound_calls = 0;
     gi.Write = capture_command_error_write;
     gi.unicast = capture_command_error_unicast;
-    gi.FontIndex = capture_command_error_font;
-    gi.SoundPolicy = capture_ui_sound_policy;
-    gi.Sound = capture_ui_sound;
-    gi.SoundIndex = capture_ui_sound_index;
-    gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.FontIndex = capture_command_error_font;
+    game_test_media.SoundPolicy = capture_ui_sound_policy;
+    game_test_media.Sound = capture_ui_sound;
+    game_test_media.SoundIndex = capture_ui_sound_index;
+    game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     G_ShowCommandErrorKey(ent, "Nofood", NULL);
     T_EQ(command_error_header[1], WC3_LAYER_COMMAND_ERROR);
@@ -4688,11 +4695,11 @@ TEST(wc3_api, command_error_key_resolves_commandstrings_and_race_variant) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
-    gi.SoundPolicy = old_sound_policy;
-    gi.Sound = old_sound;
-    gi.SoundIndex = old_soundindex;
-    gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.FontIndex = old_font;
+    game_test_media.SoundPolicy = old_sound_policy;
+    game_test_media.Sound = old_sound;
+    game_test_media.SoundIndex = old_soundindex;
+    game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetClientConnected(ent, false);
 }
 
@@ -5552,9 +5559,9 @@ TEST(wc3_api, jass_sound_runtime_tracks_one_shot_volume_and_attachment_safely) {
 TEST(wc3_api, repeated_wait_for_sound_tracks_remaining_voice_offsets) {
     gameClient_t *gc = &game.clients[0];
     gsound_t lifetime = { 0 };
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     setup_test_world();
     G_JassSoundRuntimeInit(&lifetime);
@@ -5575,9 +5582,9 @@ TEST(wc3_api, repeated_wait_for_sound_tracks_remaining_voice_offsets) {
     gc->connected = true;
     currentplayer = &gc->ps;
     ui_sound_calls = 0;
-    gi.Sound = capture_ui_sound;
-    gi.SoundIndex = capture_ui_sound_index;
-    gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.Sound = capture_ui_sound;
+    game_test_media.SoundIndex = capture_ui_sound_index;
+    game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     T_ASSERT(run_test_jass(
         "globals\n"
@@ -5646,9 +5653,9 @@ TEST(wc3_api, repeated_wait_for_sound_tracks_remaining_voice_offsets) {
     jass_callbyname(level.vm, "AssertIntroStageDone", false);
     T_ASSERT(!jass_rterror_pending(level.vm));
 
-    gi.Sound = old_sound;
-    gi.SoundIndex = old_soundindex;
-    gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.Sound = old_sound;
+    game_test_media.SoundIndex = old_soundindex;
+    game_test_media.SoundIndexAlias = old_sound_alias;
     currentplayer = NULL;
 }
 
@@ -5669,18 +5676,18 @@ TEST(wc3_api, jass_create_sound_from_label_uses_merged_ambience_table) {
     edict_t *recipient = &g_edicts[0];
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old_rows = G_SetSLKRows("AmbienceSounds", rows);
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     recipient->client = gc;
     gc->ps.number = 0;
     gc->connected = true;
     currentplayer = &gc->ps;
     ui_sound_calls = 0; ui_sound_value = 0; ui_sound_volume = 0.0f; ui_sound_path[0] = '\0';
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
-    gi.SoundPolicy = capture_ui_sound_policy;
-    gi.Sound = capture_ui_sound; gi.SoundIndex = capture_ui_sound_index; gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
+    game_test_media.SoundPolicy = capture_ui_sound_policy;
+    game_test_media.Sound = capture_ui_sound; game_test_media.SoundIndex = capture_ui_sound_index; game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
@@ -5692,7 +5699,7 @@ TEST(wc3_api, jass_create_sound_from_label_uses_merged_ambience_table) {
     T_STREQ(ui_sound_path, "Sound\\Ambient\\ambient.wav");
     T_FEQ(ui_sound_volume, 0.5f, 0.001f);
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias; gi.Sound = old_sound; gi.SoundPolicy = old_sound_policy;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias; game_test_media.Sound = old_sound; game_test_media.SoundPolicy = old_sound_policy;
     currentplayer = NULL;
     G_SetSLKRows("AmbienceSounds", old_rows); free_slk_rows(rows);
 }
@@ -5714,13 +5721,13 @@ TEST(wc3_api, jass_create_sound_filename_with_label_keeps_explicit_file_and_uses
     edict_t *recipient = &g_edicts[0];
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old_rows = G_SetSLKRows("UnitAckSounds", rows);
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     recipient->client = gc; gc->ps.number = 0; gc->connected = true; currentplayer = &gc->ps;
     ui_sound_calls = 0; ui_sound_value = 0; ui_sound_volume = 0.0f; ui_sound_path[0] = '\0';
-    gi.Sound = capture_ui_sound; gi.SoundIndex = capture_ui_sound_index; gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.Sound = capture_ui_sound; game_test_media.SoundIndex = capture_ui_sound_index; game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
@@ -5732,7 +5739,7 @@ TEST(wc3_api, jass_create_sound_filename_with_label_keeps_explicit_file_and_uses
     T_STREQ(ui_sound_path, "Sound\\Custom\\explicit.wav");
     T_FEQ(ui_sound_volume, 0.25f, 0.001f);
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias; gi.Sound = old_sound; currentplayer = NULL;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias; game_test_media.Sound = old_sound; currentplayer = NULL;
     G_SetSLKRows("UnitAckSounds", old_rows); free_slk_rows(rows);
 }
 
@@ -5753,13 +5760,13 @@ TEST(wc3_api, jass_set_sound_params_from_label_keeps_filename_and_uses_dialog_pa
     edict_t *recipient = &g_edicts[0];
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old_rows = G_SetSLKRows("DialogSounds", rows);
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     recipient->client = gc; gc->ps.number = 0; gc->connected = true; currentplayer = &gc->ps;
     ui_sound_calls = 0; ui_sound_value = 0; ui_sound_volume = 0.0f; ui_sound_path[0] = '\0';
-    gi.Sound = capture_ui_sound; gi.SoundIndex = capture_ui_sound_index; gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.Sound = capture_ui_sound; game_test_media.SoundIndex = capture_ui_sound_index; game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
@@ -5772,24 +5779,24 @@ TEST(wc3_api, jass_set_sound_params_from_label_keeps_filename_and_uses_dialog_pa
     T_STREQ(ui_sound_path, "Sound\\Custom\\voice.wav");
     T_FEQ(ui_sound_volume, 0.5f, 0.001f);
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias; gi.Sound = old_sound; currentplayer = NULL;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias; game_test_media.Sound = old_sound; currentplayer = NULL;
     G_SetSLKRows("DialogSounds", old_rows); free_slk_rows(rows);
 }
 
 TEST(wc3_api, jass_start_sound_skips_disconnected_local_player) {
     gameClient_t *gc = &game.clients[0];
     edict_t *recipient = &g_edicts[0];
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     recipient->client = gc;
     gc->ps.number = 0;
     currentplayer = &gc->ps;
     ui_sound_calls = 0;
     ui_sound_value = 0;
-    gi.Sound = capture_ui_sound;
-    gi.SoundIndex = capture_ui_sound_index; gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    game_test_media.Sound = capture_ui_sound;
+    game_test_media.SoundIndex = capture_ui_sound_index; game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     gc->connected = false;
     T_ASSERT(run_test_jass(
@@ -5808,24 +5815,24 @@ TEST(wc3_api, jass_start_sound_skips_disconnected_local_player) {
     T_EQ(ui_sound_calls, 1);
     T_EQ(ui_sound_value, 77);
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias;
-    gi.Sound = old_sound;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias;
+    game_test_media.Sound = old_sound;
     currentplayer = NULL;
 }
 
 TEST(wc3_api, ui_sound_transport_waits_for_connected_client) {
     gameClient_t client = { 0 };
     edict_t ent = { .client = &client };
-    void (*old_sound)(edict_t *, int, int, float, float, float) = gi.Sound;
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    void (*old_sound)(edict_t *, int, int, float, float, float) = game_test_media.Sound;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     ui_sound_calls = 0;
     ui_sound_value = 0;
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
-    gi.SoundPolicy = capture_ui_sound_policy;
-    gi.Sound = capture_ui_sound;
-    gi.SoundIndex = capture_ui_sound_index; gi.SoundIndexAlias = capture_ui_sound_index_alias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
+    game_test_media.SoundPolicy = capture_ui_sound_policy;
+    game_test_media.Sound = capture_ui_sound;
+    game_test_media.SoundIndex = capture_ui_sound_index; game_test_media.SoundIndexAlias = capture_ui_sound_index_alias;
 
     G_PlayUISoundForPlayer(&ent, "InterfaceError");
     T_EQ(ui_sound_calls, 0);
@@ -5835,8 +5842,8 @@ TEST(wc3_api, ui_sound_transport_waits_for_connected_client) {
     T_EQ(ui_sound_calls, 1);
     T_EQ(ui_sound_value, 77);
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias;
-    gi.Sound = old_sound; gi.SoundPolicy = old_sound_policy;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias;
+    game_test_media.Sound = old_sound; game_test_media.SoundPolicy = old_sound_policy;
 }
 
 TEST(wc3_api, customize_entity_preserves_world_state) {
@@ -8406,7 +8413,7 @@ TEST(wc3_api, player_structure_count_survives_nonstructure_death) {
  * ========================================================================= */
 
 TEST(wc3_api, campaign_progress_natives_persist_stock_bj_unlocks) {
-    void (*old_user_path)(cstring_t, string_t, uint32_t) = gi.UserPath;
+     __typeof__(gi.StoragePath) old_user_path = gi.StoragePath;
     cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
     wc3CampaignProgress_t progress;
     wc3CampaignProgressKey_t campaign_key;
@@ -8415,7 +8422,7 @@ TEST(wc3_api, campaign_progress_natives_persist_stock_bj_unlocks) {
     remove(campaign_progress_test_path);
     remove(Test_TempPath("campaign-progress-native-test.orcp.tmp"));
     remove(Test_TempPath("campaign-progress-native-test.orcp.bak"));
-    gi.UserPath = campaign_progress_test_user_path;
+    gi.StoragePath = campaign_progress_test_user_path_storage;
     gi.CvarString = campaign_progress_roc_cvar;
     level.campaign_select_on_end = false;
     G_CampaignProgressResetRuntime();
@@ -8443,7 +8450,7 @@ TEST(wc3_api, campaign_progress_natives_persist_stock_bj_unlocks) {
     level.campaign_select_on_end = false;
     G_CampaignProgressResetRuntime();
     gi.CvarString = old_cvar;
-    gi.UserPath = old_user_path;
+    gi.StoragePath = old_user_path;
     remove(campaign_progress_test_path);
 }
 
@@ -8605,11 +8612,17 @@ static handle_t campaign_progress_test_read_campaign_strings(cstring_t name, uin
     if (copy) memcpy(copy, data, *size);
     return copy;
 }
+static bool campaign_progress_test_read_campaign_strings_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = campaign_progress_test_read_campaign_strings(path, &io->size);
+    return io->bytes != NULL;
+}
+
 
 TEST(wc3_api, campaign_progress_accepted_scripted_victory_records_playable_map) {
-    __typeof__(gi.UserPath) old_user_path = gi.UserPath;
+     __typeof__(gi.StoragePath) old_user_path = gi.StoragePath;
     __typeof__(gi.CvarString) old_cvar = gi.CvarString;
-    __typeof__(gi.ReadFile) old_read_file = gi.ReadFile;
+    __typeof__(gi.AccessAsset) old_read_file = gi.AccessAsset;
     __typeof__(gi.MemFree) old_mem_free = gi.MemFree;
     gameClient_t *old_clients = game.clients;
     uint32_t old_max_clients = game.max_clients;
@@ -8626,9 +8639,9 @@ TEST(wc3_api, campaign_progress_accepted_scripted_victory_records_playable_map) 
     strlcpy(old_map_path, level.map_path, sizeof(old_map_path));
     remove(campaign_progress_test_path);
     G_CampaignProgressResetRuntime();
-    gi.UserPath = campaign_progress_test_user_path;
+    gi.StoragePath = campaign_progress_test_user_path_storage;
     gi.CvarString = campaign_progress_roc_cvar;
-    gi.ReadFile = campaign_progress_test_read_campaign_strings;
+    gi.AccessAsset = campaign_progress_test_read_campaign_strings_access;
     gi.MemFree = free;
     game.clients = &human;
     game.max_clients = 1;
@@ -8654,9 +8667,9 @@ TEST(wc3_api, campaign_progress_accepted_scripted_victory_records_playable_map) 
     T_ASSERT(!G_CampaignProgressRecordVictory(0));
 
     G_CampaignProgressResetRuntime();
-    gi.UserPath = old_user_path;
+    gi.StoragePath = old_user_path;
     gi.CvarString = old_cvar;
-    gi.ReadFile = old_read_file;
+    gi.AccessAsset = old_read_file;
     gi.MemFree = old_mem_free;
     game.clients = old_clients;
     game.max_clients = old_max_clients;
@@ -8766,18 +8779,29 @@ static bool gamecache_test_write_path(cstring_t name, string_t out, uint32_t siz
     return false;
 }
 
+static bool gamecache_missing_storage(gameStorageKind_t kind, gameStorageAccess_t access,
+                                     cstring_t name, string_t out, uint32_t size) {
+    if (kind != GAME_STORAGE_SCRIPT_CACHE) return false;
+    if (access == GAME_STORAGE_READ) return gamecache_test_read_path(name, out, size);
+    return access == GAME_STORAGE_WRITE && gamecache_test_write_path(name, out, size);
+}
+
+static bool gamecache_fixture_storage(gameStorageKind_t kind, gameStorageAccess_t access,
+                                     cstring_t name, string_t out, uint32_t size) {
+    return kind == GAME_STORAGE_SCRIPT_CACHE && access == GAME_STORAGE_READ &&
+        gamecache_fixture_read_path(name, out, size);
+}
+
 TEST(wc3_api, init_game_cache_never_uses_creating_cache_resolver) {
     cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
     cstring_t (*old_scope)(void) = gi.ScriptScopeIdentity;
-    bool (*old_read)(cstring_t, string_t, uint32_t) = gi.ScriptCacheReadPath;
-    bool (*old_write)(cstring_t, string_t, uint32_t) = gi.ScriptCachePath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     gameCache_t *cache = calloc(1, sizeof(*cache));
     T_NOT_NULL(cache);
     if (!cache) return;
     gi.CvarString = gamecache_disk_cvar;
     gi.ScriptScopeIdentity = test_gamecache_scope_identity;
-    gi.ScriptCacheReadPath = gamecache_test_read_path;
-    gi.ScriptCachePath = gamecache_test_write_path;
+    gi.StoragePath = gamecache_missing_storage;
     test_gamecache_read_resolutions = 0;
     test_gamecache_write_resolutions = 0;
     G_GameCacheInit(cache, "Unused.w3v");
@@ -8786,8 +8810,7 @@ TEST(wc3_api, init_game_cache_never_uses_creating_cache_resolver) {
     free(cache);
     gi.CvarString = old_cvar;
     gi.ScriptScopeIdentity = old_scope;
-    gi.ScriptCacheReadPath = old_read;
-    gi.ScriptCachePath = old_write;
+    gi.StoragePath = old_storage;
 }
 
 TEST(wc3_api, gamecache_rejects_prior_hero_ability_layout) {
@@ -8797,7 +8820,7 @@ TEST(wc3_api, gamecache_rejects_prior_hero_ability_layout) {
     };
     cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
     cstring_t (*old_scope)(void) = gi.ScriptScopeIdentity;
-    bool (*old_read)(cstring_t, string_t, uint32_t) = gi.ScriptCacheReadPath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     gameCache_t *cache = calloc(1, sizeof(*cache));
     FILE *file;
 
@@ -8813,7 +8836,7 @@ TEST(wc3_api, gamecache_rejects_prior_hero_ability_layout) {
 
     gi.CvarString = gamecache_disk_cvar;
     gi.ScriptScopeIdentity = test_gamecache_scope_identity;
-    gi.ScriptCacheReadPath = gamecache_fixture_read_path;
+    gi.StoragePath = gamecache_fixture_storage;
     gamecache_fixture_read_count = 0;
     G_GameCacheInit(cache, "Fixture.w3v");
     T_EQ(gamecache_fixture_read_count, 1);
@@ -8821,7 +8844,7 @@ TEST(wc3_api, gamecache_rejects_prior_hero_ability_layout) {
 
     gi.CvarString = old_cvar;
     gi.ScriptScopeIdentity = old_scope;
-    gi.ScriptCacheReadPath = old_read;
+    gi.StoragePath = old_storage;
     remove(gamecache_disk_fixture_path);
     free(cache);
 }

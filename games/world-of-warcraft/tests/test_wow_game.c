@@ -385,6 +385,12 @@ static handle_t test_read_file(cstring_t filename, uint32_t *size) {
     }
     return NULL;
 }
+static bool test_read_file_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = test_read_file(path, &io->size);
+    return io->bytes != NULL;
+}
+
 
 static handle_t test_mem_alloc(long size) {
     return calloc(1, (size_t)size);
@@ -565,24 +571,45 @@ static void test_unicast(edict_t *ent) {
 static void test_save_path(cstring_t rel, string_t out, uint32_t size) {
     snprintf(out, size, "%s", Test_TempPath(rel));
 }
+static bool test_save_path_storage(gameStorageKind_t kind, gameStorageAccess_t access,
+                            cstring_t path, string_t out, uint32_t size) {
+    if (kind != GAME_STORAGE_SAVE || access == GAME_STORAGE_PROBE || !out || !size) return false;
+    test_save_path(path, out, size);
+    return out[0] != '\0';
+}
+
+
+static sessionRequest_t test_session_request;
+static void test_request_session(sessionAction_t action, cstring_t arg) {
+    test_session_request.type = action;
+    strlcpy(test_session_request.arg, arg, sizeof(test_session_request.arg));
+}
+
+static int test_register_media(gameMediaRequest_t const *request) {
+    switch (request->kind) {
+    case GAME_MEDIA_MODEL: return test_model_index(request->name);
+    case GAME_MEDIA_IMAGE: return test_image_index(request->name);
+    case GAME_MEDIA_FONT: return test_font_index(request->name, request->font_size);
+    default: return 0;
+    }
+}
 
 static struct game_import test_import(void) {
     struct game_import import;
 
     memset(&import, 0, sizeof(import));
+    import.RegisterMedia = test_register_media;
     import.MemAlloc = test_mem_alloc;
     import.MemFree = test_mem_free;
-    import.ModelIndex = test_model_index;
-    import.ImageIndex = test_image_index;
-    import.FontIndex = test_font_index;
-    import.ReadFile = test_read_file;
+    import.AccessAsset = test_read_file_access;
     import.GetTime = test_get_time;
     import.ClearWorld = test_clear_world;
     import.ApplyLobbySettings = test_apply_lobby_settings;
     import.configstring = test_configstring;
     import.GetConfigstring = test_get_configstring;
     import.CvarString = test_cvar_string;
-    import.SavePath = test_save_path;
+    import.StoragePath = test_save_path_storage;
+    import.RequestSession = test_request_session;
     import.Write = test_write;
     import.unicast = test_unicast;
     import.error = test_error;
@@ -607,7 +634,7 @@ static void test_finish_quest_kills(edict_t *player, uint32_t quest_id) {
 }
 
 int G_RegisterModel(cstring_t filename) {
-    return gi.ModelIndex(filename);
+    return GI_ModelIndex(&gi, filename);
 }
 
 animation_t const *G_GetAnimation(uint32_t modelindex, cstring_t animname) {
@@ -3851,6 +3878,36 @@ static bool test_save_bytes_equal(char const *a_path, char const *b_path) {
     if (a) fclose(a);
     if (b) fclose(b);
     return equal;
+}
+
+TEST(wow_game, shutting_down_discards_unconsumed_cross_map_warp) {
+    static char const map[] = "World/Maps/Azeroth/Azeroth.wdt";
+    cstring_t warp[] = { "warp", "Razorfen Kraul Instance Start" };
+    wowAreatrigTeleport_t const *target = Wow_AreaTrigTeleportByName(warp[1]);
+    struct game_export *game = init_game();
+    T_NOT_NULL(target);
+    T_ASSERT(game->LoadMap(map, test_loading_frame));
+    vec3_t const normal_origin = wow_edicts[0].s.origin;
+
+    test_session_request.type = SESSION_NONE;
+    game->ClientCommand(&wow_edicts[0], 2, warp);
+    T_EQ(test_session_request.type, SESSION_MAP);
+    T_ASSERT(path_eq(test_session_request.arg, map));
+    T_ASSERT(game->LoadMap(test_session_request.arg, test_loading_frame));
+    T_FEQ(wow_edicts[0].s.origin.x, target->target_x, 0.001f);
+    T_FEQ(wow_edicts[0].s.origin.z, target->target_z, 0.001f);
+
+    /* An abandoned request cannot contaminate a fresh session's normal
+     * spawn, even when the next session opens the requested map. */
+    test_session_request.type = SESSION_NONE;
+    game->ClientCommand(&wow_edicts[0], 2, warp);
+    T_EQ(test_session_request.type, SESSION_MAP);
+    game->Shutdown();
+    game = init_game();
+    T_ASSERT(game->LoadMap(map, test_loading_frame));
+    T_FEQ(wow_edicts[0].s.origin.x, normal_origin.x, 0.001f);
+    T_FEQ(wow_edicts[0].s.origin.z, normal_origin.z, 0.001f);
+    game->Shutdown();
 }
 
 TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {

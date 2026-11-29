@@ -2364,7 +2364,7 @@ static bool G_BotScriptPath(cstring_t script, string_t path, size_t size) {
     len = named ? snprintf(path, size, "%s", script) : snprintf(path, size, "Scripts\\%s", script);
     if (len < 0 || (size_t)len >= size) return false;
     if (named || !game.data_prefix[0]) return true;
-    if ((own = gi.ReadPriorityFile(path, &bytes))) {
+    if ((own = Game_ReadMapFile(path, &bytes))) {
         gi.MemFree(own);
         return true;
     }
@@ -2373,11 +2373,11 @@ static bool G_BotScriptPath(cstring_t script, string_t path, size_t size) {
     /* Retail reads the data-set path from the stock archives only and ignored a map's own Melee_V0 copy;
      * the FS would open that map copy first, so such a map keeps Scripts\<name> as before. An empty map
      * entry is a placeholder, not a copy: FileExists reports it but ReadFile skips it, so probe by reading. */
-    if ((own = gi.ReadPriorityFile(alt, &bytes))) {
+    if ((own = Game_ReadMapFile(alt, &bytes))) {
         gi.MemFree(own);
         return true;
     }
-    if ((own = gi.ReadFile(alt, &bytes))) {
+    if ((own = Game_ReadFile(alt, &bytes))) {
         gi.MemFree(own);
         strlcpy(path, alt, size);
     }

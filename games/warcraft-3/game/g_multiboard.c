@@ -230,7 +230,7 @@ void G_TextTagPresentation(texttag_t *tag, bool remove) {
     float lifetime, fadepoint;
     if (index < 0 || !gi.Write || !gi.multicast) return;
     if (!remove && (!tag->has_text || !tag->has_position || !tag->text[0] ||
-                    !gi.FontIndex || tag->height <= 0.0f)) return;
+                    !gi.RegisterMedia || tag->height <= 0.0f)) return;
 
     if (tag->unit && tag->unit->inuse) {
         origin = tag->unit->s.origin;
@@ -246,7 +246,7 @@ void G_TextTagPresentation(texttag_t *tag, bool remove) {
         if ((tag->visible_clients & (1u << i)) && player < 32)
             visible_players |= 1u << player;
     }
-    font = remove ? 0 : gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"),
+    font = remove ? 0 : GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"),
                                      (uint32_t)MAX(1.0f, tag->height * 500.0f + 0.5f));
     if (!remove && (font <= 0 || font >= MAX_FONTSTYLES)) return;
 

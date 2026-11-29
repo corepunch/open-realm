@@ -24,6 +24,9 @@ wowTaxiGraph_t wow_taxi_graph;
 static bool wow_taxi_attempted;
 
 struct game_import gi;
+#ifdef BZ_TESTS
+gameTestMedia_t game_test_media;
+#endif
 struct game_export globals;
 
 static uint32_t G_WriteClientDatagram(edict_t *ent, uint8_t *data, uint32_t size) {
@@ -43,7 +46,7 @@ char wow_loading_title[128] = "World of Warcraft";
 
 /* Pending cross-map teleport: set by Wow_CheckAreaTriggers / warp command before
  * gi.RequestSession(SESSION_MAP, ...) fires; consumed once by Wow_SpawnEntities on the new map. */
-typedef struct { bool pending; float x, y, z, orientation; } wowPendingTeleport_t;
+typedef struct { bool pending; uint32_t map_id; float x, y, z, orientation; } wowPendingTeleport_t;
 static wowPendingTeleport_t wow_pending_teleport;
 
 #define WOW_MAX_AREA_TRIGS 256
@@ -356,7 +359,7 @@ static void Wow_SelectLoadingScreen(cstring_t map_path) {
         return;
     }
 
-    data = gi.ReadFile("DBFilesClient\\Map.dbc", &size);
+    data = Game_ReadFile("DBFilesClient\\Map.dbc", &size);
     if (!Stb_DbcValid(data, size, &h) || h.fields < 4 || h.record_size < sizeof(wowMapDbc_t)) {
         SAFE_DELETE(data, gi.MemFree);
         return;
@@ -809,7 +812,7 @@ static void Wow_LoadSpellDbc(void) {
     wow_spell_dbc_loaded = true;
     memset(wow_spell_visual_map, 0, sizeof(wow_spell_visual_map));
 
-    data = gi.ReadFile("DBFilesClient\\Spell.dbc", &size);
+    data = Game_ReadFile("DBFilesClient\\Spell.dbc", &size);
     if (!Stb_DbcValid(data, size, &h)) {
         SAFE_DELETE(data, gi.MemFree);
         return;
@@ -852,7 +855,7 @@ uint32_t Wow_SpellMissileModel(uint32_t spell_dbc_id) {
     if (!sv || !sv->missile_path) return 0;
 
     uint32_t sz;
-    handle_t buf = gi.ReadFile(sv->missile_path, &sz);
+    handle_t buf = Game_ReadFile(sv->missile_path, &sz);
     if (!buf) return 0;
     resolved_models[spell_dbc_id] = G_RegisterModel(sv->missile_path);
     gi.MemFree(buf);
@@ -877,9 +880,9 @@ uint32_t Wow_SpellImpactModel(uint32_t spell_dbc_id) {
     if (!sv || !sv->impact_path) return 0;
 
     uint32_t sz;
-    handle_t buf = gi.ReadFile(sv->impact_path, &sz);
+    handle_t buf = Game_ReadFile(sv->impact_path, &sz);
     if (!buf) return 0;
-    resolved_impacts[spell_dbc_id] = gi.ModelIndex(sv->impact_path);
+    resolved_impacts[spell_dbc_id] = GI_ModelIndex(&gi, sv->impact_path);
     gi.MemFree(buf);
     fprintf(stderr, "WoW: DBC impact model for spell %u: %s (idx %u)\n", (unsigned)spell_dbc_id, sv->impact_path, (unsigned)resolved_impacts[spell_dbc_id]);
     return resolved_impacts[spell_dbc_id];
@@ -902,7 +905,7 @@ uint32_t Wow_FireboltModel(void) {
         };
         for (cstring_t const *p = paths; *p; p++) {
             uint32_t sz;
-            handle_t buf = gi.ReadFile(*p, &sz);
+            handle_t buf = Game_ReadFile(*p, &sz);
             if (buf) {
                 model = G_RegisterModel(*p);
                 gi.MemFree(buf);
@@ -1151,7 +1154,7 @@ uint32_t Wow_FrostboltModel(void) {
         };
         for (cstring_t const *p = paths; *p; p++) {
             uint32_t sz;
-            handle_t buf = gi.ReadFile(*p, &sz);
+            handle_t buf = Game_ReadFile(*p, &sz);
             if (buf) {
                 model = G_RegisterModel(*p);
                 gi.MemFree(buf);
@@ -1179,9 +1182,9 @@ uint32_t Wow_FireboltImpactModel(void) {
         };
         for (cstring_t const *p = paths; *p; p++) {
             uint32_t sz;
-            handle_t buf = gi.ReadFile(*p, &sz);
+            handle_t buf = Game_ReadFile(*p, &sz);
             if (buf) {
-                model = gi.ModelIndex(*p);
+                model = GI_ModelIndex(&gi, *p);
                 gi.MemFree(buf);
                 fprintf(stderr, "WoW: firebolt impact model loaded: %s (idx %u)\n", *p, (unsigned)model);
                 break;
@@ -1207,9 +1210,9 @@ uint32_t Wow_FrostboltImpactModel(void) {
         };
         for (cstring_t const *p = paths; *p; p++) {
             uint32_t sz;
-            handle_t buf = gi.ReadFile(*p, &sz);
+            handle_t buf = Game_ReadFile(*p, &sz);
             if (buf) {
-                model = gi.ModelIndex(*p);
+                model = GI_ModelIndex(&gi, *p);
                 gi.MemFree(buf);
                 fprintf(stderr, "WoW: frostbolt impact model loaded: %s (idx %u)\n", *p, (unsigned)model);
                 break;
@@ -1550,9 +1553,9 @@ static bool Wow_CharacterPrepare(void) {
     memset(&wow_clients[0], 0, sizeof(wow_clients[0]));
     memcpy(wow_character_id, next, sizeof(next));
     wow_character_save_blocked = false;
-    if (next[0] && gi.SavePath) {
+    if (next[0]) {
         char rel[64]; snprintf(rel, sizeof(rel), "wow-character-%s.sav", next);
-        gi.SavePath(rel, path, sizeof(path));
+        Game_StoragePath(&gi, GAME_STORAGE_SAVE, GAME_STORAGE_WRITE, rel, path, sizeof(path));
     }
     snprintf(wow_character_path, sizeof(wow_character_path), "%s", path);
     return true;
@@ -1650,6 +1653,7 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
 }
 
 static void Wow_Init(void) {
+    wow_pending_teleport.pending = false;
     wow_character_ready = wow_character_save_blocked = false;
     wow_character_id[0] = wow_character_path[0] = 0;
     memset(wow_edicts, 0, sizeof(wow_edicts));
@@ -1664,6 +1668,7 @@ static void Wow_Init(void) {
 }
 
 static void Wow_Shutdown(void) {
+    wow_pending_teleport.pending = false;
     Wow_CharacterFlush();
     Wow_ClearMapOverlayCache();
     WowTaxi_Free(&wow_taxi_graph);
@@ -1680,19 +1685,23 @@ static bool Wow_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
      * The renderer logs a missing WDT and draws nothing for the world.
      * Use as: make run-wow-preview  then type "quest <id>" in-game. */
     if (!strcmp(mapFilename, "preview")) {
+        wow_pending_teleport.pending = false;
         gi.ClearWorld();
         gi.configstring(CS_PLAYERSKINS,
             "\\race\\Human\\sex\\Male\\class\\2\\appearance\\0");
         Wow_InitPlayer(&wow_edicts[0], (vec2_t){0, 0}, -1);
         return true;
     }
-    if (!CM_LoadMap(mapFilename, yield)) {
-        return false;
+    if (CM_LoadMap(mapFilename, yield) && Wow_CharacterPrepare()) {
+        /* A superseding transition must not inherit a different map's spawn. */
+        if (wow_pending_teleport.pending && wow_pending_teleport.map_id != CM_WowGetMapId())
+            wow_pending_teleport.pending = false;
+        gi.ApplyLobbySettings((mapInfo_t *)CM_GetMapInfo());
+        gi.ClearWorld();
+        if (Wow_SpawnEntities()) return true;
     }
-    if (!Wow_CharacterPrepare()) return false;
-    gi.ApplyLobbySettings((mapInfo_t *)CM_GetMapInfo());
-    gi.ClearWorld();
-    return Wow_SpawnEntities();
+    wow_pending_teleport.pending = false;
+    return false;
 }
 
 
@@ -1710,7 +1719,7 @@ static void Wow_ThinkDynamicObject(edict_t *ent) { Wow_RunDynamicObjectFrame(ent
  * is not present.  Callers must provide a buffer of at least MAX_PATHLEN bytes. */
 static bool Wow_WdtPathForMapId(uint32_t map_id, string_t out, uint32_t out_size) {
     uint8_t *data; uint32_t size = 0; stbDbc_t h; bool found = false;
-    data = gi.ReadFile("DBFilesClient\\Map.dbc", &size);
+    data = Game_ReadFile("DBFilesClient\\Map.dbc", &size);
     if (!Stb_DbcValid(data, size, &h) || h.fields < 2 || h.record_size < sizeof(wowMapDbc_t))
         { SAFE_DELETE(data, gi.MemFree); return false; }
     uint8_t const *recs = Stb_DbcRecords(data), *strs = Stb_DbcStrings(data, &h);
@@ -1731,7 +1740,7 @@ static void Wow_LoadAreaTriggers(void) {
     uint8_t *data; uint32_t size = 0, map_id; stbDbc_t h;
     wow_area_trig_count = 0;
     map_id = CM_WowGetMapId();
-    data = gi.ReadFile("DBFilesClient\\AreaTrigger.dbc", &size);
+    data = Game_ReadFile("DBFilesClient\\AreaTrigger.dbc", &size);
     /* AreaTrigger.dbc: 10 uint32/float fields, no string block — record_size == 40. */
     if (!Stb_DbcValid(data, size, &h) || h.fields != 10 || h.record_size != sizeof(wowAreatrig_t))
         { SAFE_DELETE(data, gi.MemFree); return; }
@@ -1750,7 +1759,7 @@ static void Wow_LoadAreaTriggers(void) {
 
 /* Per-frame overlap test between the player and all cached area triggers.
  * Sphere: dist < radius.  Box: player in local-frame AABB after orientation rotation.
- * On a hit: saves destination to wow_pending_teleport and calls MenuAction("map", ...).
+ * On a hit: saves destination to wow_pending_teleport and submits a typed map request.
  * Guards on pending to avoid re-entering before the map change completes. */
 static void Wow_CheckAreaTriggers(edict_t *ent) {
     char wdt[MAX_PATHLEN];
@@ -1768,7 +1777,7 @@ static void Wow_CheckAreaTriggers(edict_t *ent) {
             if (fabsf(-dx*so + dy*co) > t->box_y) continue;
             if (fabsf(dz)             > t->box_z) continue;
         }
-        wow_pending_teleport = (wowPendingTeleport_t){ true,
+        wow_pending_teleport = (wowPendingTeleport_t){ true, dest->target_map,
             dest->target_x, dest->target_y, dest->target_z, dest->target_orientation };
         if (Wow_WdtPathForMapId(dest->target_map, wdt, sizeof(wdt))) {
             fprintf(stderr, "WoW: area trigger %u → map %u (%s)\n",
@@ -1833,7 +1842,7 @@ static bool Wow_SpawnEntities(void) {
              * Fall back to the areatrigger_teleport destination for this map. */
             wowAreatrigTeleport_t const *at = Wow_AreaTrigSpawnForMap(map_id);
             if (at) {
-                wow_pending_teleport = (wowPendingTeleport_t){ true,
+                wow_pending_teleport = (wowPendingTeleport_t){ true, at->target_map,
                     at->target_x, at->target_y, at->target_z, at->target_orientation };
                 spawn_origin = (vec2_t){ at->target_x, at->target_y };
                 fprintf(stderr, "WoW: dungeon map=%u; using areatrigger spawn '%s'\n",
@@ -2864,7 +2873,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             unsigned long row = strtoul(argv[2], &end, 10);
             uint32_t size = 0;
             if (!*argv[2] || *end || !row || row > UINT32_MAX) return;
-            uint8_t *data = gi.ReadFile("DBFilesClient\\AreaPOI.dbc", &size);
+            uint8_t *data = Game_ReadFile("DBFilesClient\\AreaPOI.dbc", &size);
             wowLandmark_t landmark;
             bool valid = Wow_LandmarkRead(data, size, (uint32_t)row - 1, CM_WowGetMapId(),
                                           client->worldmap_left, client->worldmap_right,
@@ -3036,7 +3045,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         if (!found) {
             wowAreatrigTeleport_t const *at = Wow_AreaTrigTeleportByName(query);
             if (at && Wow_WdtPathForMapId(at->target_map, wdt, sizeof(wdt))) {
-                wow_pending_teleport = (wowPendingTeleport_t){ true,
+                wow_pending_teleport = (wowPendingTeleport_t){ true, at->target_map,
                     at->target_x, at->target_y, at->target_z, at->target_orientation };
                 fprintf(stderr, "WoW: warp '%s' → map %u (%s)\n", query, (unsigned)at->target_map, wdt);
                 gi.RequestSession(SESSION_MAP, wdt);

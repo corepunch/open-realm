@@ -105,13 +105,17 @@ void PF_Multicast(vec3_t const *origin, multicast_t to) {
     SV_Multicast(origin, to);
 }
 
-static void PF_StartSound(edict_t *ent, int channel, int sound_index, float volume, float attenuation, float timeofs) {
-    SV_StartSound(NULL, ent, channel, sound_index, volume, attenuation, timeofs);
-}
-
-static void PF_PositionedSound(vec3_t const *origin, edict_t *ent, int channel, int sound_index, float volume,
-                               float attenuation, float timeofs) {
-    SV_StartSound(origin, ent, channel, sound_index, volume, attenuation, timeofs);
+/* Register resources in their distinct existing configstring pools. */
+static int PF_RegisterMedia(gameMediaRequest_t const *request) {
+    switch (request->kind) {
+    case GAME_MEDIA_MODEL: return SV_ModelIndex(request->name);
+    case GAME_MEDIA_IMAGE: return SV_ImageIndex(request->name);
+    case GAME_MEDIA_SOUND:
+        return request->sound_alias ? SV_SoundIndexAlias(request->name, request->sound_alias) :
+                                      SV_SoundIndex(request->name);
+    case GAME_MEDIA_FONT: return SV_FontIndex(request->name, request->font_size);
+    }
+    return 0;
 }
 
 void PF_error(cstring_t fmt, ...) {
@@ -130,6 +134,89 @@ void PF_Sleep(uint32_t msec) {
     usleep(msec * 1000);
 }
 
+static void PF_RequestSession(sessionAction_t action, cstring_t argument) {
+    /* Sidecars are completion notifications from the authoritative save path,
+     * not actions a game callback can emit on its own. */
+    if (action != SESSION_SAVE_SIDECAR) SV_RequestSession(action, argument);
+}
+
+static bool PF_RequestExternalTransition(gameExternalAction_t action, cstring_t map) {
+    switch (action) {
+    case GAME_EXTERNAL_MAP:
+        return SV_RequestMap(map);
+    case GAME_EXTERNAL_QUIT:
+        SV_RequestQuit();
+        return true;
+    }
+    return false;
+}
+
+static bool PF_AccessAsset(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (!path || !*path) return false;
+    if (mode == GAME_ASSET_PROBE) return FS_FileExists(path);
+    if (!io) return false;
+    switch (mode) {
+    case GAME_ASSET_READ:
+    case GAME_ASSET_READ_MAP:
+        io->size = 0;
+        io->bytes = mode == GAME_ASSET_READ ? FS_ReadFile(path, &io->size) :
+                                              FS_ReadPriorityFile(path, &io->size);
+        return io->bytes != NULL;
+    case GAME_ASSET_LAYERS:
+        if (!io->visit) return false;
+        FS_ReadFileAll(path, io->visit, io->context);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool PF_StoragePath(gameStorageKind_t kind, gameStorageAccess_t access,
+                           cstring_t name, string_t out, uint32_t size) {
+    if (!name || !*name) return false;
+    if (kind == GAME_STORAGE_SCRIPT_SAVE && access == GAME_STORAGE_PROBE)
+        return FS_ScriptSaveExists(name);
+    if (!out || !size) return false;
+    out[0] = '\0';
+    if (access != GAME_STORAGE_READ && access != GAME_STORAGE_WRITE) return false;
+    switch (kind) {
+    case GAME_STORAGE_USER: FS_UserPath(name, out, size); return out[0] != '\0';
+    case GAME_STORAGE_SAVE:
+        if (!strcmp(name, ".") || !strcmp(name, "..") || strpbrk(name, "/\\")) return false;
+        FS_SavePath(name, out, size);
+        return out[0] != '\0';
+    case GAME_STORAGE_SCRIPT_SAVE:
+        return access == GAME_STORAGE_WRITE && FS_ScriptSavePath(name, out, size);
+    case GAME_STORAGE_SCRIPT_CACHE:
+        return access == GAME_STORAGE_WRITE ? FS_ScriptCachePath(name, out, size) :
+                                              FS_ScriptCacheReadPath(name, out, size);
+    default: return false;
+    }
+}
+
+static bool PF_EditStorage(gameStorageKind_t kind, gameStorageEdit_t edit,
+                           cstring_t name, cstring_t destination) {
+    if (!name || !*name) return false;
+    if (kind == GAME_STORAGE_SAVE)
+        return edit == GAME_STORAGE_REMOVE && !destination && FS_DeleteSave(name);
+    if (kind != GAME_STORAGE_SCRIPT_SAVE) return false;
+    switch (edit) {
+    case GAME_STORAGE_COPY: return destination && FS_ScriptCopySave(name, destination);
+    case GAME_STORAGE_RENAME: return destination && FS_ScriptRenameDirectory(name, destination);
+    case GAME_STORAGE_REMOVE: return !destination && FS_ScriptRemoveDirectory(name);
+    default: return false;
+    }
+}
+
+static uint32_t PF_VisitCatalog(gameCatalogKind_t kind, gameCatalogVisit_t visit,
+                                void *context) {
+    switch (kind) {
+    case GAME_CATALOG_MAPS: return FS_ListMaps(visit, context);
+    case GAME_CATALOG_SAVES: return FS_VisitSaveNames(visit, context);
+    default: return 0;
+    }
+}
+
 void SV_InitGameProgs(void) {
     struct game_import import = { 0 };
     
@@ -138,53 +225,32 @@ void SV_InitGameProgs(void) {
         
     import.MemAlloc = MemAlloc;
     import.MemFree = MemFree;
-    import.ModelIndex = SV_ModelIndex;
-    import.ImageIndex = SV_ImageIndex;
-    import.SoundIndex = SV_SoundIndex;
-    import.SoundIndexAlias = SV_SoundIndexAlias;
-    import.Sound = PF_StartSound;
-    import.SoundPolicy = SV_StartSoundPolicy;
-    import.PositionedSound = PF_PositionedSound;
+    import.RegisterMedia = PF_RegisterMedia;
+    import.EmitSound = SV_StartSoundPolicy;
     import.MinimapPing = SV_MinimapPing;
-    import.FontIndex = SV_FontIndex;
     import.GetTime = SV_GetTime;
     import.MonotonicMilliseconds = Com_MonotonicMilliseconds;
     import.SetGameTime = SV_SetGameTime;
     import.SetPaused = SV_SetPaused;
-    import.RequestMap = SV_RequestMap;
-    import.RequestQuit = SV_RequestQuit;
-    import.FileExists = FS_FileExists;
-    import.ReadFile = FS_ReadFile;
-    import.ReadPriorityFile = FS_ReadPriorityFile;
-    import.ReadFileAll = FS_ReadFileAll;
+    import.RequestExternalTransition = PF_RequestExternalTransition;
     import.SetPriorityArchive = FS_SetPriorityArchive;
     import.error = PF_error;
     import.LinkEntity = SV_LinkEntity;
     import.UnlinkEntity = SV_UnlinkEntity;
     import.BoxEdicts = SV_AreaEdicts;
-    import.RequestSession = SV_RequestSession;
+    import.RequestSession = PF_RequestSession;
     import.ResolveMap = Com_ResolveMapArgument;
     import.ClearWorld = SV_ClearWorld;
     import.configstring = PF_Configstring;
-    import.confignstring = PF_Confignstring;
     import.GetConfigstring = PF_GetConfigstring;
     import.Write = PF_Write;
     import.ApplyLobbySettings = SV_ApplyLobbySettings;
     import.CvarString = Cvar_String;
-    import.UserPath = FS_UserPath;
-    import.SavePath = FS_SavePath;
-    import.ListMaps = FS_ListMaps;
-    import.ScriptSavePath = FS_ScriptSavePath;
-    import.ScriptCachePath = FS_ScriptCachePath;
-    import.ScriptCacheReadPath = FS_ScriptCacheReadPath;
-    import.BindScriptSaveScope = FS_BindScriptSaveScope;
+    import.AccessAsset = PF_AccessAsset;
+    import.StoragePath = PF_StoragePath;
+    import.EditStorage = PF_EditStorage;
+    import.VisitCatalog = PF_VisitCatalog;
     import.ScriptScopeIdentity = FS_ScriptScopeIdentity;
-    import.ScriptSaveExists = FS_ScriptSaveExists;
-    import.ScriptCopySave = FS_ScriptCopySave;
-    import.ScriptRenameSaveDirectory = FS_ScriptRenameDirectory;
-    import.ScriptRemoveSaveDirectory = FS_ScriptRemoveDirectory;
-    import.ListSaves = FS_ListSaves;
-    import.DeleteSave = FS_DeleteSave;
 
     ge = GetGameAPI(&import);
     ge->Init();

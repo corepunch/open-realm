@@ -15,6 +15,7 @@ static int sc2_test_model_index(cstring_t name) { (void)name; return 1; }
 /* Placed units must start in Stand even when their first M3 sequence is Birth. */
 TEST(sc2_control, placed_units_start_standing) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     struct game_export saved_globals = globals;
     sc2Map_t *map = SC2_MapCurrent();
     uint32_t saved_count = map->num_objects;
@@ -23,7 +24,7 @@ TEST(sc2_control, placed_units_start_standing) {
     animation_t anims[] = { { .name = "Birth", .interval = {0, 1000} },
                             { .name = "Stand", .interval = {1000, 2000} } };
     g_models[1].animations = anims; g_models[1].num_animations = 2;
-    gi.ModelIndex = sc2_test_model_index; gi.LinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
+    game_test_media.ModelIndex = sc2_test_model_index; gi.LinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
     globals.max_clients = 1; globals.max_edicts = SC2_MAX_EDICTS;
     map->num_objects = 2;
     map->objects[0] = (sc2MapObject_t){ .type = SC2_OBJECT_UNIT, .name = "Building", .model = "building.m3", .mover = "Stationary", .scale = 1 };
@@ -32,7 +33,7 @@ TEST(sc2_control, placed_units_start_standing) {
     T_ASSERT(!sc2_edicts[1].move.mobile); T_ASSERT(sc2_edicts[2].move.mobile);
     T_EQ(sc2_edicts[1].s.frame, 1000); T_EQ(sc2_edicts[2].s.frame, 1000);
     map->num_objects = saved_count; map->objects[0] = saved_objects[0]; map->objects[1] = saved_objects[1];
-    g_models[1] = saved_model; globals = saved_globals; gi = saved;
+    g_models[1] = saved_model; globals = saved_globals; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* Compare the renderer's native model front with a completed authoritative move step. */
@@ -52,6 +53,7 @@ static void sc2_test_model_follows_step(edict_t const *ent, vec2_t previous) {
 /* Test invalid requests after a valid selection as well as owner filtering and replacement. */
 TEST(sc2_control, selection_orders_and_clear) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     animation_t anims[] = { { .name = "Stand", .interval = {0, 1000} }, { .name = "Walk", .interval = {1000, 2000} } };
     g_cmodel_t model = g_models[1];
     g_models[1].animations = anims; g_models[1].num_animations = 2;
@@ -90,12 +92,13 @@ TEST(sc2_control, selection_orders_and_clear) {
     SC2_ClientCommand(sc2_edicts, 3, (cstring_t[]){"smartpoint", "10", "10"});
     T_ASSERT(!sc2_edicts[2].move.moving);
     g_models[1] = model;
-    gi = saved;
+    gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* SC2 orders must use WC3's obstacle detour and retain exact reachable click coordinates. */
 TEST(sc2_control, shared_router_detours_and_arrives) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     sc2Map_t *map = SC2_MapCurrent();
     sc2MapInfo_t info = map->MapInfo;
     float cell = map->cell_size;
@@ -134,12 +137,13 @@ TEST(sc2_control, shared_router_detours_and_arrives) {
     T_FEQ(ent->s.origin2.x, target.x, 0.00001f); T_FEQ(ent->s.origin2.y, target.y, 0.00001f);
     CM_SetupPathMap(0, 0, NULL);
     map->MapInfo = info; map->cell_size = cell; map->origin = origin;
-    g_models[1] = model; gi = saved;
+    g_models[1] = model; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* Galaxy flight uses the same snapshots as ground units; interpolation needs every fractional server sample. */
 TEST(sc2_control, cutscene_flight_preserves_positions) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     animation_t anims[] = { { .name = "Stand", .interval = {0, 1000} }, { .name = "Walk", .interval = {1000, 2000} } };
     g_cmodel_t model = g_models[1];
     g_models[1].animations = anims; g_models[1].num_animations = 2;
@@ -157,11 +161,12 @@ TEST(sc2_control, cutscene_flight_preserves_positions) {
         T_ASSERT(fabsf(ent->s.origin.x - floorf(ent->s.origin.x)) > 0.001f);
         T_FEQ(ent->s.origin.z, 4.375f, 0.00001f);
     }
-    g_models[1] = model; gi = saved;
+    g_models[1] = model; gi = saved; game_test_media = saved_media_overrides;
 }
 
 TEST(sc2_control, cardinal_move_orders_face_displacement) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     animation_t anims[] = { { .name = "Stand", .interval = {0, 1000} }, { .name = "Walk", .interval = {1000, 2000} } };
     g_cmodel_t model = g_models[1];
     g_models[1].animations = anims; g_models[1].num_animations = 2;
@@ -182,7 +187,7 @@ TEST(sc2_control, cardinal_move_orders_face_displacement) {
         T_ASSERT(sc2_edicts[1].move.moving);
         sc2_test_model_follows_step(ent, previous);
     }
-    g_models[1] = model; gi = saved;
+    g_models[1] = model; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* Same lifecycle as WC3: kill stops movement and selection; revival restores both. */
@@ -335,6 +340,7 @@ TEST(sc2_control, high_layout_index_has_valid_wire_number) {
 /* Right-click movement must honor the same ability gates as the command card. */
 TEST(sc2_control, smartpoint_rejects_disabled_and_paused_move) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts;
     edict_t saved_unit = sc2_edicts[1];
     struct client_s saved_client = sc2_clients[0];
@@ -354,7 +360,7 @@ TEST(sc2_control, smartpoint_rejects_disabled_and_paused_move) {
     SC2_ClientCommand(&client, 3, (cstring_t[]){ "smartpoint", "10", "10" });
     T_ASSERT(!sc2_edicts[1].move.moving); T_EQ(sc2_edicts[1].order.kind, 0); T_EQ(sc2_test_count, 0);
     sc2_edicts[1] = saved_unit; sc2_clients[0] = saved_client;
-    globals.num_edicts = saved_n; gi = saved;
+    globals.num_edicts = saved_n; gi = saved; game_test_media = saved_media_overrides;
 }
 
 static cstring_t sc2_test_cvar_cheats_on(cstring_t name, cstring_t fallback) {
@@ -371,13 +377,14 @@ TEST(sc2_control, isfloat_accepts_integers_floats_and_negatives) {
 
 TEST(sc2_control, spawn_rejects_invalid_players_and_argument_counts) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     struct game_export saved_globals = globals;
     struct client_s saved_client = sc2_clients[0];
     edict_t saved_edicts[2] = {sc2_edicts[0], sc2_edicts[1]};
     gi.Write = sc2_test_write; gi.unicast = sc2_test_unicast;
     gi.LinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
-    gi.ModelIndex = sc2_test_model_index; gi.CvarString = sc2_test_cvar_cheats_on;
-    SC2_MapSetHost(&(sc2MapHost_t){.read_file=gi.ReadFile,.free_file=gi.MemFree,
+    game_test_media.ModelIndex = sc2_test_model_index; gi.CvarString = sc2_test_cvar_cheats_on;
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,
                                  .mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
     T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
     globals.num_edicts = globals.max_clients = 1; globals.max_edicts = 2;
@@ -405,6 +412,7 @@ TEST(sc2_control, spawn_rejects_invalid_players_and_argument_counts) {
 /* spawn Unit X Y (argc==4) must pass coords to GalaxyCreateUnit, not treat X as player. */
 TEST(sc2_control, spawn_argc4_treats_args_as_coords_not_player) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts, saved_max = globals.max_clients;
     gi.Write = sc2_test_write; gi.unicast = sc2_test_unicast;
     gi.LinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
@@ -418,12 +426,13 @@ TEST(sc2_control, spawn_argc4_treats_args_as_coords_not_player) {
     SC2_ClientCommand(sc2_edicts, 4, (cstring_t[]){ "spawn", "Marine", "foo", "bar" });
     T_EQ(sc2_test_count, 1); /* svc_console_print for the coord error */
     T_EQ(globals.num_edicts, 1u); /* no edict created */
-    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved;
+    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* spawn Unit X Y with numeric coords must not error on the parse step. */
 TEST(sc2_control, spawn_argc4_numeric_coords_pass_validation) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts, saved_max = globals.max_clients;
     gi.Write = sc2_test_write; gi.unicast = sc2_test_unicast;
     gi.LinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
@@ -438,12 +447,13 @@ TEST(sc2_control, spawn_argc4_numeric_coords_pass_validation) {
     /* one error from GalaxyCreateUnit (unknown type), not from the coord parse */
     T_EQ(sc2_test_count, 1);
     /* error must come from the create step, NOT the "x and y must be numbers" check */
-    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved;
+    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* kill cheat must zero health and trigger the SVF_DEADMONSTER transition. */
 TEST(sc2_control, kill_command_zeros_health_and_marks_dead) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts, saved_max = globals.max_clients;
     gi.Write = sc2_test_write; gi.unicast = sc2_test_unicast;
     gi.LinkEntity = sc2_test_link; gi.UnlinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
@@ -465,12 +475,13 @@ TEST(sc2_control, kill_command_zeros_health_and_marks_dead) {
     T_ASSERT(unit->svflags & SVF_DEADMONSTER);
     T_ASSERT(!SC2_GalaxyUnitIsAlive(unit));
     T_EQ(sc2_test_count, 1); /* confirmation message */
-    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved;
+    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* SC2_UnitTransformFrom preserves vitals, kills, player, and selection across type change. */
 TEST(sc2_control, transform_preserves_state_across_type_change) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts, saved_max = globals.max_clients;
     gi.LinkEntity = sc2_test_link; gi.UnlinkEntity = sc2_test_link; gi.GetTime = sc2_test_clock;
     globals.num_edicts = 2; globals.max_clients = 1;
@@ -498,12 +509,13 @@ TEST(sc2_control, transform_preserves_state_across_type_change) {
     T_ASSERT(unit->unit.states & (1u << SC2_UNIT_INVULNERABLE));
     T_ASSERT(!unit->move.mobile);
     T_ASSERT(!SC2_UnitTransformFrom(NULL, &depot));
-    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved;
+    globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* burrow cheat toggles burrowed state and suppresses movement. */
 TEST(sc2_control, burrow_command_toggles_burrowed_state) {
     struct game_import saved = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     uint32_t saved_n = globals.num_edicts, saved_max = globals.max_clients;
     animation_t anims[] = { { .name = "Stand", .interval = {0, 1000} }, { .name = "Burrow", .interval = {1000, 2000} },
                             { .name = "UnBurrow", .interval = {2000, 3000} } };
@@ -548,7 +560,7 @@ TEST(sc2_control, burrow_command_toggles_burrowed_state) {
     T_ASSERT(unit->s.renderfx & RF_HIDDEN);
     T_ASSERT(!SC2_UnitCanMove(1));
     T_ASSERT(unit->unit.states & (1u<<11));
-    g_models[1] = model; globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved;
+    g_models[1] = model; globals.num_edicts = saved_n; globals.max_clients = saved_max; gi = saved; game_test_media = saved_media_overrides;
 }
 
 /* Real catalog -> command dispatch -> server scheduler -> damage/selection snapshots. */
@@ -558,7 +570,7 @@ TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     sc2Level_t saved_level=sc2_level;
     gi.GetTime=sc2_test_clock; gi.LinkEntity=sc2_test_link; gi.UnlinkEntity=sc2_test_link;
     gi.Write=sc2_test_write; gi.unicast=sc2_test_unicast;
-    SC2_MapSetHost(&(sc2MapHost_t){.read_file=gi.ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
     T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
     memset(sc2_edicts,0,sizeof(sc2_edicts)); memset(&sc2_level,0,sizeof(sc2_level));
     memset(sc2_players,0,sizeof(sc2_players));

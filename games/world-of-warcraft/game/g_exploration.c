@@ -125,7 +125,7 @@ bool Wow_ReadOverlayTileSize(wowMapOverlay_t *overlay, int index, char const *pa
         return true;
     }
     uint32_t size = 0;
-    uint8_t *blp = gi.ReadFile(path, &size);
+    uint8_t *blp = Game_ReadFile(path, &size);
     bool valid = false;
     if (blp && size >= 20 && !memcmp(blp, "BLP2", 4)) {
         uint32_t width = Stb_DbcRead32(blp + 12);
@@ -144,7 +144,7 @@ bool Wow_ReadOverlayTileSize(wowMapOverlay_t *overlay, int index, char const *pa
 wowMapOverlay_t *Wow_GetMapOverlays(uint32_t *count) {
     if (!map_overlays_loaded) {
         uint32_t size = 0;
-        uint8_t *data = gi.ReadFile("DBFilesClient\\WorldMapOverlay.dbc", &size);
+        uint8_t *data = Game_ReadFile("DBFilesClient\\WorldMapOverlay.dbc", &size);
         uint32_t rows = Wow_MapOverlayRows(data, size);
         if (rows) map_overlays = calloc(rows, sizeof(*map_overlays));
         if (map_overlays) {

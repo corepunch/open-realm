@@ -32,8 +32,8 @@ static void sc2_hud_parse_strings(handle_t data, uint32_t size, void *user) {
     }
 }
 void SC2_HUD_LoadStrings(void) {
-    gi.ReadFileAll("LocalizedData/GameStrings.txt",sc2_hud_parse_strings,NULL);
-    gi.ReadFileAll("LocalizedData/GameHotkeys.txt",sc2_hud_parse_strings,NULL);
+    Game_ReadLayers("LocalizedData/GameStrings.txt",sc2_hud_parse_strings,NULL);
+    Game_ReadLayers("LocalizedData/GameHotkeys.txt",sc2_hud_parse_strings,NULL);
 }
 cstring_t SC2_HUD_Localized(cstring_t key) {
     if (!key || !*key) return "";

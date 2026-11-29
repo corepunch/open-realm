@@ -39,7 +39,7 @@ static uint32_t TimerDialogMeasureFont(void) {
 
     if (!measure || (value && value->Font.Size > measure->Font.Size)) measure = value;
     font = measure ? UI_LiveFont(measure->Font.Index) : 0;
-    return font ? font : gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    return font ? font : GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
 }
 
 static timerdialog_t *UI_VisibleTimerDialog(uint32_t player_num) {

@@ -17,6 +17,9 @@ sc2Level_t sc2_level;
 #define SC2_MAX_COLLIDERS 256 // entities/query; bounds local collision candidates
 
 struct game_import gi;
+#ifdef BZ_TESTS
+gameTestMedia_t game_test_media;
+#endif
 struct game_export globals;
 static bool entity_is_pathing_ignored(edict_t const *ent);
 
@@ -582,7 +585,7 @@ static bool SC2_GalaxyUnitIsMoving(void *ent_ptr) {
 static void SC2_GalaxyPlaySound(cstring_t sound_id, int asset) {
     cstring_t path = SC2_MapResolveSound(sound_id, asset);
     if (!path || !*path) return;
-    sc2_edicts[0].s.sound = gi.SoundIndex(path);
+    sc2_edicts[0].s.sound = GI_SoundIndex(&gi, path);
     sc2_edicts[0].s.event = EV_MOVE;
     fprintf(stderr, "SC2_GalaxyPlaySound: %s -> %s\n", sound_id, path);
 }
@@ -725,7 +728,7 @@ static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
     /* SC2Map archives contain MapScript.galaxy below the map directory; use that
      * authoritative path before the development-only extracted-script fallback. */
     galaxy_set_script_dir(mapFilename);
-    sc2_level.vm = galaxy_open(gi.ReadFile, gi.GetTime, gi.MemAlloc, gi.MemFree);
+    sc2_level.vm = galaxy_open(Game_ReadFile, gi.GetTime, gi.MemAlloc, gi.MemFree);
     if (sc2_level.vm)
         galaxy_start(sc2_level.vm);  /* map globals, then trigger registration */
     return true;
@@ -881,7 +884,7 @@ static void SC2_ClientBegin(edict_t *ent) {
 static bool SC2_PrepareMap(cstring_t filename) {
     uiFrame_t frame = { .number = 1, .size = { 1024.0f, 64.0f }, .color = COLOR32_WHITE,
                         .flags.type = FT_STRING, .text = "Loading..." };
-    uiLabel_t label = { .font = gi.FontIndex("Assets\\Fonts\\Standard.ttf", 18),
+    uiLabel_t label = { .font = GI_FontIndex(&gi, "Assets\\Fonts\\Standard.ttf", 18),
                         .textalignx = FONT_JUSTIFYCENTER, .textaligny = FONT_JUSTIFYMIDDLE };
 
     (void)filename;

@@ -141,7 +141,7 @@ TEST(wc3_building, meat_wagon_research_indicators_are_borderless_and_dim_until_u
     static UnitBalance_t const balance = { .upgrades = "" };
     static char const theme_data[] = "[Default]\nCommandButtonDisabledArtPath=ReplaceableTextures\\CommandButtonsDisabled\\\n";
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t old_theme = game.config.theme;
     gameClient_t *old_ui_client = ui_current_client;
     gameClient_t *client;
@@ -180,7 +180,7 @@ TEST(wc3_building, meat_wagon_research_indicators_are_borderless_and_dim_until_u
     UI_SetCurrentClient(client);
     G_SelectEntity(client, wagon);
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
     UI_WriteCommandButtonFrame(&disease);
     T_ASSERT(building_command_frame_seen);
@@ -206,7 +206,7 @@ TEST(wc3_building, meat_wagon_research_indicators_are_borderless_and_dim_until_u
     T_STREQ(building_image_path, exhume.art);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
     UI_SetCurrentClient(old_ui_client);
     memcpy(client->tech, old_tech, sizeof(old_tech));
     game.config.theme = old_theme;
@@ -673,6 +673,12 @@ static handle_t building_upgrade_footprint_read(cstring_t path, uint32_t *size) 
     *size = (uint32_t)bytes;
     return data;
 }
+static bool building_upgrade_footprint_read_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = building_upgrade_footprint_read(path, &io->size);
+    return io->bytes != NULL;
+}
+
 
 static void building_restore_morph_data(buildingMorphRows_t rows) {
     G_SetSLKRows("UnitUI", rows.old_ui);
@@ -901,12 +907,12 @@ TEST(wc3_building, hud_texture_paths_are_authored_per_recipient) {
     stbIniCache_t old = game.config.theme, custom = {0};
     gameClient_t *previous = ui_current_client;
     gameClient_t client = { .ps.race = kPlayerRaceHuman };
-    int (*old_index)(cstring_t) = gi.ImageIndex;
+    int (*old_index)(cstring_t) = game_test_media.ImageIndex;
     PATHSTR old_key, old_name;
     bool old_dec = hud.image_decorated[1];
     strcpy(old_key, hud.image_key[1]); strcpy(old_name, hud.image_name[1]);
     T_ASSERT(Stb_IniCacheLoad(&custom, "TestData\\HudSkin.txt"));
-    game.config.theme = custom; gi.ImageIndex = building_test_image_index;
+    game.config.theme = custom; game_test_media.ImageIndex = building_test_image_index;
     hud.image_key[1][0] = 0; UI_SetCurrentClient(&client);
     uint32_t image = UI_LoadTexture("Background", true);
     T_STREQ(building_image_path, "Human.blp");
@@ -920,7 +926,7 @@ TEST(wc3_building, hud_texture_paths_are_authored_per_recipient) {
     T_STREQ(UI_ThemeImagePath("ConsoleTexture06"), "Custom06.blp");
     T_STREQ(UI_ThemeImagePath("UI\\Textures\\fixed.blp"), "UI\\Textures\\fixed.blp");
     strcpy(hud.image_key[1], old_key); strcpy(hud.image_name[1], old_name); hud.image_decorated[1] = old_dec;
-    UI_SetCurrentClient(previous); gi.ImageIndex = old_index; game.config.theme = old; Stb_IniCacheFree(&custom);
+    UI_SetCurrentClient(previous); game_test_media.ImageIndex = old_index; game.config.theme = old; Stb_IniCacheFree(&custom);
 }
 
 TEST(wc3_building, construction_and_upgrade_keep_progress_queue_transport) {
@@ -929,7 +935,7 @@ TEST(wc3_building, construction_and_upgrade_keep_progress_queue_transport) {
     UnitBalance_t balance;
     umove_t birth = { .animation = "birth", .think = ai_birth };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
 
     setup_test_world();
     building = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 0, 0);
@@ -942,7 +948,7 @@ TEST(wc3_building, construction_and_upgrade_keep_progress_queue_transport) {
     building->currentmove = &birth;
     building->health.value = building->health.max_value * 0.5f;
     gi.Write = building_queue_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
 
     /* The active construction hides queue slots but must still publish the
      * FT_BUILDQUEUE payload that drives the client progress bar. */
@@ -973,7 +979,7 @@ TEST(wc3_building, construction_and_upgrade_keep_progress_queue_transport) {
     T_ASSERT(building_queue_endtime > building_queue_starttime);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, selected_building_rebuilds_info_panel_for_construction_and_upgrade) {
@@ -984,7 +990,7 @@ TEST(wc3_building, selected_building_rebuilds_info_panel_for_construction_and_up
     umove_t birth = { .animation = "birth", .think = ai_birth };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
 
     reset_entities();
     setup_test_world();
@@ -1014,7 +1020,7 @@ TEST(wc3_building, selected_building_rebuilds_info_panel_for_construction_and_up
     building_queue_frame_count = 0;
     gi.Write = building_queue_capture_write;
     gi.unicast = building_test_unicast;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     G_RefreshInfoPanel(player);
     T_EQ(building_queue_frame_count, 1);
 
@@ -1033,7 +1039,7 @@ TEST(wc3_building, selected_building_rebuilds_info_panel_for_construction_and_up
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, unsummoning_refreshes_training_queue_progress_panel) {
@@ -1042,7 +1048,7 @@ TEST(wc3_building, unsummoning_refreshes_training_queue_progress_panel) {
     edict_t *building;
     edict_t *trainee;
     UnitBalance_t balance;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
 
     reset_entities();
@@ -1071,7 +1077,7 @@ TEST(wc3_building, unsummoning_refreshes_training_queue_progress_panel) {
 
     building_queue_frame_count = 0;
     gi.Write = building_queue_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     G_RefreshInfoPanel(player);
     T_EQ(building_queue_frame_count, 1);
     level.time += 1000;
@@ -1080,7 +1086,7 @@ TEST(wc3_building, unsummoning_refreshes_training_queue_progress_panel) {
     T_ASSERT(building_queue_endtime > building_queue_starttime);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, freezing_breath_attack_pauses_enemy_production_for_authored_duration) {
@@ -1103,7 +1109,7 @@ TEST(wc3_building, freezing_breath_attack_pauses_enemy_production_for_authored_d
     gameClient_t *enemy_client;
     UnitBalance_t trainee_balance = { .buildTime = 100, .foodUsed = 0 };
     heroabilitystatus_t *frozen;
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
 
     reset_entities(); setup_test_world();
     rows = parse_slk_string(ability_slk);
@@ -1111,7 +1117,7 @@ TEST(wc3_building, freezing_breath_attack_pauses_enemy_production_for_authored_d
     buff_rows = parse_slk_string(buff_slk);
     old_buff = G_SetSLKRows("AbilityBuffData", buff_rows);
     T_ASSERT(G_TestPushAbilityConfig(buff_config));
-    gi.ModelIndex = building_test_image_index;
+    game_test_media.ModelIndex = building_test_image_index;
     enemy_client = &game.clients[1];
     enemy_client->connected = true;
     enemy_client->ps.number = 1;
@@ -1168,7 +1174,7 @@ TEST(wc3_building, freezing_breath_attack_pauses_enemy_production_for_authored_d
     G_SetSLKRows("AbilityBuffData", old_buff);
     free_slk_rows(buff_rows);
     G_TestPopAbilityConfig();
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
 }
 
 TEST(wc3_building, freezing_breath_indicator_is_disabled_until_researched) {
@@ -1444,7 +1450,7 @@ TEST(wc3_building, building_upgrade_growth_displaces_multiple_occupants) {
         "C;Y1;X1;K\"unitID\"\nC;Y1;X2;K\"pathTex\"\n"
         "C;Y2;X1;K\"otrb\"\nC;Y2;X2;K\"test-townhall-large.tga\"\n"
         "C;Y3;X1;K\"hfoo\"\nE\n";
-    __typeof__(gi.ReadFile) old_read_file = gi.ReadFile;
+    __typeof__(gi.AccessAsset) old_read_file = gi.AccessAsset;
     buildingMorphRows_t morph_rows;
     slkTestData_t *unit_rows, *old_unit_rows;
     edict_t *building, *units[4], *flyer;
@@ -1458,7 +1464,7 @@ TEST(wc3_building, building_upgrade_growth_displaces_multiple_occupants) {
     morph_rows = building_install_morph_data();
     unit_rows = parse_slk_string(unit_data_slk);
     old_unit_rows = G_SetSLKRows("UnitData", unit_rows);
-    gi.ReadFile = building_upgrade_footprint_read;
+    gi.AccessAsset = building_upgrade_footprint_read_access;
 
     building = alloc_test_unit(source_id, 0, 0);
     building->data.UnitProfile = &profile;
@@ -1506,7 +1512,7 @@ TEST(wc3_building, building_upgrade_growth_displaces_multiple_occupants) {
         gi.MemFree(building->pathtex);
         building->pathtex = NULL;
     }
-    gi.ReadFile = old_read_file;
+    gi.AccessAsset = old_read_file;
     G_SetSLKRows("UnitData", old_unit_rows);
     free_slk_rows(unit_rows);
     building_restore_morph_data(morph_rows);
@@ -1566,10 +1572,10 @@ TEST(wc3_building, research_tooltip_formats_next_level_resource_costs) {
     slkTestData_t *old = building_install_upgrade_data(&rows);
     uint32_t const upgrade = MAKEFOURCC('R','h','m','e');
     char tooltip[1024];
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
 
     memset(client->tech, 0, sizeof(client->tech));
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     UI_SetCurrentClient(client);
 
     UI_FormatTooltip("Rhme", "Iron Forged Swords", "Upgrade melee damage.", 0,
@@ -1586,7 +1592,7 @@ TEST(wc3_building, research_tooltip_formats_next_level_resource_costs) {
     T_NOT_NULL(strstr(tooltip, "<Icon,1> 175   <Icon,1> 175   "));
 
     UI_SetCurrentClient(NULL);
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
     G_SetPlayerTechResearched(client, upgrade, 0);
     building_restore_upgrade_data(old, rows);
 }
@@ -4472,7 +4478,7 @@ static void shared_check_build_menu_button(bool advanced) {
     UnitProfile_t profile = { .builds = "hbar" };
     gameCommandButton_t buttons[12];
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *worker = shared_owned_unit(&f, MAKEFOURCC('h','p','e','a'), &profile);
     gameCommandButton_t const *build = NULL;
     int index;
@@ -4485,10 +4491,10 @@ static void shared_check_build_menu_button(bool advanced) {
 
     shared_reset_capture();
     gi.Write = shared_capture_write;
-    gi.ImageIndex = shared_image_index;
+    game_test_media.ImageIndex = shared_image_index;
     Get_Commands_f(f.viewer_ent);
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 
     /* The Build submenu spends the owner's resources (ui_builds is gated on
      * advanced sharing), so the card must agree with that authority. */
@@ -4511,7 +4517,7 @@ static void shared_check_queue_cancel_targets(bool advanced) {
     UnitProfile_t profile = { .trains = "hpea" };
     UnitBalance_t balance;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *barracks = shared_owned_unit(&f, MAKEFOURCC('h','b','a','r'), &profile);
 
     /* The fixture Barracks row carries no building flag; the queue panel needs one. */
@@ -4524,7 +4530,7 @@ static void shared_check_queue_cancel_targets(bool advanced) {
     T_ASSERT(UI_TestUsesBuildingQueuePanel(f.viewer, barracks));
 
     gi.Write = shared_capture_write;
-    gi.ImageIndex = shared_image_index;
+    game_test_media.ImageIndex = shared_image_index;
     /* The owner always gets one cancel target per queued item. */
     shared_reset_capture();
     UI_SendInfoPanel(f.owner_ent, &barracks, 1);
@@ -4535,7 +4541,7 @@ static void shared_check_queue_cancel_targets(bool advanced) {
     UI_SendInfoPanel(f.viewer_ent, &barracks, 1);
     T_EQ(shared_cancel_train_targets, advanced ? 2 : 0);
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, basic_control_ally_sees_no_queue_cancel_targets) { shared_check_queue_cancel_targets(false); }
@@ -4596,7 +4602,7 @@ TEST(wc3_building, enable_user_ui_does_not_block_build_command_button) {
 
 TEST(wc3_building, disabled_command_button_is_inert_and_available_button_is_clickable) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button;
 
     memset(&button, 0, sizeof(button));
@@ -4607,7 +4613,7 @@ TEST(wc3_building, disabled_command_button_is_inert_and_available_button_is_clic
     button.y = 0;
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
 
     building_command_frame_seen = false;
     button.disabled = 1;
@@ -4637,17 +4643,17 @@ TEST(wc3_building, disabled_command_button_is_inert_and_available_button_is_clic
     T_STREQ(building_image_path, "ReplaceableTextures\\CommandButtonsDisabled\\DISBTNWorkshop.blp");
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, disabled_command_button_rejects_missing_skin_and_overlong_path) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t theme = game.config.theme;
     gameCommandButton_t button = { .disabled = 1, .art = "BTNWorkshop.blp" };
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     game.config.theme = (stbIniCache_t){ 0 };
     building_image_path[0] = '\0';
     UI_WriteCommandButtonFrame(&button);
@@ -4662,19 +4668,19 @@ TEST(wc3_building, disabled_command_button_rejects_missing_skin_and_overlong_pat
     T_STREQ(building_image_path, "");
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, command_button_serializes_radial_cooldown_window) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button = {
         .art = "test", .cooldown = 0.75f,
         .cooldown_start_time = 1000, .cooldown_end_time = 5000
     };
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
     UI_WriteCommandButtonFrame(&button);
 
@@ -4685,12 +4691,12 @@ TEST(wc3_building, command_button_serializes_radial_cooldown_window) {
     T_EQ(building_command_state.radialEndTime, 5000);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, command_button_serializes_secondary_autocast_command_and_state) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button;
 
     memset(&button, 0, sizeof(button));
@@ -4700,7 +4706,7 @@ TEST(wc3_building, command_button_serializes_secondary_autocast_command_and_stat
     button.alternate_active = 1;
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
 
     UI_WriteCommandButtonFrame(&button);
@@ -4711,16 +4717,16 @@ TEST(wc3_building, command_button_serializes_secondary_autocast_command_and_stat
     T_ASSERT(building_command_frame.flagsvalue & UIFLAG_ALTERNATE_ACTIVE);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, command_button_serializes_engaged_edge_glow_without_autocast_state) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button = { .art = "test", .engaged = 1 };
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
     UI_WriteCommandButtonFrame(&button);
 
@@ -4739,13 +4745,13 @@ TEST(wc3_building, command_button_serializes_engaged_edge_glow_without_autocast_
     T_ASSERT(!(building_command_frame.flagsvalue & UIFLAG_ALERT_RED_PULSE));
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 
 TEST(wc3_building, command_button_geometry_matches_warcraft_grid) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button;
 
     memset(&button, 0, sizeof(button));
@@ -4755,7 +4761,7 @@ TEST(wc3_building, command_button_geometry_matches_warcraft_grid) {
     button.y = 2;
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
 
     UI_WriteCommandButtonFrame(&button);
@@ -4769,12 +4775,12 @@ TEST(wc3_building, command_button_geometry_matches_warcraft_grid) {
     T_FEQ(building_command_frame.size.height, 0.039f, 0.0001f);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, command_button_number_draws_bottom_right_overlay) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameCommandButton_t button;
 
     memset(&button, 0, sizeof(button));
@@ -4785,7 +4791,7 @@ TEST(wc3_building, command_button_number_draws_bottom_right_overlay) {
     button.number = 1;
 
     gi.Write = building_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_command_frame_seen = false;
     building_command_number_seen = false;
     building_command_number_text[0] = '\0';
@@ -4800,7 +4806,7 @@ TEST(wc3_building, command_button_number_draws_bottom_right_overlay) {
     T_EQ(building_command_number_label.textaligny, FONT_JUSTIFYBOTTOM);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 TEST(wc3_building, tech_state_default_values_do_not_consume_slots) {
@@ -5669,7 +5675,7 @@ TEST(wc3_building, moving_repair_worker_suspends_human_construction) {
     UnitBalance_t building_balance;
     gameQueueItem_t queue[1];
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     float progress, health;
 
     old_abilities = building_install_repair_data(&rows);
@@ -5716,14 +5722,14 @@ TEST(wc3_building, moving_repair_worker_suspends_human_construction) {
     T_FEQ(queue[0].progress, progress / (building_balance.buildTime * 1000.0f), 0.0001f);
     building_queue_frame_count = 0;
     gi.Write = building_queue_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     UI_WriteStart(LAYER_INFOPANEL);
     UI_WriteBuildQueue(building, &game.clients[0]);
     T_EQ(building_queue_frame_count, 1);
     T_ASSERT(building_queue_item_flags & UI_BUILDQUEUE_ITEM_PAUSED);
     T_FEQ(building_queue_progress, progress / (building_balance.buildTime * 1000.0f), 0.0001f);
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
     level.time += 1000;
     T_EQ(G_GetBuildQueue(building, queue, 1), 1);
     T_ASSERT(queue[0].flags & UI_BUILDQUEUE_ITEM_PAUSED);
@@ -5749,14 +5755,14 @@ TEST(wc3_building, construction_sound_label_drives_snapshot_loop_until_stop) {
     edict_t *building = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 64, 64);
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old_rows = G_SetSLKRows("AmbienceSounds", rows);
-    int (*old_soundindex)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    int (*old_soundindex)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     building->data.UnitProfile = &profile;
     building->health.max_value = 1000.0f;
     building->health.value = 1000.0f;
     building_sound_path[0] = '\0';
-    gi.SoundIndex = building_test_sound_index; gi.SoundIndexAlias = building_test_sound_index_alias;
+    game_test_media.SoundIndex = building_test_sound_index; game_test_media.SoundIndexAlias = building_test_sound_index_alias;
     G_ResetSoundPresentationState();
 
     T_ASSERT(G_StartHumanConstruction(builder, building));
@@ -5776,7 +5782,7 @@ TEST(wc3_building, construction_sound_label_drives_snapshot_loop_until_stop) {
     G_StopConstruction(building);
     T_NULL(G_GetConstruction(building));
 
-    gi.SoundIndex = old_soundindex; gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.SoundIndex = old_soundindex; game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetSLKRows("AmbienceSounds", old_rows); free_slk_rows(rows);
 }
 
@@ -8960,13 +8966,13 @@ TEST(wc3_building, tiny_structure_without_cursor_adds_no_cancel_button) {
     buildingTinyFixture_t f = building_tiny_fixture("AIbg");
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
 
     building_commandbar_layouts = 0; building_last_byte = -1;
     gi.Write = building_layout_capture_write; gi.unicast = building_test_unicast;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     G_UseItem(f.hero, 0);
-    gi.Write = old_write; gi.unicast = old_unicast; gi.ImageIndex = old_image_index;
+    gi.Write = old_write; gi.unicast = old_unicast; game_test_media.ImageIndex = old_image_index;
     T_NULL(f.player->client->menu.on_location_selected);
     T_NULL(f.player->client->menu.ability_item);
     T_EQ(building_commandbar_layouts, 0);
@@ -8980,7 +8986,7 @@ TEST(wc3_building, tiny_construction_queue_timer_uses_authored_duration) {
     edict_t *building;
     UnitBalance_t balance;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
 
     setup_test_world();
     building = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 0, 0);
@@ -8994,7 +9000,7 @@ TEST(wc3_building, tiny_construction_queue_timer_uses_authored_duration) {
     G_GetConstruction(building)->duration_ms = 9000.0f;
     building->health.value = building->health.max_value * 0.5f;
     gi.Write = building_queue_capture_write;
-    gi.ImageIndex = building_test_image_index;
+    game_test_media.ImageIndex = building_test_image_index;
     building_queue_frame_count = 0;
     UI_WriteStart(LAYER_INFOPANEL);
     UI_WriteBuildQueue(building, client);
@@ -9006,7 +9012,7 @@ TEST(wc3_building, tiny_construction_queue_timer_uses_authored_duration) {
     G_FreeConstruction(building);
     building->data.UnitBalance = NULL;
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 

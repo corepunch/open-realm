@@ -902,7 +902,7 @@ static void CL_WindowActivateFrame(clientWindow_t *window, uiFrame_t const *fram
          * until input dispatch returns so the client can disconnect, stop the
          * local server/game module, clear map-scoped renderer state, and then
          * rebuild the menu/FDF state in that order. */
-        MenuAction("menu", "menu_main");
+        CL_RequestMenuReturn();
     } else if (!strcmp(frame->onclick, UI_WINDOW_QUIT_ACTION)) {
         /* Defer normal application shutdown until input dispatch returns. */
         Cbuf_AddText("quit\n");

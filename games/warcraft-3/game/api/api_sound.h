@@ -16,7 +16,7 @@ uint32_t CreateSound(jass_t *j) {
     sound->stopwhenoutofrange = stopwhenoutofrange;
     sound->fadeInRate = fadeInRate;
     sound->fadeOutRate = fadeOutRate;
-    sound->soundIndex = gi.SoundIndex(fileName);
+    sound->soundIndex = GI_SoundIndex(&gi, fileName);
     G_JassSoundRuntimeInit(sound);
     return 1;
 }
@@ -40,7 +40,7 @@ uint32_t CreateSoundFilenameWithLabel(jass_t *j) {
     sound->stopwhenoutofrange = stopwhenoutofrange;
     sound->fadeInRate = fadeInRate;
     sound->fadeOutRate = fadeOutRate;
-    sound->soundIndex = gi.SoundIndex(fileName);
+    sound->soundIndex = GI_SoundIndex(&gi, fileName);
     G_JassSoundRuntimeInit(sound);
     if (G_SoundLabelDescriptor(SLKEntryName, NULL, 0, NULL, &volume))
         G_JassSoundSetVolume(sound, volume);

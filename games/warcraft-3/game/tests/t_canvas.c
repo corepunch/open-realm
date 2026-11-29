@@ -87,12 +87,12 @@ static void canvas_reset_counts(void) {
  * per-race tiles, so the real parse and write paths run against authored data. */
 static void canvas_setup(void) {
     cap.write = gi.Write; cap.unicast = gi.unicast;
-    cap.image = gi.ImageIndex; cap.configstring = gi.GetConfigstring;
+    cap.image = game_test_media.ImageIndex; cap.configstring = gi.GetConfigstring;
     cap.saved_theme = game.config.theme;
     memset(cap.images, 0, sizeof(cap.images));
     canvas_reset_counts();
     gi.Write = canvas_write; gi.unicast = canvas_unicast;
-    gi.ImageIndex = canvas_image_index; gi.GetConfigstring = canvas_configstring;
+    game_test_media.ImageIndex = canvas_image_index; gi.GetConfigstring = canvas_configstring;
     memset(&game.config.theme, 0, sizeof(game.config.theme));
     T_ASSERT(Stb_IniCacheLoad(&game.config.theme, "UI\\war3skins.txt"));
     UI_ResetHud();
@@ -103,7 +103,7 @@ static void canvas_teardown(void) {
     UI_ResetHud();
     Stb_IniCacheFree(&game.config.theme);
     game.config.theme = cap.saved_theme;
-    gi.Write = cap.write; gi.unicast = cap.unicast; gi.ImageIndex = cap.image; gi.GetConfigstring = cap.configstring;
+    gi.Write = cap.write; gi.unicast = cap.unicast; game_test_media.ImageIndex = cap.image; gi.GetConfigstring = cap.configstring;
 }
 
 static void write_console(edict_t *ent) {

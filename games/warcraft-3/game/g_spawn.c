@@ -143,7 +143,7 @@ void G_InitJassHost(void) {
         .MemAlloc = gi.MemAlloc,
         .MemFree = gi.MemFree,
         .GetTime = gi.GetTime,
-        .ReadFile = gi.ReadFile,
+        .ReadFile = Game_ReadFile,
         .natives = jass_funcs,
         .rawcodes = jass_rawcodes,
         .GetPlayerByNumber = G_GetPlayerByNumber,
@@ -410,7 +410,7 @@ edict_t *G_Spawn(void) {
 
 /* Probe authored variations through the engine VFS without reading model contents. */
 static bool SP_DoodadModelExists(cstring_t filename) {
-    return filename && *filename && gi.FileExists(filename);
+    return filename && *filename && Game_FileExists(filename);
 }
 
 /* Resolve an authored doodad model and only use a variation file that exists. */
@@ -515,7 +515,7 @@ static void SP_SpawnDestructable(edict_t *edict) {
     PATHSTR buffer;
     cstring_t tex = row->textureFile;
     /* texFile may include an extension; "_" means the model has no replacement texture. */
-    edict->s.image = tex && *tex && strcmp(tex, "_") ? gi.ImageIndex(tex) : 0;
+    edict->s.image = tex && *tex && strcmp(tex, "_") ? GI_ImageIndex(&gi, tex) : 0;
     SP_DestructableModelFilename(row, edict->variation, buffer, sizeof(buffer));
     edict->s.model = G_RegisterModel(buffer);
     dstr = G_AddDestructable(edict);
@@ -821,6 +821,12 @@ static bool G_TestSpawnFileExists(cstring_t path) {
     spawn_probe_calls++;
     return spawn_probe_existing && !strcmp(path, spawn_probe_existing);
 }
+static bool G_TestSpawnFileExists_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_PROBE) return false;
+    (void)io;
+    return G_TestSpawnFileExists(path);
+}
+
 static int G_TestSpawnImageIndex(cstring_t path) {
     (void)path;
     spawn_probe_images++;
@@ -829,8 +835,9 @@ static int G_TestSpawnImageIndex(cstring_t path) {
 
 TEST(wc3_spawn, shadow_texture_probes_blp_then_optional_dds_without_full_file_reads) {
     struct game_import const saved = gi;
-    gi.FileExists = G_TestSpawnFileExists;
-    gi.ImageIndex = G_TestSpawnImageIndex;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
+    gi.AccessAsset = G_TestSpawnFileExists_access;
+    game_test_media.ImageIndex = G_TestSpawnImageIndex;
 
     spawn_probe_existing = "ReplaceableTextures\\Shadows\\Shadow.blp";
     spawn_probe_calls = spawn_probe_images = 0;
@@ -863,7 +870,7 @@ TEST(wc3_spawn, shadow_texture_probes_blp_then_optional_dds_without_full_file_re
     T_EQ(spawn_probe_images, 0);
 
     spawn_probe_existing = NULL;
-    gi = saved;
+    gi = saved; game_test_media = saved_media_overrides;
 }
 
 static vec2_t special_doodad_sample;
@@ -1067,7 +1074,7 @@ void G_SpawnEntities(cstring_t map_path, mapLoadYield_t yield) {
     {
         /* Detect the event numbering of the data set before common.j converts its constants. */
         uint32_t common_size = 0;
-        string_t common = gi.ReadFile("Scripts\\common.j", &common_size);
+        string_t common = Game_ReadFile("Scripts\\common.j", &common_size);
         static bool warned;
         int32_t sell = 0;
         bool const found = common &&

@@ -3,6 +3,7 @@
 
 #include "../common/shared.h"
 #include "../common/mpq.h"
+#include "../common/game_storage.h"
 #include "../common/session.h"
 
 #define SVF_NOCLIENT 0x00000001    // don't send entity to clients, even if it has effects
@@ -41,20 +42,34 @@ typedef struct {
     uint32_t size;
 } pfWriteData_t;
 
+typedef enum {
+    GAME_MEDIA_MODEL,
+    GAME_MEDIA_IMAGE,
+    GAME_MEDIA_SOUND,
+    GAME_MEDIA_FONT,
+} gameMediaKind_t;
+
+typedef struct {
+    gameMediaKind_t kind;
+    cstring_t name;
+    union {
+        cstring_t sound_alias;
+        uint32_t font_size;
+    };
+} gameMediaRequest_t;
+
+typedef enum {
+    GAME_EXTERNAL_MAP,
+    GAME_EXTERNAL_QUIT,
+} gameExternalAction_t;
+
 struct game_import {
     handle_t (*MemAlloc)(long size);
     void (*MemFree)(handle_t);
-    int (*ModelIndex)(cstring_t modelName);
-    int (*SoundIndex)(cstring_t soundName);
-    int (*SoundIndexAlias)(cstring_t soundName, cstring_t alias);
-    void (*Sound)(edict_t *ent, int channel, int sound_index, float volume, float attenuation, float timeofs);
-    void (*PositionedSound)(vec3_t const *origin, edict_t *ent, int channel, int sound_index, float volume,
-                            float attenuation, float timeofs);
-    void (*SoundPolicy)(vec3_t const *origin, edict_t *ent, int channel, int sound_index, float volume,
-                         float attenuation, float timeofs, soundPolicy_t const *policy);
+    int (*RegisterMedia)(gameMediaRequest_t const *request);
+    void (*EmitSound)(vec3_t const *origin, edict_t *ent, int channel, int sound_index, float volume,
+                      float attenuation, float timeofs, soundPolicy_t const *policy);
     void (*MinimapPing)(edict_t *ent, vec2_t const *position, float duration, color32_t color, uint32_t flags);
-    int (*ImageIndex)(cstring_t imageName);
-    int (*FontIndex)(cstring_t fontName, uint32_t fontSize);
     void (*LinkEntity)(edict_t *ent);
     void (*UnlinkEntity)(edict_t *ent);
     uint32_t (*BoxEdicts)(box2_t const *area, edict_t * *list, uint32_t maxcount, bool (*pred)(edict_t const *));
@@ -63,13 +78,7 @@ struct game_import {
      * game may use it to bind transient state to one resolved destination. */
     bool (*ResolveMap)(cstring_t arg, string_t out, uint32_t out_size);
     void (*ClearWorld)(void);
-    /* VFS existence probe; follows the same map/import/archive precedence as ReadFile. */
-    bool (*FileExists)(cstring_t filename);
-    handle_t (*ReadFile)(cstring_t filename, uint32_t *size);
-    handle_t (*ReadPriorityFile)(cstring_t filename, uint32_t *size);
-    /* Calls callback for every archive copy of filename, lowest priority first.
-     * Useful for merging layered data files (e.g. GameData/Assets.txt). */
-    void (*ReadFileAll)(cstring_t filename, void (*callback)(handle_t buf, uint32_t size, void *ud), void *ud);
+    bool (*AccessAsset)(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io);
     /* Mount/clear the highest-priority FS archive (current map MPQ). NULL clears. */
     void (*SetPriorityArchive)(handle_t archive);
     uint32_t (*GetTime)(void);
@@ -81,16 +90,13 @@ struct game_import {
     /* Freeze only authoritative simulation advancement. The server keeps
      * packet processing and client transport alive while paused. */
     void (*SetPaused)(bool paused);
-    /*Request a map/session transition without re-entering server teardown from
-     *inside a game callback. The server performs it after the callback returns. */
-    bool (*RequestMap)(cstring_t map);
-    void (*RequestQuit)(void);
+    /* Deferred, acknowledged requests from an external simulation controller. */
+    bool (*RequestExternalTransition)(gameExternalAction_t action, cstring_t map);
     void (*multicast)(vec3_t const *origin, multicast_t to);
     void (*unicast)(edict_t *ent);
     void (*Write)(pfWriteType_t type, void const *value);
 
     void (*configstring)(uint32_t index, cstring_t string);
-    void (*confignstring)(uint32_t index, cstring_t string, uint32_t len);
     cstring_t (*GetConfigstring)(uint32_t index);
     void (*error)(cstring_t fmt, ...);
     void (*ApplyLobbySettings)(mapInfo_t *info);
@@ -99,30 +105,130 @@ struct game_import {
      * without linking directly against common.  Returns fallback if not set. */
     cstring_t (*CvarString)(cstring_t name, cstring_t fallback);
 
-    /* Resolve writable per-game config/state without linking game modules against engine common. */
-    void (*UserPath)(cstring_t rel, string_t out, uint32_t out_size);
-    /* Resolve save files under the platform's per-user data directory. */
-    void (*SavePath)(cstring_t rel, string_t out, uint32_t out_size);
-    /*Enumerate available map paths through the engine filesystem. */
-    uint32_t (*ListMaps)(void (*callback)(cstring_t path, void *userData), void *userData);
-    /* Untrusted JASS save natives are confined to an engine-owned session
-     * sandbox. The game cannot choose its root or access manual saves. */
-    bool (*ScriptSavePath)(cstring_t name, string_t out, uint32_t out_size);
-    /* Read-only cache lookup never creates a workspace; the write path does. */
-    bool (*ScriptCachePath)(cstring_t name, string_t out, uint32_t out_size);
-    bool (*ScriptCacheReadPath)(cstring_t name, string_t out, uint32_t out_size);
-    /* Trusted engine-only operations, never exposed to JASS. */
-    bool (*BindScriptSaveScope)(cstring_t manual_name);
+    bool (*StoragePath)(gameStorageKind_t kind, gameStorageAccess_t access,
+                        cstring_t name, string_t out, uint32_t out_size);
+    bool (*EditStorage)(gameStorageKind_t kind, gameStorageEdit_t edit,
+                        cstring_t name, cstring_t destination);
+    uint32_t (*VisitCatalog)(gameCatalogKind_t kind, gameCatalogVisit_t visit, void *context);
     cstring_t (*ScriptScopeIdentity)(void);
-    bool (*ScriptSaveExists)(cstring_t name);
-    bool (*ScriptCopySave)(cstring_t source, cstring_t target);
-    bool (*ScriptRenameSaveDirectory)(cstring_t source, cstring_t target);
-    bool (*ScriptRemoveSaveDirectory)(cstring_t name);
-    /* Enumerate save basenames as a double-NUL-terminated list. */
-    uint32_t (*ListSaves)(string_t out, uint32_t out_size);
-    /* Delete one save basename from the writable save directory. */
-    bool (*DeleteSave)(cstring_t rel);
 };
+
+#ifdef BZ_TESTS
+/* Test fixtures can replace one registration/emission case without replacing
+ * the real imports used by unrelated UI/asset work in the same test. These
+ * are not module imports and are never referenced by production builds. */
+typedef struct {
+    int (*ModelIndex)(cstring_t);
+    int (*SoundIndex)(cstring_t);
+    int (*SoundIndexAlias)(cstring_t, cstring_t);
+    int (*ImageIndex)(cstring_t);
+    int (*FontIndex)(cstring_t, uint32_t);
+    void (*Sound)(edict_t *, int, int, float, float, float);
+    void (*PositionedSound)(vec3_t const *, edict_t *, int, int, float, float, float);
+    void (*SoundPolicy)(vec3_t const *, edict_t *, int, int, float, float, float, soundPolicy_t const *);
+} gameTestMedia_t;
+extern gameTestMedia_t game_test_media;
+#endif
+
+static inline int GI_ModelIndex(struct game_import const *gi, cstring_t name) {
+#ifdef BZ_TESTS
+    if (game_test_media.ModelIndex) return game_test_media.ModelIndex(name);
+#endif
+    return gi->RegisterMedia ? gi->RegisterMedia(&(gameMediaRequest_t){
+        .kind = GAME_MEDIA_MODEL, .name = name
+    }) : 0;
+}
+
+static inline int GI_SoundIndex(struct game_import const *gi, cstring_t name) {
+#ifdef BZ_TESTS
+    if (game_test_media.SoundIndex) return game_test_media.SoundIndex(name);
+#endif
+    return gi->RegisterMedia ? gi->RegisterMedia(&(gameMediaRequest_t){
+        .kind = GAME_MEDIA_SOUND, .name = name
+    }) : 0;
+}
+
+static inline int GI_SoundIndexAlias(struct game_import const *gi, cstring_t name, cstring_t alias) {
+#ifdef BZ_TESTS
+    if (game_test_media.SoundIndexAlias) return game_test_media.SoundIndexAlias(name, alias);
+#endif
+    return gi->RegisterMedia ? gi->RegisterMedia(&(gameMediaRequest_t){
+        .kind = GAME_MEDIA_SOUND, .name = name, .sound_alias = alias
+    }) : 0;
+}
+
+static inline int GI_ImageIndex(struct game_import const *gi, cstring_t name) {
+#ifdef BZ_TESTS
+    if (game_test_media.ImageIndex) return game_test_media.ImageIndex(name);
+#endif
+    return gi->RegisterMedia ? gi->RegisterMedia(&(gameMediaRequest_t){
+        .kind = GAME_MEDIA_IMAGE, .name = name
+    }) : 0;
+}
+
+static inline int GI_FontIndex(struct game_import const *gi, cstring_t name, uint32_t size) {
+#ifdef BZ_TESTS
+    if (game_test_media.FontIndex) return game_test_media.FontIndex(name, size);
+#endif
+    return gi->RegisterMedia ? gi->RegisterMedia(&(gameMediaRequest_t){
+        .kind = GAME_MEDIA_FONT, .name = name, .font_size = size
+    }) : 0;
+}
+
+static inline void GI_EmitSound(struct game_import const *gi, vec3_t const *origin, edict_t *ent,
+                                int channel, int index, float volume, float attenuation, float offset,
+                                soundPolicy_t const *policy) {
+#ifdef BZ_TESTS
+    if (policy && game_test_media.SoundPolicy) {
+        game_test_media.SoundPolicy(origin, ent, channel, index, volume, attenuation, offset, policy);
+        return;
+    }
+    if (!policy && origin && game_test_media.PositionedSound) {
+        game_test_media.PositionedSound(origin, ent, channel, index, volume, attenuation, offset);
+        return;
+    }
+    if (!policy && !origin && game_test_media.Sound) {
+        game_test_media.Sound(ent, channel, index, volume, attenuation, offset);
+        return;
+    }
+#endif
+    if (gi->EmitSound) gi->EmitSound(origin, ent, channel, index, volume, attenuation, offset, policy);
+}
+
+static inline handle_t Game_ReadAsset(struct game_import const *api, cstring_t path,
+                                     gameAssetMode_t mode, uint32_t *size) {
+    gameAssetIO_t io = { 0 };
+    bool const found = api->AccessAsset && api->AccessAsset(path, mode, &io);
+    if (size) *size = io.size;
+    return found ? io.bytes : NULL;
+}
+
+static inline bool Game_HasAsset(struct game_import const *api, cstring_t path) {
+    return api->AccessAsset && api->AccessAsset(path, GAME_ASSET_PROBE, NULL);
+}
+
+static inline bool Game_StoragePath(struct game_import const *api, gameStorageKind_t kind,
+                                    gameStorageAccess_t access, cstring_t name,
+                                    string_t out, uint32_t out_size) {
+    if (out && out_size) out[0] = '\0';
+    return api->StoragePath && api->StoragePath(kind, access, name, out, out_size);
+}
+
+/* Each linked game owns its import table. These inline call adapters do
+ * not add capabilities or share engine globals with the game. */
+extern struct game_import gi;
+
+static inline handle_t Game_ReadFile(cstring_t path, uint32_t *size) {
+    return Game_ReadAsset(&gi, path, GAME_ASSET_READ, size);
+}
+static inline handle_t Game_ReadMapFile(cstring_t path, uint32_t *size) {
+    return Game_ReadAsset(&gi, path, GAME_ASSET_READ_MAP, size);
+}
+static inline bool Game_FileExists(cstring_t path) { return Game_HasAsset(&gi, path); }
+static inline void Game_ReadLayers(cstring_t path, gameAssetLayer_t visit, void *context) {
+    gameAssetIO_t io = { .visit = visit, .context = context };
+    if (gi.AccessAsset) gi.AccessAsset(path, GAME_ASSET_LAYERS, &io);
+}
 
 struct client;
 

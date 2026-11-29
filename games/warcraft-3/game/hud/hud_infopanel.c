@@ -169,7 +169,7 @@ void UI_LoadHudInfoPanel(void) {
         UI_SetPoint(&hud.buff_label, FRAMEPOINT_BOTTOMLEFT, hud.simple.SimpleInfoPanelUnitDetail,
                     FRAMEPOINT_BOTTOMLEFT, 0.030f, 0.003f);
         hud.buff_label.Font.Size = 0.010f;
-        hud.buff_label.Font.Index = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+        hud.buff_label.Font.Index = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
         hud.buff_label.Font.Justification.Horizontal = FONT_JUSTIFYLEFT;
         hud.buff_label.Font.Justification.Vertical = FONT_JUSTIFYMIDDLE;
         UI_SetText(&hud.buff_label, "%s", UI_GetString("COLON_STATUS"));
@@ -360,7 +360,7 @@ static bool InfoPanelTextureExists(cstring_t path) {
 
     if (!path || !*path) return false;
     path = UI_ResolveTextureAlias(path);
-    data = gi.ReadFile(path, &size);
+    data = Game_ReadFile(path, &size);
     if (!data) return false;
     gi.MemFree(data);
     return true;
@@ -1517,7 +1517,7 @@ void UI_WriteSingleInfo(edict_t *ent, gameClient_t *viewer) {
                 fprintf(stderr, "UI_WC3: missing CargoBackdrop texture for cargo panel\n");
                 return;
             }
-            slot_image = gi.ImageIndex(slot_art);
+            slot_image = GI_ImageIndex(&gi, slot_art);
             if (!slot_image) {
                 fprintf(stderr, "UI_WC3: failed to load CargoBackdrop texture \"%s\"\n", slot_art);
                 return;
@@ -1553,7 +1553,7 @@ void UI_WriteSingleInfo(edict_t *ent, gameClient_t *viewer) {
                     memset(&frame, 0, sizeof(frame));
                     frame.flags.type = FT_COMMANDBUTTON;
                     frame.color = COLOR32_WHITE;
-                    frame.tex.index = gi.ImageIndex(art);
+                    frame.tex.index = GI_ImageIndex(&gi, art);
                     if (!frame.tex.index) {
                         fprintf(stderr, "UI_WC3: failed to load cargo art \"%s\" for unit %s\n", art,
                                 GetClassName(occupant->class_id));
@@ -1597,9 +1597,9 @@ void UI_WriteMultiselect(edict_t * *ents, uint32_t count, gameClient_t *viewer) 
     uiFrame_t frame;
 
     memset(buffer, 0, size);
-    multi->hp_bar = gi.ImageIndex("SimpleHpBarConsole");
-    multi->mana_bar = gi.ImageIndex("SimpleManaBarConsole");
-    multi->focus_highlight = highlight && *highlight ? gi.ImageIndex(highlight) : 0;
+    multi->hp_bar = GI_ImageIndex(&gi, "SimpleHpBarConsole");
+    multi->mana_bar = GI_ImageIndex(&gi, "SimpleManaBarConsole");
+    multi->focus_highlight = highlight && *highlight ? GI_ImageIndex(&gi, highlight) : 0;
     /* The 8x3 Reforged-style layout fits inside the existing info panel.
      * Keep original spacing at the classic capacity to preserve the classic HUD. */
     bool const compact = count > WC3_MULTISELECT_CLASSIC_CAPACITY;
@@ -1610,7 +1610,7 @@ void UI_WriteMultiselect(edict_t * *ents, uint32_t count, gameClient_t *viewer) 
         cstring_t art = ents[i]->data.UnitProfile ? ents[i]->data.UnitProfile->art : NULL;
         if (!art || !*art) art = FindConfigValue(GetClassName(ents[i]->class_id), STR_ART);
         multi->items[i].entity = ents[i]->s.number;
-        multi->items[i].image = gi.ImageIndex(G_UIArtPath(art));
+        multi->items[i].image = GI_ImageIndex(&gi, G_UIArtPath(art));
         /* Warsmash highlights the whole selected subgroup: units group by
          * unit type, even though clicking one icon chooses a concrete focus. */
         if (focused && ents[i]->class_id == focused->class_id)
@@ -1817,7 +1817,7 @@ static void WritePortraitText(cstring_t text, color32_t color, float bottom, uin
     frame.textLength = 20; /* Warsmash UnitPortraitTextTemplate */
     frame.size.width = 0.0835f; /* Keep 9999 / 9999 inside the portrait width. */
     frame.size.height = 0.01640625f;
-    label.font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
     label.textalignx = FONT_JUSTIFYCENTER;
     label.textaligny = FONT_JUSTIFYBOTTOM;
     /* The string has natural text width. Anchor its midpoint to the portrait
@@ -1884,7 +1884,7 @@ static void WriteInventoryCharge(float x, float y, float w, float h, uint32_t ch
     memset(&frame, 0, sizeof(frame)); memset(&label, 0, sizeof(label));
     snprintf(text, sizeof(text), "%u", (unsigned)charges);
     frame.flags.type = FT_STRING; frame.text = text; frame.color = COLOR32_WHITE;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", INVENTORY_CHARGE_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", INVENTORY_CHARGE_FONT_SIZE);
     label.textalignx = FONT_JUSTIFYRIGHT; label.textaligny = FONT_JUSTIFYBOTTOM;
     UI_SetFrameRect(&frame, x + 0.001f, y + 0.001f, w - 0.002f, h - 0.002f);
     UI_WriteProxyFrame(&frame, &label, sizeof(label));
@@ -1907,7 +1907,7 @@ static void WriteInventoryCover(edict_t *player) {
     UI_SetPoint(&frame, FRAMEPOINT_BOTTOMRIGHT, NULL, FRAMEPOINT_TOPLEFT, 0.600f, -0.600f);
     frame.AlphaMode = BLEND_MODE_ALPHAKEY;
     frame.Texture.TexCoord.min.y = 0.380859375f;
-    frame.Texture.Image = gi.ImageIndex(art);
+    frame.Texture.Image = GI_ImageIndex(&gi, art);
     UI_WriteFrame(&frame);
 }
 
@@ -1924,7 +1924,7 @@ static void WriteInventoryTitle(void) {
     frame.flags.type = FT_STRING;
     frame.text = UI_GetString("INVENTORY");
     frame.color = MAKE(color32_t, 252, 222, 18, 255);
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 11);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 11);
     label.textalignx = FONT_JUSTIFYCENTER;
     label.textaligny = FONT_JUSTIFYMIDDLE;
     UI_SetFrameRect(&frame, 0.516f, 0.4684375f, 0.071f, 0.01125f);
@@ -1959,7 +1959,7 @@ static void WriteInventory(edict_t *player, edict_t *ent, bool disabled) {
         memset(&frame, 0, sizeof(frame));
         frame.flags.type = FT_COMMANDBUTTON;
         frame.color = disabled ? MAKE(color32_t, 128, 128, 128, 255) : COLOR32_WHITE;
-        frame.tex.index = gi.ImageIndex(items[i].art);
+        frame.tex.index = GI_ImageIndex(&gi, items[i].art);
         frame.value = items[i].cooldown;
         state.radialStartTime = items[i].cooldown_start_time;
         state.radialEndTime = items[i].cooldown_end_time;

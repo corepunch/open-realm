@@ -237,7 +237,7 @@ int32_t G_SoundFileDuration(cstring_t filename) {
     int32_t duration;
 
     if (!filename || !*filename) return 0;
-    data = gi.ReadFile(filename, &size);
+    data = Game_ReadFile(filename, &size);
     if (!data || !size) {
         if (data) gi.MemFree(data);
         return 0;

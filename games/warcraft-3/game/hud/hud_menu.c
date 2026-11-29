@@ -120,6 +120,29 @@ static bool MenuAppendSaveRow(menuSaveRows_t *rows, cstring_t display, cstring_t
     return true;
 }
 
+typedef struct {
+    string_t names;
+    uint32_t size, used;
+    bool full;
+} menuSaveNames_t;
+
+static void MenuAppendSaveName(cstring_t name, void *context) {
+    menuSaveNames_t *list = context;
+    size_t len = strlen(name) + 1;
+    if (list->full || len >= list->size - list->used) {
+        list->full = true;
+        return;
+    }
+    memcpy(list->names + list->used, name, len);
+    list->used += (uint32_t)len;
+    list->names[list->used] = '\0';
+}
+
+static void MenuListSaveNames(string_t names, uint32_t size) {
+    menuSaveNames_t list = { .names = names, .size = size };
+    gi.VisitCatalog(GAME_CATALOG_SAVES, MenuAppendSaveName, &list);
+}
+
 /* Build the authored LISTBOX payload as `display\thidden-value` rows. The
  * hidden basename is submitted by the transient-window placeholder expander.
  * Only saves whose headers still resolve to a map are exposed to Load. */
@@ -135,7 +158,7 @@ static uint32_t MenuBuildSaveList(void) {
                     MenuSavePanelReady(), list != NULL);
         return 0;
     }
-    gi.ListSaves(names, sizeof(names));
+    MenuListSaveNames(names, sizeof(names));
     if (MenuSaveDebugLevel())
         fprintf(stderr, "WC3_SAVE_MENU enumerate begin list=%s\n", list->Name);
     for (cstring_t name = names; *name; name += strlen(name) + 1) {
@@ -148,7 +171,7 @@ static uint32_t MenuBuildSaveList(void) {
                 fprintf(stderr, "WC3_SAVE_MENU enumerate skip name=\"%s\" reason=unsafe\n", name);
             continue;
         }
-        gi.SavePath(name, path, sizeof(path));
+        Game_StoragePath(&gi, GAME_STORAGE_SAVE, GAME_STORAGE_READ, name, path, sizeof(path));
         if (!path[0]) {
             if (MenuSaveDebugLevel())
                 fprintf(stderr, "WC3_SAVE_MENU enumerate skip name=\"%s\" reason=no-path\n", name);
@@ -198,7 +221,7 @@ static void MenuSetButton(frameDef_t *button, bool enabled, cstring_t command) {
 static bool MenuAnySaveExists(void) {
     char names[MENU_SAVE_ENUM_TEXT] = { 0 };
 
-    gi.ListSaves(names, sizeof(names));
+    MenuListSaveNames(names, sizeof(names));
     for (cstring_t name = names; *name; name += strlen(name) + 1) {
         if (MenuSaveNameSafe(name)) return true;
     }

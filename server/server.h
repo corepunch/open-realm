@@ -236,4 +236,5 @@ void SV_UnlinkEntity(edict_t *ent);
 uint32_t SV_AreaEdicts(box2_t const *area, edict_t * *list, uint32_t maxcount, bool (*pred)(edict_t const *));
 void SV_ClearWorld(void);
 
+void SV_SaveNamed(cstring_t name);
 #endif

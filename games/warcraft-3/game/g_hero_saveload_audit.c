@@ -215,7 +215,7 @@ static void hsa_saveload(edict_t *hero) {
     hsa_capture(hero, &hsa_before);
     G_FormatHeroSaveSnap(hero, snap, sizeof(snap));
     fprintf(stderr, "HERO_SAVELOAD snapshot=before %s\n", snap);
-    gi.SavePath("hero-saveload-audit", path, sizeof(path));
+    Game_StoragePath(&gi, GAME_STORAGE_SAVE, GAME_STORAGE_WRITE, "hero-saveload-audit", path, sizeof(path));
     if (!WriteGame(path)) {
         hsa_finish("fail_save", hero);
         return;

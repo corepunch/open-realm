@@ -415,7 +415,7 @@ TEST(wc3_slk, map_archive_campaign_unit_func_overrides_base) {
     T_NOT_NULL(gi.SetPriorityArchive);
     strlcpy(saved_prefix, game.data_prefix, sizeof(saved_prefix));
     game.data_prefix[0] = '\0'; /* exercise the unprefixed map-archive path */
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
     gi.SetPriorityArchive(archive);
@@ -441,7 +441,7 @@ TEST(wc3_slk, map_archive_war3map_misc_overrides_max_hero_level) {
     T_NOT_NULL(gi.SetPriorityArchive);
     strlcpy(saved_prefix, game.data_prefix, sizeof(saved_prefix));
     game.data_prefix[0] = '\0';
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
     gi.SetPriorityArchive(archive);
@@ -699,7 +699,7 @@ TEST(wc3_slk, map_archive_w3a_parse_stores_original_ability_mods) {
     uint32_t saved_orig = 0, saved_user = 0;
     unitData_t *saved_orig_ptr = NULL, *saved_user_ptr = NULL;
 
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
 
@@ -741,7 +741,7 @@ TEST(wc3_slk, map_archive_w3a_parse_stores_original_ability_mods) {
 TEST(wc3_slk, map_archive_w3b_parse_stores_original_and_custom_destructables) {
     handle_t archive = NULL;
     uint32_t size = 0;
-    handle_t bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    handle_t bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     uint32_t saved_orig = world.info.num_originalDestructables;
     uint32_t saved_user = world.info.num_userCreatedDestructables;
     unitData_t *saved_orig_ptr = world.info.originalDestructables;
@@ -1965,6 +1965,12 @@ static cstring_t doodad_model_probe_existing;
 static bool doodad_model_probe_exists(cstring_t name) {
     return doodad_model_probe_existing && !strcmp(name, doodad_model_probe_existing);
 }
+static bool doodad_model_probe_exists_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_PROBE) return false;
+    (void)io;
+    return doodad_model_probe_exists(path);
+}
+
 
 TEST(wc3_slk, doodad_model_uses_file_stem_and_only_appends_real_variations) {
     static cstring_t const single_slk =
@@ -1990,13 +1996,13 @@ TEST(wc3_slk, doodad_model_uses_file_stem_and_only_appends_real_variations) {
     slkTestData_t *single_rows = parse_slk_string(single_slk);
     slkTestData_t *varied_rows = parse_slk_string(varied_slk);
     slkTestData_t *saved = G_SetSLKRows("Doodads", single_rows);
-    int (*old_index)(cstring_t) = gi.ModelIndex;
-    bool (*old_exists)(cstring_t) = gi.FileExists;
+    int (*old_index)(cstring_t) = game_test_media.ModelIndex;
+    __typeof__(gi.AccessAsset) old_exists = gi.AccessAsset;
     edict_t ent = { .class_id = MAKEFOURCC('L','O','o','2'), .variation = 0 };
 
     setup_test_world();
     spawn_model[0] = '\0';
-    gi.ModelIndex = capture_spawn_model;
+    game_test_media.ModelIndex = capture_spawn_model;
     SP_CallSpawn(&ent);
     T_STREQ(spawn_model, "Doodads\\LordaeronSummer\\Props\\BannerHuman\\BannerHuman.mdx");
 
@@ -2005,7 +2011,7 @@ TEST(wc3_slk, doodad_model_uses_file_stem_and_only_appends_real_variations) {
     ent.class_id = MAKEFOURCC('L','O','o','2');
     ent.variation = 2;
     doodad_model_probe_existing = "Doodads\\LordaeronSummer\\Props\\BannerHuman\\BannerHuman2.mdx";
-    gi.FileExists = doodad_model_probe_exists;
+    gi.AccessAsset = doodad_model_probe_exists_access;
     SP_CallSpawn(&ent);
     T_STREQ(spawn_model, "Doodads\\LordaeronSummer\\Props\\BannerHuman\\BannerHuman2.mdx");
 
@@ -2013,8 +2019,8 @@ TEST(wc3_slk, doodad_model_uses_file_stem_and_only_appends_real_variations) {
     free_slk_rows(single_rows);
     free_slk_rows(varied_rows);
     doodad_model_probe_existing = NULL;
-    gi.FileExists = old_exists;
-    gi.ModelIndex = old_index;
+    gi.AccessAsset = old_exists;
+    game_test_media.ModelIndex = old_index;
 }
 
 /* W3D doodads have original-object edits and custom objects.  A Rexxar
@@ -2057,12 +2063,12 @@ TEST(wc3_slk, map_w3d_custom_forcewall_model_inherits_parent_and_clears_on_switc
     };
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old;
-    int (*old_model)(cstring_t) = gi.ModelIndex;
+    int (*old_model)(cstring_t) = game_test_media.ModelIndex;
     edict_t ent = { .class_id = MAKEFOURCC('D','0','0','E') };
 
     setup_test_world();
     old = G_SetSLKRows("Doodads", rows);
-    gi.ModelIndex = capture_spawn_model;
+    game_test_media.ModelIndex = capture_spawn_model;
     G_SetMapUnitOverrides(&mapinfo);
     T_STREQ(G_Doodad(MAKEFOURCC('L','O','f','l'))->file, original_file);
     T_STREQ(G_Doodad(ent.class_id)->file, forcewall_file);
@@ -2075,7 +2081,7 @@ TEST(wc3_slk, map_w3d_custom_forcewall_model_inherits_parent_and_clears_on_switc
     T_EQ(G_Doodad(ent.class_id)->id, 0);
     T_STREQ(G_Doodad(MAKEFOURCC('L','O','f','l'))->file,
             "Doodads\\Dungeon\\Props\\Original\\Original.mdx");
-    gi.ModelIndex = old_model;
+    game_test_media.ModelIndex = old_model;
     G_SetSLKRows("Doodads", old);
     free_slk_rows(rows);
 }
@@ -2108,23 +2114,23 @@ TEST(wc3_slk, map_w3d_original_variations_and_custom_inheritance) {
     };
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *old;
-    int (*old_model)(cstring_t) = gi.ModelIndex;
-    bool (*old_exists)(cstring_t) = gi.FileExists;
+    int (*old_model)(cstring_t) = game_test_media.ModelIndex;
+    __typeof__(gi.AccessAsset) old_exists = gi.AccessAsset;
     edict_t ent = { .class_id = MAKEFOURCC('D','0','0','1'), .variation = 2 };
 
     setup_test_world();
     old = G_SetSLKRows("Doodads", rows);
     G_SetMapUnitOverrides(&info);
     T_EQ(G_Doodad(ent.class_id)->numVar, 3);
-    gi.ModelIndex = capture_spawn_model;
-    gi.FileExists = doodad_model_probe_exists;
+    game_test_media.ModelIndex = capture_spawn_model;
+    gi.AccessAsset = doodad_model_probe_exists_access;
     doodad_model_probe_existing = "Doodads\\Original\\Original2.mdx";
     SP_CallSpawn(&ent);
     T_STREQ(spawn_model, "Doodads\\Original\\Original2.mdx");
 
     doodad_model_probe_existing = NULL;
-    gi.FileExists = old_exists;
-    gi.ModelIndex = old_model;
+    gi.AccessAsset = old_exists;
+    game_test_media.ModelIndex = old_model;
     G_SetMapUnitOverrides(NULL);
     G_SetSLKRows("Doodads", old);
     free_slk_rows(rows);
@@ -2144,16 +2150,16 @@ TEST(wc3_slk, roc_doodad_short_file_uses_dir_and_model_folder) {
         "E\n";
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *saved = G_SetSLKRows("Doodads", rows);
-    int (*old_index)(cstring_t) = gi.ModelIndex;
+    int (*old_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t ent = { .class_id = MAKEFOURCC('L','P','w','h') };
 
     setup_test_world();
     spawn_model[0] = '\0';
-    gi.ModelIndex = capture_spawn_model;
+    game_test_media.ModelIndex = capture_spawn_model;
     SP_CallSpawn(&ent);
     T_STREQ(spawn_model, "Doodads\\LordaeronSummer\\Plants\\Wheat\\Wheat.mdx");
 
-    gi.ModelIndex = old_index;
+    game_test_media.ModelIndex = old_index;
     G_SetSLKRows("Doodads", saved);
     free_slk_rows(rows);
 }
@@ -2170,21 +2176,21 @@ TEST(wc3_slk, doodad_model_missing_variation_falls_back_to_unsuffixed_asset) {
         "E\n";
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *saved = G_SetSLKRows("Doodads", rows);
-    int (*old_index)(cstring_t) = gi.ModelIndex;
-    bool (*old_exists)(cstring_t) = gi.FileExists;
+    int (*old_index)(cstring_t) = game_test_media.ModelIndex;
+    __typeof__(gi.AccessAsset) old_exists = gi.AccessAsset;
     edict_t ent = { .class_id = MAKEFOURCC('L','O','o','2'), .variation = 2 };
 
     setup_test_world();
     spawn_model[0] = '\0';
-    gi.ModelIndex = capture_spawn_model;
+    game_test_media.ModelIndex = capture_spawn_model;
     doodad_model_probe_existing = "Doodads\\Props\\Banner\\Banner.mdx";
-    gi.FileExists = doodad_model_probe_exists;
+    gi.AccessAsset = doodad_model_probe_exists_access;
     SP_CallSpawn(&ent);
     T_STREQ(spawn_model, "Doodads\\Props\\Banner\\Banner.mdx");
 
     doodad_model_probe_existing = NULL;
-    gi.FileExists = old_exists;
-    gi.ModelIndex = old_index;
+    gi.AccessAsset = old_exists;
+    game_test_media.ModelIndex = old_index;
     G_SetSLKRows("Doodads", saved);
     free_slk_rows(rows);
 }
@@ -2203,18 +2209,18 @@ TEST(wc3_slk, single_variation_bridge_registers_authoritative_unsuffixed_model) 
         "E\n";
     slkTestData_t *rows = parse_slk_string(slk);
     slkTestData_t *saved = G_SetSLKRows("DestructableData", rows);
-    int (*old_index)(cstring_t) = gi.ModelIndex;
+    int (*old_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t ent = { .class_id = MAKEFOURCC('L','T','0','5'), .variation = 0 };
 
     setup_test_world();
     spawn_model[0] = '\0';
-    gi.ModelIndex = capture_spawn_model;
+    game_test_media.ModelIndex = capture_spawn_model;
     SP_CallSpawn(&ent);
 
     T_STREQ(spawn_model, "Doodads\\Terrain\\WoodBridgeLarge45\\WoodBridgeLarge45.mdx");
     G_SetSLKRows("DestructableData", saved);
     free_slk_rows(rows);
-    gi.ModelIndex = old_index;
+    game_test_media.ModelIndex = old_index;
 }
 
 /* Drive the real spawn path with SLK texFile values: no replacement, extensionless art, and a source TGA name. */
@@ -2222,9 +2228,9 @@ TEST(wc3_slk, destructable_texture_preserves_extension_and_absent_sentinel) {
     static cstring_t const names[] = { "_", "", "ReplaceableTextures\\Cliff\\Cliff0.tga",
                                    "ReplaceableTextures\\LordaeronTree\\LordaeronSummerTree" };
     slkTestData_t *saved = NULL;
-    int (*old_index)(cstring_t) = gi.ImageIndex;
+    int (*old_index)(cstring_t) = game_test_media.ImageIndex;
     setup_test_world();
-    gi.ImageIndex = capture_spawn_image;
+    game_test_media.ImageIndex = capture_spawn_image;
     FOR_LOOP(i, sizeof(names) / sizeof(names[0])) {
         char slk[1024];
         snprintf(slk, sizeof(slk), "ID;PWXL;N;E\nC;Y1;X1;K\"ID\"\nC;Y1;X2;K\"file\"\nC;Y1;X3;K\"texFile\"\nC;Y1;X4;K\"targType\"\nC;Y2;X1;K\"LT05\"\nC;Y2;X2;K\"Cliff\"\nC;Y2;X3;K\"%s\"\nC;Y2;X4;K\"debris\"\nE\n", names[i]);
@@ -2240,7 +2246,7 @@ TEST(wc3_slk, destructable_texture_preserves_extension_and_absent_sentinel) {
         G_SetSLKRows("DestructableData", saved);
         free_slk_rows(rows);
     }
-    gi.ImageIndex = old_index;
+    game_test_media.ImageIndex = old_index;
 }
 
 TEST(wc3_slk, armor_material_tokens_normalize_for_combat_sound_lookup) {

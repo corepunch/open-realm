@@ -42,11 +42,11 @@ TEST(wc3_destructable, spawn_uses_authored_selection_circle_size_and_radius_fall
         "C;Y4;X1;K\"DTg1\"\nC;Y4;X2;K\"Gate\"\nC;Y4;X3;K128\n"
         "C;Y4;X4;K512\nC;Y4;X5;K500\nC;Y4;X6;K\"debris\"\nE\n";
     slkTestData_t *rows = parse_slk_string(slk), *saved = G_SetSLKRows("DestructableData", rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t *authored, *fallback, *gate;
 
     reset_entities(); setup_test_world();
-    gi.ModelIndex = destructable_test_model_index;
+    game_test_media.ModelIndex = destructable_test_model_index;
     authored = G_Spawn(); authored->class_id = MAKEFOURCC('T','s','t','1'); SP_CallSpawn(authored);
     fallback = G_Spawn(); fallback->class_id = MAKEFOURCC('T','s','t','2'); SP_CallSpawn(fallback);
     gate = G_Spawn(); gate->class_id = MAKEFOURCC('D','T','g','1'); SP_CallSpawn(gate);
@@ -55,7 +55,7 @@ TEST(wc3_destructable, spawn_uses_authored_selection_circle_size_and_radius_fall
     T_FEQ(fallback->s.radius, 80.0f, 0.001f);
     T_FEQ(gate->s.radius, 256.0f, 0.001f);
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     G_SetSLKRows("DestructableData", saved);
     free_slk_rows(rows);
 }
@@ -278,7 +278,7 @@ TEST(wc3_destructable, blight_presentation_is_initial_and_one_way) {
         .textureFile = "ReplaceableTextures\\Cliff\\Cliff1.tga",
     };
     vec2_t point = { 32.0f, 32.0f };
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     edict_t *tree;
 
     setup_test_world();
@@ -289,9 +289,9 @@ TEST(wc3_destructable, blight_presentation_is_initial_and_one_way) {
     T_ASSERT(G_IsPointBlighted(&point));
     T_ASSERT(G_IsDestructable(tree));
     blight_image_index_calls = 0;
-    gi.ImageIndex = blight_test_image_index;
+    game_test_media.ImageIndex = blight_test_image_index;
     G_BlightInitializeDestructable(tree);
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
     T_ASSERT(G_GetDestructable(tree)->blighted);
     T_ASSERT(G_UnitHasFlag(tree, UNIT_FLAG_VERTEX_COLOR_SET));
     T_EQ(tree->vertex_color.r, 120);

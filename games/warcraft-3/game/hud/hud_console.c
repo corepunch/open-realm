@@ -294,7 +294,7 @@ static void UI_WriteTimeOfDayIndicator(gameClient_t *client) {
     cstring_t model;
     uint32_t parent;
 
-    if (!client || !gi.ModelIndex) return;
+    if (!client || !gi.RegisterMedia) return;
     model = Theme_PlayerString(client, "TimeOfDayIndicator", NULL);
     parent = UI_GetWrittenFrameNumber(hud.console.ConsoleUI);
     if (!model || !*model || !parent) return;
@@ -302,7 +302,7 @@ static void UI_WriteTimeOfDayIndicator(gameClient_t *client) {
     memset(&frame, 0, sizeof(frame));
     frame.flags.type = FT_SPRITE;
     frame.color = COLOR32_WHITE;
-    frame.tex.index = gi.ModelIndex(model);
+    frame.tex.index = GI_ModelIndex(&gi, model);
     frame.stat = UI_PLAYERSTAT_ENV_PHASE;
     frame.flagsvalue |= UIFLAG_SPRITE_STAT_SEQUENCE;
     frame.value = (float)UI_PLAYERSTAT_ENV_VARIANT;
@@ -345,7 +345,7 @@ static void UI_WriteQuestIndicator(gameClient_t *client) {
         fprintf(stderr, "WC3: missing QuestChangedParticles skin model\n");
         return;
     }
-    frame.tex.index = gi.ModelIndex(model);
+    frame.tex.index = GI_ModelIndex(&gi, model);
     if (!frame.tex.index) {
         fprintf(stderr, "WC3: unable to register quest indicator %s\n", model);
         return;

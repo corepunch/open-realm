@@ -38,7 +38,7 @@ void UI_LoadHudMessage(void) {
     UI_SetSize(&hud.msg_text, 0.30f, 0.145f);
     UI_SetPoint(&hud.msg_text, FRAMEPOINT_TOPLEFT, &hud.msg_root, FRAMEPOINT_TOPLEFT, 0.05f, -0.30f);
     hud.msg_text.Font.Size = 0.010f;
-    hud.msg_text.Font.Index = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+    hud.msg_text.Font.Index = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
     hud.msg_text.TextArea.Inset = 0.0f;
 }
 

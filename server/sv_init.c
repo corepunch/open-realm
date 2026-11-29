@@ -1,6 +1,9 @@
 #include "server.h"
 #include "common/online.h"
 #include <zlib.h>
+#ifdef BZ_TESTS
+#include "shared/test.h"
+#endif
 
 static const struct { uint32_t base, count; } loading_pools[] = {
     { CS_MODELS, MAX_MODELS },
@@ -33,8 +36,9 @@ static bool SV_SavePath(cstring_t name, PATHSTR path) {
         fprintf(stderr, "save: invalid save name\n");
         return false;
     }
+    path[0] = '\0';
     FS_SavePath(name, path, sizeof(PATHSTR));
-    return true;
+    return path[0] != '\0';
 }
 
 bool SV_GetSaveMap(cstring_t name, string_t map, uint32_t map_size) {
@@ -48,11 +52,10 @@ bool SV_GetSaveMap(cstring_t name, string_t map, uint32_t map_size) {
     return true;
 }
 
-static void SV_SaveGame_f(void) {
+void SV_SaveNamed(cstring_t requested_name) {
     PATHSTR path, name;
 
-    if (Cmd_Argc() != 2) { fprintf(stderr, "usage: save <name>\n"); return; }
-    if (sv.state != ss_game || strlcpy(name, Cmd_Argv(1), sizeof(name)) >= sizeof(name) ||
+    if (sv.state != ss_game || !requested_name || strlcpy(name, requested_name, sizeof(name)) >= sizeof(name) ||
         !SV_SavePath(name, path)) return;
     if (!ge || !ge->SaveGame ||
         (ge->BeforeSaveGame && !ge->BeforeSaveGame(name)) ||
@@ -65,6 +68,84 @@ static void SV_SaveGame_f(void) {
         if (ge->AfterSaveGame) ge->AfterSaveGame(name);
     }
 }
+
+static void SV_SaveGame_f(void) {
+    if (Cmd_Argc() != 2) { fprintf(stderr, "usage: save <name>\n"); return; }
+    SV_SaveNamed(Cmd_Argv(1));
+}
+
+#ifdef BZ_TESTS
+static char sv_named_save_steps[8];
+static bool sv_named_save_fail;
+
+static bool SV_TestNamedSaveBefore(cstring_t name) {
+    (void)name;
+    strlcat(sv_named_save_steps, "B", sizeof(sv_named_save_steps));
+    return true;
+}
+
+static bool SV_TestNamedSaveWrite(cstring_t path) {
+    strlcat(sv_named_save_steps, "W", sizeof(sv_named_save_steps));
+    if (sv_named_save_fail) return false;
+    FILE *file = fopen(path, "wb");
+    if (!file) return false;
+    return fclose(file) == 0;
+}
+
+static void SV_TestNamedSaveAfter(cstring_t name) {
+    (void)name;
+    strlcat(sv_named_save_steps, "A", sizeof(sv_named_save_steps));
+}
+
+TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failure) {
+    struct game_export api = {
+        .BeforeSaveGame = SV_TestNamedSaveBefore,
+        .SaveGame = SV_TestNamedSaveWrite,
+        .AfterSaveGame = SV_TestNamedSaveAfter,
+    };
+    struct game_export *old_game = ge;
+    serverState_t const old_state = sv.state;
+    int const dedicated = Cvar_Integer("dedicated", 0);
+    PATHSTR temp, name;
+    strlcpy(temp, Test_TempPath(""), sizeof(temp));
+    size_t len = strlen(temp);
+    if (len && temp[len - 1] == '/') temp[len - 1] = '\0';
+    cstring_t leaf = strrchr(temp, '/');
+    sessionRequest_t request;
+    snprintf(name, sizeof(name), "abi-named-save-%.100s", leaf ? leaf + 1 : temp);
+    ge = &api;
+    sv.state = ss_game;
+    Cvar_Set("dedicated", "0");
+    SV_ClearSessionRequests();
+
+    sv_named_save_fail = true;
+    sv_named_save_steps[0] = '\0';
+    SV_RequestSession(SESSION_SAVE_NAMED, name);
+    T_STREQ(sv_named_save_steps, "BW");
+    T_ASSERT(!SV_TakeSessionPresentation(&request));
+
+    sv_named_save_fail = false;
+    sv_named_save_steps[0] = '\0';
+    SV_RequestSession(SESSION_SAVE_NAMED, name);
+    T_STREQ(sv_named_save_steps, "BWA");
+    T_ASSERT(SV_TakeSessionPresentation(&request));
+    T_EQ(request.type, SESSION_SAVE_SIDECAR);
+    T_STREQ(request.arg, name);
+    T_ASSERT(!SV_TakeSessionPresentation(&request));
+    T_ASSERT(FS_DeleteSave(name));
+
+    Cvar_Set("dedicated", "1");
+    sv_named_save_steps[0] = '\0';
+    SV_RequestSession(SESSION_SAVE_NAMED, name);
+    T_STREQ(sv_named_save_steps, "BWA");
+    T_ASSERT(!SV_TakeSessionPresentation(&request));
+    T_ASSERT(FS_DeleteSave(name));
+
+    Cvar_Set("dedicated", dedicated ? "1" : "0");
+    ge = old_game;
+    sv.state = old_state;
+}
+#endif
 
 /* Script saves are authorized by the engine-owned sandbox, not the ordinary
  * basename-only user save namespace. Revalidate at execution, after the JASS

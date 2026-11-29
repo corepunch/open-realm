@@ -289,7 +289,7 @@ TEST(wc3_food, credited_gold_emits_net_resource_gain_world_text) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
     void (*saved_unicast)(edict_t *) = gi.unicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     gameClient_t *saved_entity_client = g_edicts[0].client;
     bool const saved_connected = game.clients[0].connected;
     uint32_t const saved_number = player->number;
@@ -305,7 +305,7 @@ TEST(wc3_food, credited_gold_emits_net_resource_gain_world_text) {
     gi.Write = resource_gain_test_write;
     gi.multicast = resource_gain_test_multicast;
     gi.unicast = resource_gain_test_unicast;
-    gi.FontIndex = resource_gain_test_font;
+    game_test_media.FontIndex = resource_gain_test_font;
 
     T_EQ(G_CreditResourceIncome(player, source, PLAYERSTATE_RESOURCE_GOLD, 10), 7);
     T_EQ(player->stats[PLAYERSTATE_RESOURCE_GOLD], 507);
@@ -345,7 +345,7 @@ TEST(wc3_food, credited_gold_emits_net_resource_gain_world_text) {
     gi.Write = saved_write;
     gi.multicast = saved_multicast;
     gi.unicast = saved_unicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     g_edicts[0].client = saved_entity_client;
     game.clients[0].connected = saved_connected;
     player->number = saved_number;
@@ -359,7 +359,7 @@ TEST(wc3_food, income_for_unconnected_player_writes_no_floating_text) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
     void (*saved_unicast)(edict_t *) = gi.unicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     uint32_t const saved_number = player->number;
     bool const saved_connected = game.clients[1].connected;
 
@@ -371,7 +371,7 @@ TEST(wc3_food, income_for_unconnected_player_writes_no_floating_text) {
     gi.Write = resource_gain_test_write;
     gi.multicast = resource_gain_test_multicast;
     gi.unicast = resource_gain_test_unicast;
-    gi.FontIndex = resource_gain_test_font;
+    game_test_media.FontIndex = resource_gain_test_font;
 
     T_EQ(G_CreditResourceIncome(player, source, PLAYERSTATE_RESOURCE_LUMBER, 10), 10);
     T_EQ(player->stats[PLAYERSTATE_RESOURCE_LUMBER], 60);
@@ -382,7 +382,7 @@ TEST(wc3_food, income_for_unconnected_player_writes_no_floating_text) {
     gi.Write = saved_write;
     gi.multicast = saved_multicast;
     gi.unicast = saved_unicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     player->number = saved_number;
     game.clients[1].connected = saved_connected;
 }
@@ -403,7 +403,7 @@ TEST(wc3_food, income_text_uses_directional_advanced_control_only) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_unicast)(edict_t *) = gi.unicast;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     FOR_LOOP(i, 4) {
         saved[i].number = game.clients[i].ps.number;
@@ -432,7 +432,7 @@ TEST(wc3_food, income_text_uses_directional_advanced_control_only) {
     gi.Write = resource_gain_test_write;
     gi.multicast = resource_gain_test_multicast;
     gi.unicast = resource_gain_test_unicast;
-    gi.FontIndex = resource_gain_test_font;
+    game_test_media.FontIndex = resource_gain_test_font;
 
     memset(&resource_gain_capture, 0, sizeof(resource_gain_capture));
     T_EQ(G_CreditResourceIncome(&owner->ps, source, PLAYERSTATE_RESOURCE_GOLD, 10), 10);
@@ -479,7 +479,7 @@ TEST(wc3_food, income_text_uses_directional_advanced_control_only) {
     gi.Write = saved_write;
     gi.unicast = saved_unicast;
     gi.multicast = saved_multicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     FOR_LOOP(i, 4) {
         game.clients[i].ps.number = saved[i].number;
         game.clients[i].connected = saved[i].connected;
@@ -518,7 +518,7 @@ TEST(wc3_food, bounty_text_for_unconnected_computer_player_leaves_no_payload_in_
     edict_t *human_unit, *computer_unit;
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_unicast)(edict_t *) = gi.unicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     setup_test_world();
     human_unit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0.0f, 0.0f);
@@ -530,7 +530,7 @@ TEST(wc3_food, bounty_text_for_unconnected_computer_player_leaves_no_payload_in_
     human_unit->data.UnitBalance = computer_unit->data.UnitBalance = &bounty;
     human->ps.stats[PLAYERSTATE_GIVES_BOUNTY] = computer->ps.stats[PLAYERSTATE_GIVES_BOUNTY] = 1;
     memset(&bounty_text_buffer, 0, sizeof(bounty_text_buffer));
-    gi.Write = bounty_text_write; gi.unicast = bounty_text_unicast; gi.FontIndex = resource_gain_test_font;
+    gi.Write = bounty_text_write; gi.unicast = bounty_text_unicast; game_test_media.FontIndex = resource_gain_test_font;
 
     /* The computer kills the human unit: gold is credited, but no client can show its text. */
     G_AwardKillBounty(human_unit, computer_unit);
@@ -545,7 +545,7 @@ TEST(wc3_food, bounty_text_for_unconnected_computer_player_leaves_no_payload_in_
     T_ASSERT(bounty_text_buffer.viewer == g_edicts);
     T_EQ(bounty_text_buffer.delivered, 10);
 
-    gi.Write = saved_write; gi.unicast = saved_unicast; gi.FontIndex = saved_font;
+    gi.Write = saved_write; gi.unicast = saved_unicast; game_test_media.FontIndex = saved_font;
 }
 
 TEST(wc3_food, active_training_waits_for_food_and_only_head_reserves) {

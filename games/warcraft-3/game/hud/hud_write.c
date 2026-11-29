@@ -83,7 +83,7 @@ void UI_WriteTextFrame(float x, float y, float w, float h, cstring_t text, color
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = color;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     label.textalignx = align;
     label.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, x, y, w, h);
@@ -99,7 +99,7 @@ void UI_WriteTextureFrame(float x, float y, float w, float h, cstring_t art) {
     memset(&frame, 0, sizeof(frame));
     frame.flags.type = FT_TEXTURE;
     frame.color = COLOR32_WHITE;
-    frame.tex.index = gi.ImageIndex(art);
+    frame.tex.index = GI_ImageIndex(&gi, art);
     UI_SetFrameRect(&frame, x, y, w, h);
     UI_WriteProxyFrame(&frame, NULL, 0);
 }
@@ -114,7 +114,7 @@ void UI_WriteTextFrameSized(float x, float y, float w, float h, cstring_t text, 
     frame.flags.type = FT_STRING;
     frame.text = text && *text ? text : " ";
     frame.color = color;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", font_size);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", font_size);
     label.textalignx = align;
     label.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, x, y, w, h);
@@ -132,7 +132,7 @@ void UI_WriteCommandTextFrame(float x, float y, float w, float h, cstring_t text
     frame.text = text && *text ? text : " ";
     frame.onclick = command;
     frame.color = color;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", font_size);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", font_size);
     label.textalignx = align;
     label.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, x, y, w, h);
@@ -147,8 +147,8 @@ void UI_WriteBackdropFrame(float x, float y, float w, float h, cstring_t backgro
     memset(&backdrop, 0, sizeof(backdrop));
     frame.flags.type = FT_BACKDROP;
     frame.color = MAKE(color32_t, 255, 255, 255, 235);
-    backdrop.Background = gi.ImageIndex(background);
-    backdrop.EdgeFile = gi.ImageIndex(edge);
+    backdrop.Background = GI_ImageIndex(&gi, background);
+    backdrop.EdgeFile = GI_ImageIndex(&gi, edge);
     backdrop.CornerFlags = 0x1ff;
     backdrop.CornerSize = 0.008f;
     backdrop.BackgroundSize = 0.036f;
@@ -171,7 +171,7 @@ void UI_WriteTextAreaFrame(float x, float y, float w, float h, cstring_t text, c
     frame.flags.type = FT_TEXTAREA;
     frame.text = text && *text ? text : " ";
     frame.color = color;
-    textarea.font = gi.FontIndex(Theme_String("MessageFont", "Fonts\\FRIZQT__.TTF"), font_size);
+    textarea.font = GI_FontIndex(&gi, Theme_String("MessageFont", "Fonts\\FRIZQT__.TTF"), font_size);
     textarea.inset = inset;
     UI_SetFrameRect(&frame, x, y, w, h);
     UI_WriteProxyFrame(&frame, &textarea, sizeof(textarea));
@@ -190,7 +190,7 @@ void UI_WriteCommandError(edict_t *ent, cstring_t text) {
         frame.text = text;
         frame.color = COLOR32_BLACK;
         frame.textLength = strlen(text);
-        label.font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+        label.font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
         label.textalignx = FONT_JUSTIFYLEFT;
         label.textaligny = FONT_JUSTIFYTOP;
         UI_SetFrameRect(&frame, WC3_HUD_PORTRAIT_X + 0.001f,
@@ -214,8 +214,8 @@ void UI_WriteTooltipFrame(void) {
     memset(&tooltip, 0, sizeof(tooltip));
     frame.flags.type = FT_TOOLTIPTEXT;
     frame.color = COLOR32_WHITE;
-    tooltip.background.Background = gi.ImageIndex("ToolTipBackground");
-    tooltip.background.EdgeFile = gi.ImageIndex("ToolTipBorder");
+    tooltip.background.Background = GI_ImageIndex(&gi, "ToolTipBackground");
+    tooltip.background.EdgeFile = GI_ImageIndex(&gi, "ToolTipBorder");
     tooltip.background.CornerFlags = 0x1ff;
     tooltip.background.CornerSize = 0.008f;
     tooltip.background.BackgroundSize = 0.036f;
@@ -224,7 +224,7 @@ void UI_WriteTooltipFrame(void) {
     tooltip.background.BackgroundInsets[2] = 0.0025f;
     tooltip.background.BackgroundInsets[3] = 0.0025f;
     tooltip.background.TileBackground = true;
-    tooltip.text.font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+    tooltip.text.font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
     tooltip.text.textalignx = FONT_JUSTIFYLEFT;
     tooltip.text.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, 0.580f, 0.340f, 0.220f, 0.100f);
@@ -297,7 +297,7 @@ cstring_t UI_FormatMessageText(cstring_t text) {
 
 /* Widescreen console tiles are written for wide clients only (docs/architecture/ui-canvas.md).  Registering
  * their keys while ConsoleUI.fdf is parsed would put the art in CS_IMAGES for every session, so these keys
- * get a deferred handle instead and reach gi.ImageIndex the first time a wide client's console is written. */
+ * get a deferred handle instead and reach game_test_media.ImageIndex the first time a wide client's console is written. */
 static cstring_t const hud_wide_chrome_keys[] = { "ConsoleTexture05", "ConsoleTexture06", NULL };
 
 /* The stock Default skin maps EscMenuBackground and EscMenuButtonBackground to the same Human texture.
@@ -368,8 +368,8 @@ BZ_HOST_HIDDEN void UI_ClearTextures(void) {
 
 BZ_HOST_HIDDEN uint32_t UI_FdfFontIndex(cstring_t name, uint32_t size) {
     uint32_t index;
-    if (!name || !*name || !gi.FontIndex) return 0;
-    index = gi.FontIndex(name, size);
+    if (!name || !*name || !gi.RegisterMedia) return 0;
+    index = GI_FontIndex(&gi, name, size);
     if (index && index < MAX_FONTSTYLES)
         snprintf(hud.font_spec[index], sizeof(hud.font_spec[index]), "%s,%u", name, (unsigned)size);
     return index;
@@ -381,14 +381,14 @@ uint32_t UI_LiveFont(uint32_t font) {
     uint32_t size;
 
     if (!font) return 0;
-    if (font >= MAX_FONTSTYLES || !hud.font_spec[font][0] || !gi.FontIndex) return font;
+    if (font >= MAX_FONTSTYLES || !hud.font_spec[font][0] || !gi.RegisterMedia) return font;
     snprintf(spec, sizeof(spec), "%s", hud.font_spec[font]);
     comma = strstr(spec, ",");
-    if (!comma) return gi.FontIndex(spec, HUD_FONT_SIZE);
+    if (!comma) return GI_FontIndex(&gi, spec, HUD_FONT_SIZE);
     memcpy(name, spec, (size_t)(comma - spec));
     name[comma - spec] = '\0';
     size = (uint32_t)atoi(comma + 1);
-    font = gi.FontIndex(name, size ? size : HUD_FONT_SIZE);
+    font = GI_FontIndex(&gi, name, size ? size : HUD_FONT_SIZE);
     if (font && font < MAX_FONTSTYLES)
         snprintf(hud.font_spec[font], sizeof(hud.font_spec[font]), "%s", spec);
     return font;
@@ -407,7 +407,7 @@ uint32_t UI_LiveImage(uint32_t image) {
             return 0;
         }
         path = UI_ThemeImagePath(key);
-        live = gi.ImageIndex(path);
+        live = GI_ImageIndex(&gi, path);
         UI_RememberImage(live, key, path, true);
         return live;
     }
@@ -420,12 +420,12 @@ uint32_t UI_LiveImage(uint32_t image) {
     /* Resolve each recipient's skin before publishing concrete resource paths. */
     if (decorate || (!strchr(key, '\\') && !strchr(key, '/'))) {
         path = UI_ThemeImagePath(key);
-        live = gi.ImageIndex(path);
+        live = GI_ImageIndex(&gi, path);
         UI_RememberImage(live, key, path, decorate);
         return live;
     }
     path = UI_ResolveTextureAlias(name && *name ? name : key);
-    live = gi.ImageIndex(path);
+    live = GI_ImageIndex(&gi, path);
     UI_RememberImage(live, key, path, decorate);
     return live;
 }
@@ -437,7 +437,7 @@ BZ_HOST_HIDDEN uint32_t UI_LoadTexture(cstring_t path, bool decorate) {
     if (UI_IsDeferredImageKey(path) && (index = UI_DeferredImage(path))) return index;
 
     cstring_t resolved = UI_ThemeImagePath(path);
-    index = gi.ImageIndex(resolved);
+    index = GI_ImageIndex(&gi, resolved);
     UI_RememberImage(index, path, resolved, decorate);
     return index;
 }
@@ -613,7 +613,7 @@ void UI_UpdateCursorPresentation(gameClient_t *client) {
     if (!client) return;
     G_UpdateItemDrag(client);
     path = Theme_PlayerString(client, "Cursor", NULL);
-    client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTIONL] = path && *path ? gi.ModelIndex(path) : 0;
+    client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTIONL] = path && *path ? GI_ModelIndex(&gi, path) : 0;
     if (!path || !*path) {
         if (!client->cursor_missing_reported)
             fprintf(stderr, "WC3 cursor: missing Cursor skin field for player %u race %u\n", client->ps.number, client->ps.race);
@@ -638,7 +638,7 @@ void UI_UpdateCursorPresentation(gameClient_t *client) {
         item_t *rec = G_GetItem(item);
         if (item && G_BuildInventoryItem(rec->carrier, item, rec->inventory_slot, &icon) && icon.art[0]) {
             client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = WC3_POINTER_HOLDING;
-            client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE] = gi.ImageIndex(icon.art);
+            client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE] = GI_ImageIndex(&gi, icon.art);
         }
     } else if (client->menu.on_entity_selected || client->menu.on_location_selected) {
         client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = WC3_POINTER_TARGETING;

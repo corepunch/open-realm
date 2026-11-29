@@ -2478,7 +2478,6 @@ static bool MenuNormalizeSaveName(cstring_t input, string_t out, uint32_t out_si
 }
 
 CLIENTCOMMAND(MenuSaveNamed) {
-    PATHSTR path = { 0 };
     char name[CMDARG_LEN] = { 0 };
 
     (void)clent;
@@ -2487,17 +2486,7 @@ CLIENTCOMMAND(MenuSaveNamed) {
         fprintf(stderr, "WC3 menu: invalid save name\n");
         return;
     }
-    gi.SavePath(name, path, sizeof(path));
-    if (path[0]) {
-        if (!G_BeforeSaveGame(name) || !WriteGame(path))
-            fprintf(stderr, "WC3 menu: failed to save %s\n", path);
-        else {
-            gi.RequestSession(SESSION_SAVE_SIDECAR, name);
-            if (gi.BindScriptSaveScope && !gi.BindScriptSaveScope(name))
-                fprintf(stderr, "WC3 menu: saved game, but could not bind campaign zone storage\n");
-            G_AfterSaveGame(name);
-        }
-    }
+    gi.RequestSession(SESSION_SAVE_NAMED, name);
 }
 
 CLIENTCOMMAND(MenuLoadNamed) {
@@ -2516,7 +2505,7 @@ CLIENTCOMMAND(MenuDeleteNamed) {
         fprintf(stderr, "WC3 menu: invalid save name for deletion\n");
         return;
     }
-    if (!gi.DeleteSave(name)) {
+    if (!gi.EditStorage(GAME_STORAGE_SAVE, GAME_STORAGE_REMOVE, name, NULL)) {
         fprintf(stderr, "WC3 menu: failed to delete save %s\n", name);
         return;
     }
