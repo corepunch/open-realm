@@ -2492,8 +2492,7 @@ CLIENTCOMMAND(MenuSaveNamed) {
         if (!G_BeforeSaveGame(name) || !WriteGame(path))
             fprintf(stderr, "WC3 menu: failed to save %s\n", path);
         else {
-            if (gi.SaveLocalClientState && !gi.SaveLocalClientState(name))
-                fprintf(stderr, "WC3 menu: could not persist local control groups\n");
+            gi.RequestSession(SESSION_SAVE_SIDECAR, name);
             if (gi.BindScriptSaveScope && !gi.BindScriptSaveScope(name))
                 fprintf(stderr, "WC3 menu: saved game, but could not bind campaign zone storage\n");
             G_AfterSaveGame(name);

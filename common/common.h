@@ -291,6 +291,7 @@ void CL_BeginLoadingMap(cstring_t mapName);
 bool CL_ControlGroupsSave(cstring_t name);
 void CL_ControlGroupsLoad(cstring_t name);
 void CL_LoadingFrame(void);
+void Com_PumpMapPresentation(void);
 
 void SV_Init(void);
 void SV_Frame(uint32_t msec);

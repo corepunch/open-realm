@@ -193,8 +193,6 @@ void CL_MusicResumeFromSuspend(void);
 /* Optional full-screen movie playback (client/cl_movie.c). */
 void CL_MovieInit(void);
 void CL_Movie_f(void);
-void CL_QueueMovie(cstring_t path);
-void CL_QueueModelCinematic(cstring_t path);
 bool CL_PlayModelCinematic(cstring_t path);
 bool CL_PlayMovie(cstring_t path);
 bool CL_MovieActive(void);

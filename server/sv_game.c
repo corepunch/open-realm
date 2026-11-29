@@ -162,12 +162,9 @@ void SV_InitGameProgs(void) {
     import.LinkEntity = SV_LinkEntity;
     import.UnlinkEntity = SV_UnlinkEntity;
     import.BoxEdicts = SV_AreaEdicts;
-    import.MenuAction = MenuAction;
+    import.RequestSession = SV_RequestSession;
     import.ResolveMap = Com_ResolveMapArgument;
-    import.QueueMovie = CL_QueueMovie;
-    import.QueueModelCinematic = CL_QueueModelCinematic;
     import.ClearWorld = SV_ClearWorld;
-    import.LoadingFrame = CL_LoadingFrame;
     import.configstring = PF_Configstring;
     import.confignstring = PF_Confignstring;
     import.GetConfigstring = PF_GetConfigstring;
@@ -188,7 +185,6 @@ void SV_InitGameProgs(void) {
     import.ScriptRemoveSaveDirectory = FS_ScriptRemoveDirectory;
     import.ListSaves = FS_ListSaves;
     import.DeleteSave = FS_DeleteSave;
-    import.SaveLocalClientState = Cvar_Integer("dedicated", 0) ? NULL : CL_ControlGroupsSave;
 
     ge = GetGameAPI(&import);
     ge->Init();

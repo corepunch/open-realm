@@ -43,12 +43,18 @@ static bool event_in_queue(EVENTTYPE type) {
 static char victory_menu_action[32];
 static char victory_menu_arg[256];
 static char cinematic_movie_path[MAX_PATHLEN];
+static sessionAction_t cinematic_request_kind;
 
-static void capture_cinematic_movie(cstring_t path) {
+static void capture_cinematic_movie(sessionAction_t request, cstring_t path) {
+    cinematic_request_kind = request;
     strlcpy(cinematic_movie_path, path ? path : "", sizeof(cinematic_movie_path));
 }
 
-static void capture_victory_menu_action(cstring_t action, cstring_t arg) {
+static void capture_victory_menu_action(sessionAction_t request, cstring_t arg) {
+    cstring_t action = request == SESSION_LEVEL ? "level" : request == SESSION_MENU ? "menu" :
+        request == SESSION_LOAD ? "load" : request == SESSION_SCRIPT_LOAD ? "scriptload" :
+        request == SESSION_MAP ? "map" : "";
+
     strlcpy(victory_menu_action, action ? action : "", sizeof(victory_menu_action));
     strlcpy(victory_menu_arg, arg ? arg : "", sizeof(victory_menu_arg));
 }
@@ -1682,14 +1688,14 @@ TEST(wc3_jass_map, paused_victory_drains_result_event_and_releases_fallback) {
 
 
 TEST(wc3_jass_map, score_transition_defers_map_change_and_falls_back_without_viewers) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     __typeof__(gi.ResolveMap) old_resolver = gi.ResolveMap;
     uint32_t const clients = game.max_clients;
 
     G_ResetScriptSave();
     victory_menu_action[0] = '\0';
     victory_menu_arg[0] = '\0';
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     gi.ResolveMap = NULL; /* This controller test exercises deferred routing, not archive lookup. */
     /* No connected recipient: the score FDF cannot be displayed. The exact
      * outgoing destination must still execute, and only once. */
@@ -1707,7 +1713,7 @@ TEST(wc3_jass_map, score_transition_defers_map_change_and_falls_back_without_vie
     T_STREQ(victory_menu_action, "");
 
     game.max_clients = clients;
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
     gi.ResolveMap = old_resolver;
 }
 
@@ -1716,7 +1722,7 @@ TEST(wc3_jass_map, score_transition_defers_map_change_and_falls_back_without_vie
  * finalize without a further simulation tick and must still fall through to
  * the campaign menu if no score-screen viewer can be shown. */
 TEST(wc3_jass_map, paused_result_command_finalizes_without_another_frame) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     uint32_t const old_max_clients = game.max_clients;
     bool const old_script_paused = level.script_paused;
@@ -1733,7 +1739,7 @@ TEST(wc3_jass_map, paused_result_command_finalizes_without_another_frame) {
     level.script_paused = true;
     level.modal_paused = false;
     game.max_clients = 0; /* test the existing missing-recipient fallback */
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     victory_menu_action[0] = '\0';
     victory_menu_arg[0] = '\0';
 
@@ -1749,7 +1755,7 @@ TEST(wc3_jass_map, paused_result_command_finalizes_without_another_frame) {
     G_FlushScoreTransition();
     T_STREQ(victory_menu_action, "");
 
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
     level.mapinfo = old_mapinfo;
     level.script_paused = old_script_paused;
     level.modal_paused = old_modal_paused;
@@ -1758,7 +1764,7 @@ TEST(wc3_jass_map, paused_result_command_finalizes_without_another_frame) {
 }
 
 TEST(wc3_jass_map, campaign_quit_waits_for_score_screen_before_campaign_menu) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     uint32_t const clients = game.max_clients;
     PATHSTR old_map;
 
@@ -1769,7 +1775,7 @@ TEST(wc3_jass_map, campaign_quit_waits_for_score_screen_before_campaign_menu) {
     G_ResetScriptSave();
     victory_menu_action[0] = '\0';
     victory_menu_arg[0] = '\0';
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     game.max_clients = 0; /* cannot present a modal; verify deferred fallback */
 
     G_RequestQuitGame();
@@ -1782,11 +1788,11 @@ TEST(wc3_jass_map, campaign_quit_waits_for_score_screen_before_campaign_menu) {
 
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
     game.max_clients = clients;
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, victory_continue_runs_blizzard_continuation_while_paused) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     __typeof__(gi.ResolveMap) old_resolver = gi.ResolveMap;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
@@ -1803,7 +1809,7 @@ TEST(wc3_jass_map, victory_continue_runs_blizzard_continuation_while_paused) {
 
     victory_menu_action[0] = '\0';
     victory_menu_arg[0] = '\0';
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     gi.ResolveMap = NULL; /* The test map path is already resolved in this harness. */
     gi.Write = victory_noop_write;
     gi.unicast = victory_noop_unicast;
@@ -1816,18 +1822,18 @@ TEST(wc3_jass_map, victory_continue_runs_blizzard_continuation_while_paused) {
     T_STREQ(victory_menu_action, "level");
     T_STREQ(victory_menu_arg, "Maps\\Campaign\\Human03.w3m");
 
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
     gi.ResolveMap = old_resolver;
     gi.Write = old_write;
     gi.unicast = old_unicast;
 }
 
 TEST(wc3_jass_map, force_campaign_select_defers_until_endgame) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
 
     victory_menu_action[0] = '\0';
     victory_menu_arg[0] = '\0';
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
 
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
@@ -1845,11 +1851,11 @@ TEST(wc3_jass_map, force_campaign_select_defers_until_endgame) {
     T_STREQ(victory_menu_action, "menu");
     T_STREQ(victory_menu_arg, "menu_single_player_campaign");
 
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, endgame_without_campaign_select_returns_to_main_menu) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     bool old_campaign_select = level.campaign_select_on_end;
     char old_map[MAX_PATHLEN];
@@ -1860,7 +1866,7 @@ TEST(wc3_jass_map, endgame_without_campaign_select_returns_to_main_menu) {
     level.mapinfo = NULL;
     level.campaign_select_on_end = false;
     strlcpy(level.map_path, "Maps\\Melee\\Test.w3m", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
 
     G_RequestEndGame(false);
 
@@ -1870,11 +1876,11 @@ TEST(wc3_jass_map, endgame_without_campaign_select_returns_to_main_menu) {
     level.mapinfo = old_mapinfo;
     level.campaign_select_on_end = old_campaign_select;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, endgame_campaign_map_returns_to_campaign_select) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     bool old_campaign_select = level.campaign_select_on_end;
     char old_map[MAX_PATHLEN];
@@ -1885,7 +1891,7 @@ TEST(wc3_jass_map, endgame_campaign_map_returns_to_campaign_select) {
     level.mapinfo = NULL;
     level.campaign_select_on_end = false;
     strlcpy(level.map_path, "Maps\\Campaign\\Human02.w3m", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
 
     G_RequestEndGame(false);
 
@@ -1895,11 +1901,11 @@ TEST(wc3_jass_map, endgame_campaign_map_returns_to_campaign_select) {
     level.mapinfo = old_mapinfo;
     level.campaign_select_on_end = old_campaign_select;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, endgame_respects_legacy_campaign_race) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     bool old_campaign_select = level.campaign_select_on_end;
     int32_t old_race = level.campaign_menu_race;
@@ -1908,7 +1914,7 @@ TEST(wc3_jass_map, endgame_respects_legacy_campaign_race) {
     level.mapinfo = NULL;
     level.campaign_select_on_end = false;
     strlcpy(level.map_path, "Maps\\Campaign\\Human02.w3m", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     static cstring_t const routes[] = {
         "menu_single_player_campaign", "menu_single_player_campaign_human",
         "menu_single_player_campaign_orc", "menu_single_player_campaign_undead",
@@ -1932,11 +1938,11 @@ TEST(wc3_jass_map, endgame_respects_legacy_campaign_race) {
     level.campaign_select_on_end = old_campaign_select;
     level.campaign_menu_race = old_race;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, escape_menu_quit_campaign_returns_to_campaign_select) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     cstring_t command[] = { "menu_quit_game" };
     char old_map[MAX_PATHLEN];
@@ -1947,7 +1953,7 @@ TEST(wc3_jass_map, escape_menu_quit_campaign_returns_to_campaign_select) {
     victory_menu_arg[0] = '\0';
     level.mapinfo = NULL;
     strlcpy(level.map_path, "Maps\\Campaign\\Human02.w3m", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     game.max_clients = 0; /* Exercise fallback when no score-screen recipient exists. */
 
     G_ClientCommand(&g_edicts[0], 1, command);
@@ -1961,11 +1967,11 @@ TEST(wc3_jass_map, escape_menu_quit_campaign_returns_to_campaign_select) {
     level.mapinfo = old_mapinfo;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
     game.max_clients = clients;
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, escape_menu_quit_frozen_throne_campaign_returns_to_campaign_select) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     cstring_t command[] = { "menu_quit_game" };
     char old_map[MAX_PATHLEN];
@@ -1976,7 +1982,7 @@ TEST(wc3_jass_map, escape_menu_quit_frozen_throne_campaign_returns_to_campaign_s
     victory_menu_arg[0] = '\0';
     level.mapinfo = NULL;
     strlcpy(level.map_path, "Maps/FrozenThrone/Campaign/HumanX02.w3x", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
     game.max_clients = 0;
 
     G_ClientCommand(&g_edicts[0], 1, command);
@@ -1990,11 +1996,11 @@ TEST(wc3_jass_map, escape_menu_quit_frozen_throne_campaign_returns_to_campaign_s
     level.mapinfo = old_mapinfo;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
     game.max_clients = clients;
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, escape_menu_quit_non_campaign_returns_to_main_menu) {
-    void (*old_menu_action)(cstring_t, cstring_t) = gi.MenuAction;
+    void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     mapInfo_t const *old_mapinfo = level.mapinfo;
     cstring_t command[] = { "menu_quit_game" };
     char old_map[MAX_PATHLEN];
@@ -2004,7 +2010,7 @@ TEST(wc3_jass_map, escape_menu_quit_non_campaign_returns_to_main_menu) {
     victory_menu_arg[0] = '\0';
     level.mapinfo = NULL;
     strlcpy(level.map_path, "Maps\\FrozenThrone\\Scenario\\Monolith.w3x", sizeof(level.map_path));
-    gi.MenuAction = capture_victory_menu_action;
+    gi.RequestSession = capture_victory_menu_action;
 
     G_ClientCommand(&g_edicts[0], 1, command);
 
@@ -2013,34 +2019,38 @@ TEST(wc3_jass_map, escape_menu_quit_non_campaign_returns_to_main_menu) {
 
     level.mapinfo = old_mapinfo;
     strlcpy(level.map_path, old_map, sizeof(level.map_path));
-    gi.MenuAction = old_menu_action;
+    gi.RequestSession = old_menu_action;
 }
 
 TEST(wc3_jass_map, play_cinematic_queues_classic_movie_asset_path) {
-    void (*old_queue_movie)(cstring_t) = gi.QueueMovie;
+    void (*old_queue_movie)(sessionAction_t, cstring_t) = gi.RequestSession;
 
+    cinematic_request_kind = SESSION_NONE;
     cinematic_movie_path[0] = '\0';
-    gi.QueueMovie = capture_cinematic_movie;
+    gi.RequestSession = capture_cinematic_movie;
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
         "  call PlayCinematic(\"HumanEd\")\n"
         "endfunction\n"
     ));
+    T_EQ(cinematic_request_kind, SESSION_MOVIE);
     T_STREQ(cinematic_movie_path, "Movies\\HumanEd.mpq");
-    gi.QueueMovie = old_queue_movie;
+    gi.RequestSession = old_queue_movie;
 }
 
 TEST(wc3_jass_map, model_cinematic_queues_original_mdl_asset_path) {
-    void (*old_queue_model)(cstring_t) = gi.QueueModelCinematic;
+    void (*old_queue_model)(sessionAction_t, cstring_t) = gi.RequestSession;
+    cinematic_request_kind = SESSION_NONE;
     cinematic_movie_path[0] = '\0';
-    gi.QueueModelCinematic = capture_cinematic_movie;
+    gi.RequestSession = capture_cinematic_movie;
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
         "  call PlayModelCinematic(\"Doodads\\\\Cinematic\\\\ArthasIllidanFight\\\\ArthasIllidanFight.mdl\")\n"
         "endfunction\n"
     ));
+    T_EQ(cinematic_request_kind, SESSION_MODEL_CINEMATIC);
     T_STREQ(cinematic_movie_path, "Doodads\\Cinematic\\ArthasIllidanFight\\ArthasIllidanFight.mdl");
-    gi.QueueModelCinematic = old_queue_model;
+    gi.RequestSession = old_queue_model;
 }
 
 TEST(wc3_jass_map, neutral_remove_records_result_without_victory_or_defeat_event) {

@@ -707,8 +707,8 @@ static void SC2_Shutdown(void) {
 
 static void SC2_SpawnEntities(void);
 
-static bool SC2_LoadMap(cstring_t mapFilename) {
-    if (!CM_LoadMap(mapFilename, gi.LoadingFrame)) {
+static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
+    if (!CM_LoadMap(mapFilename, yield)) {
         return false;
     }
     gi.ApplyLobbySettings((mapInfo_t *)CM_GetMapInfo());

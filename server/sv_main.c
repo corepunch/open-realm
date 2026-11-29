@@ -25,6 +25,96 @@ static bool sv_deferred_pause_cvar;
 static bool sv_deferred_pause_value;
 static bool SV_ProcessExternalMap(void);
 
+/* One latest transition, as before. Local presentations are separate so a
+ * save or cinematic cannot replace a pending destination. Only the host
+ * drains presentation, after the server tick (and any worker) has finished. */
+#define SV_SESSION_PRESENTATION_MAX 16
+static sessionRequest_t sv_session_transition;
+static sessionRequest_t sv_session_presentation[SV_SESSION_PRESENTATION_MAX];
+static uint32_t sv_session_presentation_count;
+
+void SV_ClearSessionRequests(void) {
+    sv_session_transition.type = SESSION_NONE;
+    sv_session_presentation_count = 0;
+}
+
+void SV_RequestSession(sessionAction_t action, cstring_t arg) {
+    sessionRequest_t pending = { .type = action };
+    bool local_only = false;
+
+    switch (action) {
+    case SESSION_MAP:
+    case SESSION_LEVEL:
+        if (!arg || !*arg ||
+            !Com_ResolveMapArgument(arg, pending.arg, sizeof(pending.arg))) return;
+        break;
+    case SESSION_MENU:
+        /* Only an already registered menu route, never command text. */
+        if (Cvar_Integer("dedicated", 0) || !arg || strncmp(arg, "menu_", 5) ||
+            arg[5] == '\0' || strspn(arg, "abcdefghijklmnopqrstuvwxyz0123456789_") != strlen(arg) ||
+            strlen(arg) >= sizeof(pending.arg)) return;
+        strlcpy(pending.arg, arg, sizeof(pending.arg));
+        break;
+    case SESSION_LOAD:
+    case SESSION_SAVE_SIDECAR:
+        if (Cvar_Integer("dedicated", 0)) return;
+        if (!arg || !*arg || strchr(arg, '/') || strchr(arg, '\\') ||
+            strlen(arg) >= sizeof(pending.arg)) return;
+        local_only = action == SESSION_SAVE_SIDECAR;
+        strlcpy(pending.arg, arg, sizeof(pending.arg));
+        break;
+    case SESSION_SCRIPT_LOAD:
+        if (!arg || !*arg || strlen(arg) >= sizeof(pending.arg)) return;
+        strlcpy(pending.arg, arg, sizeof(pending.arg));
+        break;
+    case SESSION_MOVIE:
+    case SESSION_MODEL_CINEMATIC:
+        if (Cvar_Integer("dedicated", 0)) return;
+        if (!arg || !*arg || strlen(arg) >= sizeof(pending.arg)) return;
+        local_only = true;
+        strlcpy(pending.arg, arg, sizeof(pending.arg));
+        break;
+    default:
+        return;
+    }
+
+    if (local_only) {
+        if (sv_session_presentation_count == SV_SESSION_PRESENTATION_MAX) {
+            fprintf(stderr, "SV_RequestSession: local presentation queue full\n");
+            return;
+        }
+        sv_session_presentation[sv_session_presentation_count++] = pending;
+    } else {
+        if (sv_session_transition.type != SESSION_NONE)
+            fprintf(stderr, "SV_RequestSession: replacing pending transition %u with %u\n",
+                    (unsigned)sv_session_transition.type, (unsigned)pending.type);
+        sv_session_transition = pending;
+    }
+}
+
+bool SV_TakeSessionPresentation(sessionRequest_t *request) {
+    if (!sv_session_presentation_count) return false;
+    *request = sv_session_presentation[0];
+    sv_session_presentation_count--;
+    memmove(sv_session_presentation, sv_session_presentation + 1,
+            sv_session_presentation_count * sizeof(sv_session_presentation[0]));
+    return true;
+}
+
+bool SV_TakeSessionTransition(sessionRequest_t *request) {
+    if (sv_session_transition.type == SESSION_NONE) return false;
+    *request = sv_session_transition;
+    sv_session_transition.type = SESSION_NONE;
+    return true;
+}
+
+static bool SV_ProcessDedicatedSession(void) {
+    sessionRequest_t pending;
+    if (!Cvar_Integer("dedicated", 0) || !SV_TakeSessionTransition(&pending)) return false;
+    SV_ExecuteSessionTransition(&pending, NULL);
+    return true;
+}
+
 #define BZ_KEEPALIVE_MSEC 1000 // milliseconds; Quake 2's interval; keeps clients alive while waiting to spawn
 
 bool SV_IsActive(void) {
@@ -67,7 +157,7 @@ void SV_RequestQuit(void) {
 }
 
 bool SV_ProcessPendingRequests(void) {
-    if (SV_ProcessExternalMap()) return true;
+    if (SV_ProcessExternalMap() || SV_ProcessDedicatedSession()) return true;
     if (!sv_external_quit_pending) return false;
     sv_external_quit_pending = false;
     Com_Quit();

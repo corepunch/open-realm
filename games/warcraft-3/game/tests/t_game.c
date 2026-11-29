@@ -1438,7 +1438,11 @@ static void menu_window_test_write(pfWriteType_t type, void const *data) {
     else menu_window_flags = (uint32_t)value, menu_window_opens++, menu_window_state = 0;
 }
 static char menu_action_capture[64];
-static void menu_test_action(cstring_t action, cstring_t arg) {
+static void menu_test_action(sessionAction_t request, cstring_t arg) {
+    cstring_t action = request == SESSION_LEVEL ? "level" : request == SESSION_MENU ? "menu" :
+        request == SESSION_LOAD ? "load" : request == SESSION_SCRIPT_LOAD ? "scriptload" :
+        request == SESSION_MAP ? "map" : "";
+
     snprintf(menu_action_capture, sizeof(menu_action_capture), "%s %s", action, arg);
 }
 
@@ -1481,12 +1485,12 @@ static edict_t *menu_test_setup(void) {
 TEST(wc3_game, ingame_menu_stays_locked_after_cancelling_result_load) {
     __typeof__(gi.Write) old_write = gi.Write;
     __typeof__(gi.unicast) old_unicast = gi.unicast;
-    __typeof__(gi.MenuAction) old_action = gi.MenuAction;
+    __typeof__(gi.RequestSession) old_action = gi.RequestSession;
     edict_t *player = menu_test_setup();
 
     gi.Write = menu_window_test_write;
     gi.unicast = options_window_test_unicast;
-    gi.MenuAction = menu_test_action;
+    gi.RequestSession = menu_test_action;
     /* Blizzard.j's CustomDefeatBJ removes the player before the defeat dialog offers Load. */
     T_ASSERT(G_RemovePlayerWithResult(0, 1));
 
@@ -1510,18 +1514,18 @@ TEST(wc3_game, ingame_menu_stays_locked_after_cancelling_result_load) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.MenuAction = old_action;
+    gi.RequestSession = old_action;
     UI_ResetHud();
 }
 
 TEST(wc3_game, defeat_reduce_difficulty_preserves_default_for_restart) {
-    __typeof__(gi.MenuAction) old_action = gi.MenuAction;
+    __typeof__(gi.RequestSession) old_action = gi.RequestSession;
     __typeof__(gi.ResolveMap) old_resolver = gi.ResolveMap;
     uint32_t const old_clients = game.max_clients;
     edict_t *player = menu_test_setup();
     uint32_t current = 99, original_default = 99;
 
-    gi.MenuAction = menu_test_action;
+    gi.RequestSession = menu_test_action;
     gi.ResolveMap = NULL; /* Headless map path already resolved. */
     game.max_clients = 0; /* No viewer: the deferred score transition falls through. */
     G_TakeDifficultyTransition("", &current, &original_default);
@@ -1575,7 +1579,7 @@ TEST(wc3_game, defeat_reduce_difficulty_preserves_default_for_restart) {
     T_EQ(level.setup.difficulty, 2u);
     T_STREQ(menu_action_capture, "");
 
-    gi.MenuAction = old_action;
+    gi.RequestSession = old_action;
     gi.ResolveMap = old_resolver;
     game.max_clients = old_clients;
     UI_ResetHud();
@@ -1584,12 +1588,12 @@ TEST(wc3_game, defeat_reduce_difficulty_preserves_default_for_restart) {
 TEST(wc3_game, ingame_quick_load_cancel_keeps_return_to_game) {
     __typeof__(gi.Write) old_write = gi.Write;
     __typeof__(gi.unicast) old_unicast = gi.unicast;
-    __typeof__(gi.MenuAction) old_action = gi.MenuAction;
+    __typeof__(gi.RequestSession) old_action = gi.RequestSession;
     edict_t *player = menu_test_setup();
 
     gi.Write = menu_window_test_write;
     gi.unicast = options_window_test_unicast;
-    gi.MenuAction = menu_test_action;
+    gi.RequestSession = menu_test_action;
 
     G_ClientCommand(player, 1, (cstring_t[]){ "menu_load_quick" });
     T_EQ(menu_window_opens, 1u);
@@ -1602,19 +1606,19 @@ TEST(wc3_game, ingame_quick_load_cancel_keeps_return_to_game) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.MenuAction = old_action;
+    gi.RequestSession = old_action;
     UI_ResetHud();
 }
 
 TEST(wc3_game, result_load_without_ingame_panel_opens_front_end_load_screen) {
     __typeof__(gi.Write) old_write = gi.Write;
     __typeof__(gi.unicast) old_unicast = gi.unicast;
-    __typeof__(gi.MenuAction) old_action = gi.MenuAction;
+    __typeof__(gi.RequestSession) old_action = gi.RequestSession;
     edict_t *player = menu_test_setup();
 
     gi.Write = menu_window_test_write;
     gi.unicast = options_window_test_unicast;
-    gi.MenuAction = menu_test_action;
+    gi.RequestSession = menu_test_action;
     hud.save_menu.EscMenuSaveGamePanel = NULL;
 
     G_ClientCommand(player, 1, (cstring_t[]){ "gameresult_load" });
@@ -1623,7 +1627,7 @@ TEST(wc3_game, result_load_without_ingame_panel_opens_front_end_load_screen) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.MenuAction = old_action;
+    gi.RequestSession = old_action;
     UI_ResetHud();
 }
 

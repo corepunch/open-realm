@@ -4,11 +4,11 @@
 
 Classic Warcraft III campaign movies are client presentation, not simulation state. JASS chooses a logical movie with
 `PlayCinematic("HumanEd")`; `games/warcraft-3/game/api/api_misc.h` converts that to the Warcraft asset convention
-`Movies\\HumanEd.mpq` and calls the generic `game_import.QueueMovie` callback. The game module must not link FFmpeg or
+`Movies\\HumanEd.mpq` and calls `gi.RequestSession(SESSION_MOVIE, path)`. The game module must not link FFmpeg or
 decode video itself.
 
-`QueueMovie` is a deferred-session interposer. If the same simulation frame later requests `ChangeLevel`, `EndGame`, or
-another `gi.MenuAction`, `client/cl_main.c` freezes the outgoing server simulation, plays the queued movie, then performs
+A locally queued movie waits for a pending session transition. If the same simulation frame later requests `ChangeLevel`, `EndGame`, or
+another session transition, `client/cl_main.c` freezes the outgoing server simulation, plays the queued movie, then performs
 the preserved map/menu action after EOF or Escape. This avoids replacing the world while JASS is on the C stack and also
 avoids advancing the outgoing map behind a full-screen movie.
 
@@ -65,15 +65,15 @@ playback is disabled.
 
 ```text
 PlayCinematic("HumanEd")
-    -> gi.QueueMovie("Movies\\HumanEd.mpq")
-    -> client defers pending MenuAction
+    -> gi.RequestSession(SESSION_MOVIE, "Movies\\HumanEd.mpq")
+    -> listen host interposes movie before the requested server transition
     -> CL_PlayMovie
         -> libavformat
         -> libavcodec
         -> swscale -> RGBA -> renderer dynamic texture
         -> swresample -> stereo S16/44100 -> S_StreamSamples(S_STREAM_MOVIE)
     -> EOF or Escape
-    -> resume preserved MenuAction
+    -> execute the preserved session transition
 ```
 
 Movie rendering uses the renderer's actual UI scene rectangle and letterboxes/pillarboxes to preserve the source aspect

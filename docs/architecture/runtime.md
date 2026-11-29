@@ -139,11 +139,30 @@ SDL owns the native platform cursor on macOS, Linux, Windows, and other supporte
 
 Early commands (`+set`, `+<cvar>`) are processed during `Com_Init()`, before module registration. Late commands (`+map`, `+menu_main`, etc.) are processed after `CL_Init()` when all command handlers are registered.
 
-Game-module `gi.MenuAction` requests are also deferred. The callback only copies a validated map/menu/quit request; the next `CL_Frame` consumes it after `SV_Frame` has returned. This prevents a `ChangeLevel` native from entering `SV_Map` while the old game's VM or gameplay callback is still on the stack. Do not make `MenuAction("map", ...)` synchronously replace the world.
+Game modules submit typed `gi.RequestSession` requests rather than calling the local client. The server validates
+and copies a single pending transition (a later valid transition replaces it) and keeps local presentation in a
+separate bounded FIFO. Requests are not wire messages. The listen host consumes them in serial
+`CL_FramePrepare`, after the previous server tick/worker; dedicated mode consumes authored map and zone transitions
+from the server scheduler, never local menus, movies or control-group writes. A load callback may request a later
+transition, but cannot run it recursively. Shutdown, including a failed map load, discards the failed session's
+queued requests. External-controller `RequestMap` and `RequestQuit` retain their own completion semantics.
 
-A game may also queue client presentation with `game_import.QueueMovie`. A queued movie does not execute immediately; if a deferred session action follows, the client preserves that action, pauses the outgoing simulation, plays the movie, and resumes the action after EOF/skip. This keeps media decoding out of game modules and keeps world teardown outside the active game/VM stack. See [Warcraft III pre-rendered movies](../games/warcraft-3/pre-rendered-movies.md).
+Once the presentation gate releases a request, `SV_ExecuteSessionTransition` owns map/level replacement, save
+namespace validation, and save-scope changes. A fresh map resets the script workspace; campaign level changes retain
+it. A named manual load validates the saved map before restoring its scope binding; internal zone loads retain the
+current scope and never go through the manual-save namespace. An optional listen-host pre-load callback prepares
+bindings and the loading screen, but cannot tick either simulation. The game module receives a map-load yield
+only for the current invocation. Dedicated mode does not pump the local client from that yield.
 
-A deferred `MenuAction("menu", target)` is a full world→menu session boundary. The client disconnects without queuing an intermediate menu command, shuts down the local server/game module, clears the `map` cvar and renderer map scope, rebuilds the menu library state, then enters `target` (the rebuilt main menu is already active when `target` is `menu_main`). This is required after campaign missions because renderer/FDF/menu state may have crossed a map registration boundary while the level was active.
+A `SESSION_MOVIE` waits for a transition, while a `SESSION_MODEL_CINEMATIC` can also run on its own. The listen host
+pauses the outgoing simulation until the queue reaches EOF/skip and falls through on unavailable media. See
+[Warcraft III pre-rendered movies](../games/warcraft-3/pre-rendered-movies.md). An optional sidecar notification
+is emitted only after committing a manual game save. The host consumes it to persist local control groups;
+the success or failure of that sidecar is independent of the authoritative save.
+
+For a `SESSION_MENU` request, the listen client disconnects without queuing an intermediate menu command,
+lets the server close the session and reset the campaign workspace, clears the map renderer scope,
+then rebuilds the registered menu. This is not a remote-client navigation facility.
 
 In code, always use the bare command name: `"map ..."`, not `"+map ..."`.
 

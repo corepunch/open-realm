@@ -22,11 +22,15 @@ struct game_import gi;
 static uint32_t map_defer_count;
 static uint32_t cm_loading_frame_calls;
 static bool cm_loading;
+static uint32_t session_map_loads;
+static bool session_queue_from_load, session_fail_load;
 void Cbuf_CopyToDefer(void) { T_EQ(sv.state, ss_game); map_defer_count++; }
 
 /* External symbols referenced by sv_init.c but unused in these tests. */
 void SV_InitGameProgs(void) {}
-void CL_LoadingFrame(void) { if (cm_loading) cm_loading_frame_calls++; }
+void Com_PumpMapPresentation(void) {
+    if (cm_loading && !Cvar_Integer("dedicated", 0)) cm_loading_frame_calls++;
+}
 void SV_ClearWorld(void) {}
 bool CM_LoadMap(cstring_t mapFilename, cmLoadYield_t yield) {
     (void)mapFilename;
@@ -161,10 +165,16 @@ static bool test_prepare_map(cstring_t filename) {
     return true;
 }
 
-static bool test_load_map(cstring_t mapFilename) {
+static bool test_load_map(cstring_t mapFilename, mapLoadYield_t yield) {
     T_ASSERT(sv.loading.cursize);
+    session_map_loads++;
+    if (session_queue_from_load) {
+        session_queue_from_load = false;
+        SV_RequestSession(SESSION_LEVEL, "Next.w3m");
+    }
+    if (session_fail_load) return false;
     SV_ModelIndex("World.mdx");
-    if (!CM_LoadMap(mapFilename, CL_LoadingFrame)) {
+    if (!CM_LoadMap(mapFilename, yield)) {
         return false;
     }
     SV_ApplyLobbySettings((mapInfo_t *)CM_GetMapInfo());
@@ -194,6 +204,9 @@ static void reset_server_state(int max_players) {
     memset(&test_ge, 0, sizeof(test_ge));
     memset(test_edicts, 0, sizeof(test_edicts));
     test_game_shutdowns = 0;
+    SV_ClearSessionRequests();
+    session_map_loads = 0;
+    session_queue_from_load = session_fail_load = false;
     test_mapinfo = NULL;
     test_client_stubs_set_world_bounds((box2_t){
         .min = { 0, 0 },
@@ -1719,6 +1732,76 @@ TEST(server_net, dedicated_map_does_not_defer_operator_commands_for_a_local_clie
     test_client_stubs_set_cvar("dedicated", "1");
     SV_Map("Test.w3m");
     T_EQ(map_defer_count, before);
+    SV_Shutdown(); test_mapinfo = NULL;
+    test_client_stubs_set_cvar("dedicated", "0");
+}
+
+TEST(server_net, listen_session_drains_typed_presentation_separately_from_transition) {
+    sessionRequest_t pending;
+    NET_Shutdown(); reset_server_state(1);
+    test_client_stubs_set_cvar("dedicated", "0");
+    SV_RequestSession(SESSION_MOVIE, "Movies/Ending.mpq");
+    SV_RequestSession(SESSION_MODEL_CINEMATIC, "model.mdl");
+    SV_RequestSession(SESSION_SAVE_SIDECAR, "../outside");
+    SV_RequestSession(SESSION_SAVE_SIDECAR, "chapter-01");
+    SV_RequestSession(SESSION_LEVEL, "Old.w3m");
+    SV_RequestSession(SESSION_LEVEL, "Test.w3m");
+    SV_Frame(FRAMETIME);
+    /* The listen host must drain these outside SV_Frame so it can interpose
+     * presentation before applying the same server transition as dedicated. */
+    T_EQ(session_map_loads, 0);
+    T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_MOVIE);
+    T_STREQ(pending.arg, "Movies/Ending.mpq");
+    T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_MODEL_CINEMATIC);
+    T_ASSERT(SV_TakeSessionPresentation(&pending)); T_EQ(pending.type, SESSION_SAVE_SIDECAR);
+    T_STREQ(pending.arg, "chapter-01");
+    T_ASSERT(!SV_TakeSessionPresentation(&pending));
+    T_ASSERT(SV_TakeSessionTransition(&pending)); T_EQ(pending.type, SESSION_LEVEL);
+    T_STREQ(pending.arg, "Test.w3m");
+    T_ASSERT(!SV_TakeSessionTransition(&pending));
+    SV_Shutdown();
+}
+
+TEST(server_net, dedicated_applies_authored_transitions_without_local_presentation) {
+    sessionRequest_t pending;
+    mapInfo_t info = { 0 };
+    NET_Shutdown(); reset_server_state(1); test_mapinfo = &info;
+    test_client_stubs_set_cvar("dedicated", "1");
+    uint32_t const local_pumps = cm_loading_frame_calls;
+    SV_RequestSession(SESSION_MOVIE, "Movies/Ending.mpq");
+    SV_RequestSession(SESSION_MODEL_CINEMATIC, "model.mdl");
+    SV_RequestSession(SESSION_SAVE_SIDECAR, "chapter-01");
+    SV_RequestSession(SESSION_LOAD, "chapter-01");
+    SV_RequestSession(SESSION_MENU, "menu_main");
+    T_ASSERT(!SV_TakeSessionPresentation(&pending));
+    T_ASSERT(!SV_TakeSessionTransition(&pending));
+    SV_RequestSession(SESSION_LEVEL, "Test.w3m");
+    session_queue_from_load = true;
+    SV_Frame(FRAMETIME);
+    T_EQ(session_map_loads, 1);
+    T_STREQ(sv.configstrings[CS_WORLD], "Test.w3m");
+    SV_Frame(FRAMETIME);
+    T_EQ(session_map_loads, 2);
+    T_STREQ(sv.configstrings[CS_WORLD], "Next.w3m");
+    T_EQ(cm_loading_frame_calls, local_pumps);
+    SV_Shutdown(); test_mapinfo = NULL;
+    test_client_stubs_set_cvar("dedicated", "0");
+}
+
+TEST(server_net, failed_dedicated_transition_discards_requests_from_failed_map) {
+    sessionRequest_t pending;
+    mapInfo_t info = { 0 };
+    NET_Shutdown(); reset_server_state(1); test_mapinfo = &info;
+    test_client_stubs_set_cvar("dedicated", "1");
+    SV_RequestSession(SESSION_LEVEL, "Fails.w3m");
+    session_queue_from_load = session_fail_load = true;
+    SV_Frame(FRAMETIME);
+    T_EQ(session_map_loads, 1);
+    T_EQ(sv.state, ss_dead);
+    T_ASSERT(!SV_TakeSessionTransition(&pending));
+    T_ASSERT(!SV_TakeSessionPresentation(&pending));
+    SV_Frame(FRAMETIME);
+    T_EQ(session_map_loads, 1);
     SV_Shutdown(); test_mapinfo = NULL;
     test_client_stubs_set_cvar("dedicated", "0");
 }

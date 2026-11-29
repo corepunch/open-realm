@@ -49,20 +49,20 @@ bool SV_GetSaveMap(cstring_t name, string_t map, uint32_t map_size) {
 }
 
 static void SV_SaveGame_f(void) {
-    PATHSTR path;
+    PATHSTR path, name;
 
     if (Cmd_Argc() != 2) { fprintf(stderr, "usage: save <name>\n"); return; }
-    if (sv.state != ss_game || !SV_SavePath(Cmd_Argv(1), path)) return;
+    if (sv.state != ss_game || strlcpy(name, Cmd_Argv(1), sizeof(name)) >= sizeof(name) ||
+        !SV_SavePath(name, path)) return;
     if (!ge || !ge->SaveGame ||
-        (ge->BeforeSaveGame && !ge->BeforeSaveGame(Cmd_Argv(1))) ||
+        (ge->BeforeSaveGame && !ge->BeforeSaveGame(name)) ||
         !ge->SaveGame(path))
         fprintf(stderr, "save: failed to write %s\n", path);
     else {
-        if (!Cvar_Integer("dedicated", 0) && !CL_ControlGroupsSave(Cmd_Argv(1)))
-            fprintf(stderr, "save: could not persist local control groups\n");
-        if (!FS_BindScriptSaveScope(Cmd_Argv(1)))
+        SV_RequestSession(SESSION_SAVE_SIDECAR, name);
+        if (!FS_BindScriptSaveScope(name))
             fprintf(stderr, "save: saved game but could not bind campaign zone storage\n");
-        if (ge->AfterSaveGame) ge->AfterSaveGame(Cmd_Argv(1));
+        if (ge->AfterSaveGame) ge->AfterSaveGame(name);
     }
 }
 
@@ -446,6 +446,43 @@ void SV_SendLoadingScreen(client_t *cl) {
     }
 }
 
+bool SV_ExecuteSessionTransition(sessionRequest_t const *request, void (*before_map)(cstring_t)) {
+    switch (request->type) {
+    case SESSION_MAP:
+#ifndef TOOL_COMMON_NO_MPQ
+        FS_ResetScriptSaveScope();
+#endif
+        /* fallthrough */
+    case SESSION_LEVEL:
+        if (before_map) before_map(request->arg);
+        SV_Map(request->arg);
+        return sv.state == ss_game;
+#ifndef TOOL_COMMON_NO_MPQ
+    case SESSION_LOAD:
+    case SESSION_SCRIPT_LOAD: {
+        PATHSTR map;
+        bool const manual = request->type == SESSION_LOAD;
+        /* Validate before touching the outgoing campaign workspace. Only
+         * named user loads can reauthorize its old private storage. */
+        if (!(manual ? SV_GetSaveMap(request->arg, map, sizeof(map)) :
+                       SV_GetScriptSaveMap(request->arg, map, sizeof(map)))) return false;
+        if (manual) FS_RestoreScriptSaveScope(request->arg);
+        if (before_map) before_map(map);
+        return manual ? SV_LoadGame(request->arg, map) : SV_LoadScriptGame(request->arg, map);
+    }
+#endif
+    case SESSION_MENU:
+        SV_Shutdown();
+#ifndef TOOL_COMMON_NO_MPQ
+        /* The game may still need its storage during shutdown. */
+        FS_ResetScriptSaveScope();
+#endif
+        return true;
+    default:
+        return false;
+    }
+}
+
 void SV_Map(cstring_t mapFilename) {
     savedLobbyClient_t lobby_clients[MAX_CLIENTS];
     uint32_t num_lobby_clients;
@@ -470,13 +507,13 @@ void SV_Map(cstring_t mapFilename) {
         fprintf(stderr, "SV_Map: loading presentation failed for %s\n", mapFilename);
         SV_Shutdown();
         Sys_UpdateLoadingPresentation(false, 1.0f, true);
-        CL_LoadingFrame();
+        Com_PumpMapPresentation();
         return;
     }
     if (!SV_BuildLoadingScreen()) {
         SV_Shutdown();
         Sys_UpdateLoadingPresentation(false, 1.0f, true);
-        CL_LoadingFrame();
+        Com_PumpMapPresentation();
         return;
     }
     FOR_LOOP(i, svs.num_clients) {
@@ -484,12 +521,12 @@ void SV_Map(cstring_t mapFilename) {
         /* num_clients spans reusable holes after disconnects; send only to live peers. */
         if (cl->state == cs_connected || cl->state == cs_spawned) SV_SendLoadingScreen(cl);
     }
-    CL_LoadingFrame();
-    if (!ge->LoadMap(mapFilename)) {
+    Com_PumpMapPresentation();
+    if (!ge->LoadMap(mapFilename, Com_PumpMapPresentation)) {
         fprintf(stderr, "SV_Map: map load failed\n");
         SV_Shutdown();
         Sys_UpdateLoadingPresentation(false, 1.0f, true);
-        CL_LoadingFrame();
+        Com_PumpMapPresentation();
         return;
     }
     SV_SetMapConfigStrings();
@@ -596,6 +633,7 @@ void SV_InitGame(void) {
 void SV_Shutdown(void) {
     Cbuf_ClearDefer();
     if (!svs.initialized) {
+        SV_ClearSessionRequests();
         return;
     }
     FOR_LOOP(i, svs.num_clients) {
@@ -617,6 +655,7 @@ void SV_Shutdown(void) {
     if (ge && ge->Shutdown) {
         ge->Shutdown();
     }
+    SV_ClearSessionRequests();
 }
 
 void SV_Init(void) {

@@ -7,7 +7,8 @@
  * forward declaration, so declare the tag here before using it in prototypes. */
 struct edict_s;
 
-typedef void (*cmLoadYield_t)(void);
+#include "session.h"
+typedef mapLoadYield_t cmLoadYield_t;
 
 /* Generic byte-mask pathing channels used by the shared router. Existing
  * walkability APIs keep their historical UNWALKABLE behavior; games select

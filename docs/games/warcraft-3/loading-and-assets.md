@@ -128,11 +128,11 @@ The batch includes inherited Loading.fdf template media declarations, but exclud
 WC3's background/bar are models, so moving only images earlier is insufficient.
 
 For a listen server, `SV_Map` establishes the connection and sends this loading batch before `ge->LoadMap`, then
-calls `CL_LoadingFrame`. This limited loading pump invokes no command buffer, client tick, server tick, or gameplay
+yields to the host's `Com_PumpMapPresentation` (listen mode only). This limited loading pump invokes no command buffer, client tick, server tick, or gameplay
 callback. On Ubuntu/Linux, it also calls `SDL_PumpEvents` so the window manager continues receiving events while the
 synchronous map load owns the main thread; without this, Ubuntu can display “This window is not responding.” The pump
-is throttled centrally and does not consume queued gameplay input. WC3 passes the required
-`game_import.LoadingFrame` callback into `CM_LoadMap` for that invocation; the common W3 map parser runs its ordered
+is throttled centrally and does not consume queued gameplay input. WC3 passes the invocation-scoped
+`LoadMap` yield callback into `CM_LoadMap`; the common W3 map parser runs its ordered
 archive-section table and yields after each phase. `G_LoadMap` also yields between world/HUD/entity/script phases,
 and large entity-spawn loops yield periodically. The callback is never retained in collision-model state. Dedicated
 servers remain no-ops. This follows Quake 3's `CG_LoadingString` -> `trap_UpdateScreen` cooperative loading pattern;

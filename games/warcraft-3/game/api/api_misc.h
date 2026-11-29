@@ -1755,7 +1755,7 @@ uint32_t EnableWorldFogBoundary(jass_t *j) {
 }
 uint32_t PlayModelCinematic(jass_t *j) {
     cstring_t path = jass_checkstring(j, 1);
-    if (path && *path) gi.QueueModelCinematic(path);
+    if (path && *path) gi.RequestSession(SESSION_MODEL_CINEMATIC, path);
     return 0;
 }
 uint32_t PlayCinematic(jass_t *j) {
@@ -1768,7 +1768,7 @@ uint32_t PlayCinematic(jass_t *j) {
     snprintf(path, sizeof(path), "Movies\\%.*s.mpq",
              (int)(sizeof(path) - sizeof("Movies\\.mpq")),
              movieName);
-    gi.QueueMovie(path);
+    gi.RequestSession(SESSION_MOVIE, path);
     return 0;
 }
 uint32_t ForceUIKey(jass_t *j) {
