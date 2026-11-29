@@ -14,7 +14,7 @@
 static uint32_t MultiboardFont(void) {
     frameDef_t *title = hud.leaderboard.LeaderboardTitle;
     uint32_t font = title ? UI_LiveFont(title->Font.Index) : 0;
-    return font ? font : gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    return font ? font : GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
 }
 
 static color32_t MultiboardPlayerColor(uint32_t color) {
@@ -339,7 +339,7 @@ void UI_WriteMultiboard(edict_t *ent) {
                     icon.flags.type = FT_TEXTURE;
                     icon.flagsvalue |= UIFLAG_TEXTURE_OVERLAY;
                     icon.parent = root;
-                    icon.tex.index = gi.ImageIndex(cell->icon);
+                    icon.tex.index = GI_ImageIndex(&gi, cell->icon);
                     UI_SetFrameRect(&icon, xx, yy + 0.001f, 0.012f, 0.012f);
                     icon.points.x[FPP_MIN].relativeTo = UI_PARENT;
                     icon.points.y[FPP_MIN].relativeTo = UI_PARENT;

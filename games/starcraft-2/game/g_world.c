@@ -10,7 +10,7 @@ static void entity_pathtex_transform(pathTexTransformParams_t const *params, pat
         .width = params->pathtex->width, .height = params->pathtex->height, .turn = 0);
 }
 
-static inline handle_t G_WorldReadFile(cstring_t filename, uint32_t * size) { return gi.ReadFile(filename, size); }
+static inline handle_t G_WorldReadFile(cstring_t filename, uint32_t * size) { return Game_ReadFile(filename, size); }
 static inline handle_t G_WorldMemAlloc(long size) { return gi.MemAlloc(size); }
 static inline void G_WorldMemFree(handle_t mem) { gi.MemFree(mem); }
 static inline BOMStatus G_WorldTextRemoveBom(string_t buffer) {

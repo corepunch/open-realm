@@ -63,7 +63,7 @@ TEST(wc3_mapscript, jass_dobuffer_null_returns_false) {
         .MemAlloc = gi.MemAlloc,
         .MemFree = gi.MemFree,
         .GetTime = gi.GetTime,
-        .ReadFile = gi.ReadFile,
+        .ReadFile = Game_ReadFile,
         .natives = jass_funcs,
         .rawcodes = jass_rawcodes,
         .GetPlayerByNumber = G_GetPlayerByNumber,

@@ -33,8 +33,7 @@ drawCursor_t test_cursor_presented;
 bool test_mouse_captured;
 bool CL_MouseCaptured(void) { return test_mouse_captured; }
 char test_forwarded_command[128];
-char test_menu_action[32];
-char test_menu_action_arg[128];
+uint32_t test_menu_return_requests;
 char test_console_message[MAX_CONSOLE_MESSAGE_LEN];
 static PATHSTR test_existing_file;
 static box2_t test_world_bounds;
@@ -191,11 +190,7 @@ int Cmd_Argc(void) { return 0; }
 cstring_t Cmd_Argv(int arg) { (void)arg; return ""; }
 cstring_t Cmd_ArgsFrom(int arg) { (void)arg; return ""; }
 void Cmd_AddCommand(cstring_t name, xcommand_t function) { (void)name; (void)function; }
-void MenuAction(cstring_t action, cstring_t arg) {
-    snprintf(test_menu_action, sizeof(test_menu_action), "%s", action ? action : "");
-    snprintf(test_menu_action_arg, sizeof(test_menu_action_arg), "%s", arg ? arg : "");
-}
-void CL_QueueMovie(cstring_t path) { (void)path; }
+void CL_RequestMenuReturn(void) { test_menu_return_requests++; }
 bool CL_MovieActive(void) { return false; }
 void CL_MovieDraw(void) {}
 void CL_MusicSetMap(cstring_t playlist, bool random, int32_t index, uint32_t session_id) { (void)playlist; (void)random; (void)index; (void)session_id; }
@@ -229,8 +224,7 @@ void test_client_stubs_init(void) {
     test_client_realtime = test_cursor_time = 0;
     test_cursor_tint = COLOR32_WHITE;
     test_forwarded_command[0] = '\0';
-    test_menu_action[0] = '\0';
-    test_menu_action_arg[0] = '\0';
+    test_menu_return_requests = 0;
     test_console_message[0] = '\0';
     test_existing_file[0] = '\0';
     test_world_bounds = (box2_t){ 0 };

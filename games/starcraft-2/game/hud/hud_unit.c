@@ -36,7 +36,7 @@ void SC2_HUD_PrepareUnitPanel(edict_t const *unit, uint32_t selected_count) {
      * retail static portrait mode directly from CModel.Image. */
     if (picture) {
         picture->type=FT_TEXTURE; picture->sc2_type=SC2_FRAMETYPE_IMAGE;
-        picture->image=*presentation.portrait_image ? gi.ImageIndex(presentation.portrait_image) : 0;
+        picture->image=*presentation.portrait_image ? GI_ImageIndex(&gi, presentation.portrait_image) : 0;
         if (!*presentation.portrait_image) fprintf(stderr,"SC2 HUD: CUnit '%s' has no static CModel.Image portrait\n",unit->unit.type);
     }
     sc2BaseFrame_t *pane=SC2_HUD_Find(info,"InfoPaneUnit"),*name=SC2_HUD_Find(pane,"NameLabel");
@@ -45,7 +45,7 @@ void SC2_HUD_PrepareUnitPanel(edict_t const *unit, uint32_t selected_count) {
     sc2BaseFrame_t *wire=SC2_HUD_Find(info,"UnitWireframe");
     if (wire) {
         wire->type=FT_TEXTURE;
-        wire->image=*presentation.wireframe ? gi.ImageIndex(presentation.wireframe) : 0;
+        wire->image=*presentation.wireframe ? GI_ImageIndex(&gi, presentation.wireframe) : 0;
         if (!*presentation.wireframe) fprintf(stderr,"SC2 HUD: CUnit '%s' has no wireframe\n",unit->unit.type);
         wire->color=(color32_t){96,255,96,255};
     }

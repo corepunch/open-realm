@@ -145,8 +145,8 @@ static bool G_GameCachePath(cstring_t campaign, string_t out, uint32_t out_size,
     }
     /* Reads must not create an empty playthrough; only committed writes may
      * materialize disk storage. Both paths use the private engine namespace. */
-    if (create) return gi.ScriptCachePath && gi.ScriptCachePath(rel, out, out_size);
-    return gi.ScriptCacheReadPath && gi.ScriptCacheReadPath(rel, out, out_size);
+    return Game_StoragePath(&gi, GAME_STORAGE_SCRIPT_CACHE,
+                            create ? GAME_STORAGE_WRITE : GAME_STORAGE_READ, rel, out, out_size);
 }
 
 static bool G_GameCacheWriteBytes(FILE *f, void const *data, size_t size) {

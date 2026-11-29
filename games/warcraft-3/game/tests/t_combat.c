@@ -341,10 +341,10 @@ TEST(wc3_combat, tdamage_refreshes_owned_hero_shortcut_alert) {
 TEST(wc3_combat, tdamage_updates_building_fire_model_and_slot_mask) {
     edict_t *building = make_combat_unit(MAKEFOURCC('h','b','a','r'), 1000.0f, 0.0f, 0.0f);
     edict_t *attacker = make_combat_unit(MAKEFOURCC('h','f','o','o'), 420.0f, 50.0f, 0.0f);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
 
     building->s.flags |= EF_BUILDING;
-    gi.ModelIndex = capture_fire_model;
+    game_test_media.ModelIndex = capture_fire_model;
     T_Damage(building, attacker, 300);
     T_STREQ(_fire_model, "Environment\\SmallBuildingFire\\SmallBuildingFire2.mdx");
     T_EQ(building->s.effect, 77);
@@ -360,25 +360,25 @@ TEST(wc3_combat, tdamage_updates_building_fire_model_and_slot_mask) {
     G_AddHealth(building, 800.0f);
     T_EQ(building->s.effect, 0);
     T_EQ(building->s.effect_flags, 0);
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
 }
 
 TEST(wc3_combat, fire_effect_above_255_does_not_overwrite_secondary_model) {
     edict_t *building, *attacker;
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     reset_entities(); setup_test_world();
     building = make_combat_unit(MAKEFOURCC('h','b','a','r'), 1000.0f, 0.0f, 0.0f);
     attacker = make_combat_unit(MAKEFOURCC('h','f','o','o'), 420.0f, 50.0f, 0.0f);
     building->s.flags |= EF_BUILDING;
     building->s.model2 = 22; /* unrelated attachment must remain intact */
-    gi.ModelIndex = capture_extended_fire_model;
+    game_test_media.ModelIndex = capture_extended_fire_model;
     T_Damage(building, attacker, 300);
     T_EQ(building->s.effect, 387);
     T_EQ(building->s.model2, 22);
     G_AddHealth(building, 300.0f);
     T_EQ(building->s.effect, 0);
     T_EQ(building->s.model2, 22);
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
 }
 
 /* Find the persistent ACsp presentation edict owned by a sleeping unit. */
@@ -2222,7 +2222,7 @@ TEST(wc3_combat, tome_of_retraining_refunds_only_learned_hero_skills) {
 TEST(wc3_combat, player_disabled_hero_skill_is_omitted_from_select_skill_menu) {
     UnitAbilities_t const tree = { .heroAbilList = "AHhb,AHds,AHtb" };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameClient_t *old_ui = ui_current_client;
     gameClient_t *client;
     edict_t *clent, *hero;
@@ -2258,7 +2258,7 @@ TEST(wc3_combat, player_disabled_hero_skill_is_omitted_from_select_skill_menu) {
     _hero_menu_click_count = 0;
     _hero_menu_command_button_count = 0;
     gi.Write = hero_menu_capture_write;
-    gi.ImageIndex = hero_menu_test_image_index;
+    game_test_media.ImageIndex = hero_menu_test_image_index;
     UI_SetCurrentClient(client);
     ui_selectskill(client);
 
@@ -2279,7 +2279,7 @@ TEST(wc3_combat, player_disabled_hero_skill_is_omitted_from_select_skill_menu) {
     clent->client = old_clent_client;
     UI_SetCurrentClient(old_ui);
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
     G_SetSLKRows("AbilityData", old_abilities);
     free_slk_rows(rows);
 }
@@ -3417,7 +3417,7 @@ TEST(wc3_combat, attack_ground_accepts_artillery_point_and_launches_fixed_projec
 TEST(wc3_combat, attack_ground_shows_artillery_splash_cursor_overlay) {
     UnitWeapons_t weapons = { .attacksEnabled = 1 };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int32_t (*old_image_index)(cstring_t) = gi.ImageIndex;
+    int32_t (*old_image_index)(cstring_t) = game_test_media.ImageIndex;
     gameClient_t *client;
     edict_t *clent, *artillery;
     abilityCall_t call;
@@ -3441,7 +3441,7 @@ TEST(wc3_combat, attack_ground_shows_artillery_splash_cursor_overlay) {
     _attack_ground_splat_seen = false;
     _attack_ground_splat_radius = 0.0f;
     gi.Write = attack_ground_test_capture_write;
-    gi.ImageIndex = attack_ground_test_image_index;
+    game_test_media.ImageIndex = attack_ground_test_image_index;
 
     T_ASSERT(CAbilityAttackGround(artillery, A_COMMAND, &call));
     T_NOT_NULL(client->menu.on_location_selected);
@@ -3450,7 +3450,7 @@ TEST(wc3_combat, attack_ground_shows_artillery_splash_cursor_overlay) {
     T_FEQ(_attack_ground_splat_radius, 0.0f, 0.001f);
 
     gi.Write = old_write;
-    gi.ImageIndex = old_image_index;
+    game_test_media.ImageIndex = old_image_index;
 }
 
 /* Impaling Bolt / Vorpal Blades: the authoring upgrade is player tech,

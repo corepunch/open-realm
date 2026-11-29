@@ -12,12 +12,12 @@ static bool G_ImageFileHasAlpha(cstring_t filename) {
     PATHSTR path;
     uint32_t size = 0;
     cstring_t ext = strrchr(filename, '.');
-    handle_t data = gi.ReadFile(filename, &size);
+    handle_t data = Game_ReadFile(filename, &size);
     bool alpha;
 
     if (!data && ext && !strcasecmp(ext, ".tga")) {
         snprintf(path, sizeof(path), "%.*s.blp", (int)(ext - filename), filename);
-        data = gi.ReadFile(path, &size);
+        data = Game_ReadFile(path, &size);
     }
     alpha = G_ImageHeaderHasAlpha(data, size);
     if (data) gi.MemFree(data);
@@ -26,7 +26,7 @@ static bool G_ImageFileHasAlpha(cstring_t filename) {
 
 uint32_t SetCineFilterTexture(jass_t *j) {
     cstring_t filename = jass_checkstring(j, 1);
-    level.cinefilter.texture = (uint32_t)gi.ImageIndex(filename);
+    level.cinefilter.texture = (uint32_t)GI_ImageIndex(&gi, filename);
     level.cinefilter.masked = G_ImageFileHasAlpha(filename);
     return 0;
 }

@@ -40,6 +40,9 @@
 
 struct game_export globals;
 struct game_import gi;
+#ifdef BZ_TESTS
+gameTestMedia_t game_test_media;
+#endif
 struct game_locals game;
 struct level_locals level;
 struct edict_s *g_edicts;
@@ -324,7 +327,7 @@ static void G_ResetDifficultyTransition(void) {
     memset(&difficulty_transition, 0, sizeof(difficulty_transition));
 }
 
-/* The shared resolver is the same one MenuAction("level") uses. An
+/* The shared resolver is the same one a SESSION_LEVEL request uses. An
  * unresolved or overlong destination cannot be staged for a later map. */
 static bool G_StageDifficultyTransition(cstring_t map) {
     char resolved[MAX_PATHLEN];
@@ -436,8 +439,8 @@ bool G_RequestScriptSaveGame(cstring_t name) {
     /* The accepted score exit must not be superseded or poisoned by a later
      * scripted save request in the same callback. */
     if (G_ScoreTransitionOwnsExit()) return false;
-    if (script_save_rejected || script_save_request.pending || script_standalone_load[0] || !gi.ScriptSavePath ||
-        !gi.ScriptSavePath(name, path, sizeof(path))) {
+    if (script_save_rejected || script_save_request.pending || script_standalone_load[0] ||
+        !Game_StoragePath(&gi, GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_WRITE, name, path, sizeof(path))) {
         /* A failed SaveGame must never allow the BJ wrapper's following
          * ChangeLevel to bypass its failed source-save prerequisite. */
         script_save_rejected = true;
@@ -458,8 +461,8 @@ bool G_RequestScriptSaveGame(cstring_t name) {
 bool G_RequestScriptLoadGame(cstring_t name) {
     if (G_ScoreTransitionOwnsExit()) return false;
     if (script_save_rejected || script_standalone_load[0] || script_save_request.change_level ||
-        script_save_request.load_game || !name || !*name || !gi.ScriptSaveExists ||
-        !gi.ScriptSaveExists(name) || strlen(name) >= MAX_PATHLEN) {
+        script_save_request.load_game || !name || !*name ||
+        !Game_StoragePath(&gi, GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_PROBE, name, NULL, 0) || strlen(name) >= MAX_PATHLEN) {
         if (script_save_request.pending || script_standalone_load[0]) script_save_rejected = true;
         return false;
     }
@@ -558,16 +561,16 @@ static handle_t G_ReadGameDataFile(cstring_t filename, uint32_t *size) {
      * to replace the map's own tables, so its custom units lost every balance/UI row (0 HP). */
     if (game.data_prefix[0]) {
         snprintf(path, sizeof(path), "%s\\%s", game.data_prefix, filename);
-        if ((data = gi.ReadPriorityFile(path, size))) return data;
+        if ((data = Game_ReadMapFile(path, size))) return data;
     }
-    if ((data = gi.ReadPriorityFile(filename, size))) return data;
+    if ((data = Game_ReadMapFile(filename, size))) return data;
     if (game.data_prefix[0]) {
         snprintf(path, sizeof(path), "%s\\%s", game.data_prefix, filename);
-        data = gi.ReadFile(path, size);
+        data = Game_ReadFile(path, size);
         if (data) return data;
         fprintf(stderr, "WC3: map data overlay missing %s; using base %s\n", path, filename);
     }
-    data = gi.ReadFile(filename, size);
+    data = Game_ReadFile(filename, size);
     return data;
 }
 
@@ -1020,7 +1023,7 @@ static void G_RunJassTests(cstring_t script, cstring_t entry) {
         .MemAlloc           = gi.MemAlloc,
         .MemFree            = gi.MemFree,
         .GetTime            = gi.GetTime,
-        .ReadFile = gi.ReadFile,
+        .ReadFile = Game_ReadFile,
         .natives            = jass_funcs,
         .rawcodes           = jass_rawcodes,
         .GetPlayerByNumber  = G_GetPlayerByNumber,
@@ -2589,7 +2592,7 @@ static bool G_TestDifficultyResolveMap(cstring_t input, string_t out, uint32_t s
 static int script_save_test_menu_actions;
 static char script_save_test_last_action[16];
 static char script_save_test_last_argument[MAX_PATHLEN];
-static void G_TestScriptMenuAction(sessionAction_t request, cstring_t argument) {
+static void G_TestScriptSessionRequest(sessionAction_t request, cstring_t argument) {
     cstring_t action = request == SESSION_LEVEL ? "level" : request == SESSION_MENU ? "menu" :
         request == SESSION_LOAD ? "load" : request == SESSION_SCRIPT_LOAD ? "scriptload" :
         request == SESSION_MAP ? "map" : "";
@@ -2602,9 +2605,9 @@ static void G_TestScriptMenuAction(sessionAction_t request, cstring_t argument) 
  * assuming that a request has already finalized its entity removals. */
 static edict_t *postgame_test_removal;
 static bool postgame_test_removed_at_menu;
-static void G_TestPostgameFrameMenuAction(sessionAction_t request, cstring_t argument) {
+static void G_TestPostgameFrameSessionRequest(sessionAction_t request, cstring_t argument) {
     postgame_test_removed_at_menu = postgame_test_removal && !postgame_test_removal->inuse;
-    G_TestScriptMenuAction(request, argument);
+    G_TestScriptSessionRequest(request, argument);
 }
 static bool postgame_test_paused;
 static void G_TestPostgamePause(bool paused) { postgame_test_paused = paused; }
@@ -2739,7 +2742,7 @@ TEST(wc3_score_postgame, continue_preserves_terminal_guard_until_next_map) {
     score_transition.action = SESSION_MENU;
     strlcpy(score_transition.argument, "menu_main", sizeof(score_transition.argument));
     G_EnterScorePresentation();
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     G_ScoreTransitionContinue(&g_edicts[0]);
     T_EQ(script_save_test_menu_actions, 1);
@@ -2764,7 +2767,7 @@ TEST(wc3_score_postgame, last_viewer_disconnect_completes_destination_once) {
     G_QueueScoreTransition(SESSION_MENU, "menu_single_player_campaign");
     score_transition.shown = true;
     score_transition.awaiting[0] = true;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     gi.SetPaused = G_TestPostgamePause;
     script_save_test_menu_actions = 0;
     G_EnterScorePresentation();
@@ -2795,7 +2798,7 @@ TEST(wc3_score_postgame, paused_disconnect_finalizes_unshown_score_without_frame
     level.script_paused = true;
     level.framenum = 19;
     frame = level.framenum;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     G_QueueScoreTransition(SESSION_MENU, "menu_single_player_campaign");
     T_ASSERT(!score_transition.snapshot_frozen);
@@ -2818,7 +2821,7 @@ TEST(wc3_score_postgame, multiplayer_disconnect_waits_for_last_viewer) {
     G_QueueScoreTransition(SESSION_MENU, "menu_main");
     score_transition.shown = true;
     score_transition.awaiting[0] = score_transition.awaiting[1] = true;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
 
     G_ClientDisconnect(&g_edicts[0]);
@@ -2840,7 +2843,7 @@ TEST(wc3_score_postgame, no_recipient_falls_through_without_terminal_pause) {
     G_ResetScoreTransition();
     FOR_LOOP(i, game.max_clients) game.clients[i].connected = false;
     G_QueueScoreTransition(SESSION_MENU, "menu_single_player_campaign");
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
 
     G_FlushScoreTransition();
@@ -2870,7 +2873,7 @@ TEST(wc3_score_postgame, first_exit_retains_destination_and_difficulty) {
     G_ResetScoreTransition();
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     gi.ResolveMap = G_TestDifficultyResolveMap;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 1;
@@ -2921,7 +2924,7 @@ TEST(wc3_score_postgame, completed_ticket_rejects_new_exit_until_map_reset) {
     G_ResetScoreTransition();
     G_ResetDifficultyTransition();
     game.clients[0].connected = true;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     G_QueueScoreTransition(SESSION_MENU, "menu_single_player_campaign");
     score_transition.shown = true;
@@ -2963,7 +2966,7 @@ TEST(wc3_score_postgame, frame_tail_removes_entities_before_navigation) {
     postgame_test_removal = hero;
     postgame_test_removed_at_menu = false;
     T_ASSERT(run_test_jass("function main takes nothing returns nothing\nendfunction\n"));
-    gi.RequestSession = G_TestPostgameFrameMenuAction;
+    gi.RequestSession = G_TestPostgameFrameSessionRequest;
     script_save_test_menu_actions = 0;
     /* No connected viewer: test the fail-open route after the actual frame. */
     FOR_LOOP(i, game.max_clients) game.clients[i].connected = false;
@@ -3004,7 +3007,7 @@ TEST(wc3_score_postgame, terminal_page_controls_use_frozen_data_and_one_shot_ok)
     G_ResetScoreTransition();
     client = &game.clients[0];
     client->connected = true;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     gi.SetPaused = G_TestPostgamePause;
     script_save_test_menu_actions = 0;
     G_QueueScoreTransition(SESSION_MENU, "menu_single_player_campaign");
@@ -3056,7 +3059,7 @@ TEST(wc3_score_postgame, skip_scores_preserves_direct_change_level_route) {
     setup_test_world();
     G_ResetScoreTransition();
     G_ResetDifficultyTransition();
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     gi.ResolveMap = G_TestDifficultyResolveMap;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 1;
@@ -3139,7 +3142,7 @@ TEST(wc3_difficulty_transition, restart_preserves_current_and_default_independen
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     strlcpy(level.map_path, "Maps\\Campaign\\Human02.w3m", sizeof(level.map_path));
     level.setup.difficulty = 1;
@@ -3168,7 +3171,7 @@ TEST(wc3_difficulty_transition, scripted_change_level_uses_resolved_target) {
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 0;
     level.setup.default_difficulty = 3;
@@ -3193,7 +3196,7 @@ TEST(wc3_difficulty_transition, mismatched_destination_consumes_override) {
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 2;
     level.setup.default_difficulty = 1;
@@ -3208,9 +3211,20 @@ TEST(wc3_difficulty_transition, mismatched_destination_consumes_override) {
     gi.RequestSession = old_menu_action;
 }
 
+static bool (*script_test_storage_path)(cstring_t, string_t, uint32_t);
+static bool (*script_test_storage_probe)(cstring_t);
+static bool G_TestScriptStorage(gameStorageKind_t kind, gameStorageAccess_t access,
+                                cstring_t name, string_t out, uint32_t size) {
+    if (kind != GAME_STORAGE_SCRIPT_SAVE) return false;
+    if (access == GAME_STORAGE_PROBE)
+        return script_test_storage_probe && script_test_storage_probe(name);
+    return access == GAME_STORAGE_WRITE && script_test_storage_path &&
+        script_test_storage_path(name, out, size);
+}
+
 TEST(wc3_difficulty_transition, script_load_cancels_outgoing_override) {
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     bool (*old_resolve_map)(cstring_t, string_t, uint32_t) = gi.ResolveMap;
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     uint32_t current = 99, original_default = 99;
     reset_entities();
@@ -3218,8 +3232,9 @@ TEST(wc3_difficulty_transition, script_load_cancels_outgoing_override) {
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.ScriptSaveExists = G_TestScriptSaveExists;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_probe = G_TestScriptSaveExists;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 0;
     level.setup.default_difficulty = 2;
@@ -3230,8 +3245,10 @@ TEST(wc3_difficulty_transition, script_load_cancels_outgoing_override) {
     G_ResetScriptSave();
     G_ResetDifficultyTransition();
     gi.ResolveMap = old_resolve_map;
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 
 TEST(wc3_difficulty_transition, invalid_map_cannot_queue_or_leave_override) {
@@ -3243,7 +3260,7 @@ TEST(wc3_difficulty_transition, invalid_map_cannot_queue_or_leave_override) {
     G_ResetDifficultyTransition();
     G_ResetScriptSave();
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     level.setup.difficulty = 2;
     level.setup.default_difficulty = 1;
@@ -3259,11 +3276,12 @@ TEST(wc3_difficulty_transition, invalid_map_cannot_queue_or_leave_override) {
 }
 
 TEST(wc3_script_save, invalid_save_blocks_following_change_level) {
-    bool (*old_save_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSavePath = NULL;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_path = NULL;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(!G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     G_RequestChangeLevel("OrcX01_02.w3x", false);
@@ -3271,15 +3289,18 @@ TEST(wc3_script_save, invalid_save_blocks_following_change_level) {
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0);
     T_ASSERT(!G_ScriptSavePending());
-    gi.ScriptSavePath = old_save_path;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_save, duplicate_save_aborts_pending_transition) {
-    bool (*old_save_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSavePath = G_TestScriptSavePath;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_path = G_TestScriptSavePath;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     T_ASSERT(G_ScriptSavePending());
@@ -3288,11 +3309,13 @@ TEST(wc3_script_save, duplicate_save_aborts_pending_transition) {
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0);
     T_ASSERT(!G_ScriptSavePending());
-    gi.ScriptSavePath = old_save_path;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_save, successful_save_commits_before_next_level) {
-    bool (*old_save_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     bool (*old_resolve_map)(cstring_t, string_t, uint32_t) = gi.ResolveMap;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     uint32_t current = 99, original_default = 99;
@@ -3300,9 +3323,10 @@ TEST(wc3_script_save, successful_save_commits_before_next_level) {
     reset_entities();
     setup_test_world();
     G_ResetScriptSave();
-    gi.ScriptSavePath = G_TestScriptSavePathOk;
+    script_test_storage_path = G_TestScriptSavePathOk;
+    gi.StoragePath = G_TestScriptStorage;
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     level.setup.difficulty = 1;
     level.setup.default_difficulty = 2;
     script_save_test_menu_actions = 0;
@@ -3322,20 +3346,23 @@ TEST(wc3_script_save, successful_save_commits_before_next_level) {
     T_NOT_NULL(saved);
     if (saved) fclose(saved);
     remove(filename);
-    gi.ScriptSavePath = old_save_path;
     gi.ResolveMap = old_resolve_map;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_save, failed_write_never_starts_next_level) {
-    bool (*old_save_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     bool (*old_resolve_map)(cstring_t, string_t, uint32_t) = gi.ResolveMap;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     uint32_t current = 99, original_default = 99;
     G_ResetScriptSave();
     G_ResetDifficultyTransition();
-    gi.ScriptSavePath = G_TestScriptSavePath;
+    script_test_storage_path = G_TestScriptSavePath;
+    gi.StoragePath = G_TestScriptStorage;
     gi.ResolveMap = G_TestDifficultyResolveMap;
-    gi.RequestSession = G_TestScriptMenuAction;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     G_RequestChangeLevel("OrcX01_02.w3x", false);
@@ -3345,17 +3372,20 @@ TEST(wc3_script_save, failed_write_never_starts_next_level) {
     T_ASSERT(!G_ScriptSavePending());
     T_ASSERT(!G_TakeDifficultyTransition("Maps/FrozenThrone/Campaign/OrcX01_02.w3x",
                                          &current, &original_default));
-    gi.ScriptSavePath = old_save_path;
     gi.ResolveMap = old_resolve_map;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 
 TEST(wc3_script_load, standalone_load_is_deferred_to_safe_point) {
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSaveExists = G_TestScriptSaveExists;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_probe = G_TestScriptSaveExists;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptLoadGame("Blizzard/Zones/OrcX01_02.w3z"));
     T_EQ(script_save_test_menu_actions, 0);
@@ -3366,39 +3396,46 @@ TEST(wc3_script_load, standalone_load_is_deferred_to_safe_point) {
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 1);
     G_ResetScriptSave();
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_load, missing_or_conflicting_target_never_dispatches) {
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSaveExists = G_TestScriptSaveMissing;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_probe = G_TestScriptSaveMissing;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(!G_RequestScriptLoadGame("Blizzard/Zones/no-such-save.w3z"));
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0);
-    gi.ScriptSaveExists = G_TestScriptSaveExists;
+    script_test_storage_probe = G_TestScriptSaveExists;
+    gi.StoragePath = G_TestScriptStorage;
     T_ASSERT(G_RequestScriptLoadGame("Blizzard/Zones/OrcX01_02.w3z"));
     T_ASSERT(!G_RequestScriptLoadGame("Blizzard/Zones/OrcX01_02.w3z"));
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0); /* rejected duplicates cancel */
     G_ResetScriptSave();
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_load, save_then_load_waits_for_committed_snapshot) {
-    bool (*old_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     cstring_t filename = Test_TempPath("script-save-transition-success.sav");
     reset_entities();
     setup_test_world();
     G_ResetScriptSave();
-    gi.ScriptSavePath = G_TestScriptSavePathOk;
-    gi.ScriptSaveExists = G_TestScriptSaveExists;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_path = G_TestScriptSavePathOk;
+    gi.StoragePath = G_TestScriptStorage;
+    script_test_storage_probe = G_TestScriptSaveExists;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     T_ASSERT(G_RequestScriptLoadGame("Blizzard/Zones/OrcX01_02.w3z"));
@@ -3412,45 +3449,50 @@ TEST(wc3_script_load, save_then_load_waits_for_committed_snapshot) {
     T_STREQ(script_save_test_last_argument, "Blizzard/Zones/OrcX01_02.w3z");
     remove(filename);
     G_ResetScriptSave();
-    gi.ScriptSavePath = old_path;
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_load, failed_source_save_does_not_load_destination) {
-    bool (*old_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSavePath = G_TestScriptSavePath;
-    gi.ScriptSaveExists = G_TestScriptSaveExists;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_path = G_TestScriptSavePath;
+    gi.StoragePath = G_TestScriptStorage;
+    script_test_storage_probe = G_TestScriptSaveExists;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     T_ASSERT(G_RequestScriptLoadGame("Blizzard/Zones/OrcX01_02.w3z"));
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0);
     G_ResetScriptSave();
-    gi.ScriptSavePath = old_path;
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 TEST(wc3_script_load, failed_target_after_save_aborts_source_transaction) {
-    bool (*old_path)(cstring_t, string_t, uint32_t) = gi.ScriptSavePath;
-    bool (*old_exists)(cstring_t) = gi.ScriptSaveExists;
+    __typeof__(gi.StoragePath) old_storage = gi.StoragePath;
     void (*old_menu_action)(sessionAction_t, cstring_t) = gi.RequestSession;
     G_ResetScriptSave();
-    gi.ScriptSavePath = G_TestScriptSavePathOk;
-    gi.ScriptSaveExists = G_TestScriptSaveMissing;
-    gi.RequestSession = G_TestScriptMenuAction;
+    script_test_storage_path = G_TestScriptSavePathOk;
+    gi.StoragePath = G_TestScriptStorage;
+    script_test_storage_probe = G_TestScriptSaveMissing;
+    gi.StoragePath = G_TestScriptStorage;
+    gi.RequestSession = G_TestScriptSessionRequest;
     script_save_test_menu_actions = 0;
     T_ASSERT(G_RequestScriptSaveGame("Blizzard/Zones/OrcX01.w3z"));
     T_ASSERT(!G_RequestScriptLoadGame("Blizzard/Zones/absent.w3z"));
     G_FlushScriptSave();
     T_EQ(script_save_test_menu_actions, 0);
     G_ResetScriptSave();
-    gi.ScriptSavePath = old_path;
-    gi.ScriptSaveExists = old_exists;
     gi.RequestSession = old_menu_action;
+    gi.StoragePath = old_storage;
+    script_test_storage_path = NULL;
+    script_test_storage_probe = NULL;
 }
 
 #endif

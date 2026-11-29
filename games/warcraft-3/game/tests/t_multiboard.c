@@ -655,7 +655,7 @@ TEST(wc3_save, texttag_presentation_state_round_trips) {
 TEST(wc3_api, texttag_updates_and_removal_match_client_wire_contract) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
-    int (*saved_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     uint32_t saved_max_clients = game.max_clients;
     uint32_t saved_player_number = game.clients[0].ps.number;
     edict_t *unit;
@@ -686,7 +686,7 @@ TEST(wc3_api, texttag_updates_and_removal_match_client_wire_contract) {
     strlcpy(tag->text, "150!", sizeof(tag->text));
     gi.Write = texttag_capture_write;
     gi.multicast = texttag_capture_multicast;
-    gi.FontIndex = texttag_capture_font;
+    game_test_media.FontIndex = texttag_capture_font;
 
     G_TextTagPresentation(tag, false);
     T_EQ(texttag_capture.count, 17);
@@ -739,7 +739,7 @@ TEST(wc3_api, texttag_updates_and_removal_match_client_wire_contract) {
 
     gi.Write = saved_write;
     gi.multicast = saved_multicast;
-    gi.FontIndex = saved_font;
+    game_test_media.FontIndex = saved_font;
     game.max_clients = saved_max_clients;
     game.clients[0].ps.number = saved_player_number;
 }

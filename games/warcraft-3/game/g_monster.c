@@ -219,7 +219,7 @@ pathTex_t *M_LoadPathTex(cstring_t filename) {
     pathTex_t *pathTex = NULL;
     if (filename && strlen(filename) > 1) {
         uint32_t filesize;
-        handle_t buffer = gi.ReadFile(filename, &filesize);
+        handle_t buffer = Game_ReadFile(filename, &filesize);
         if (buffer) {
             pathTex = LoadTGA(buffer, filesize);
             if (!pathTex) fprintf(stderr, "M_LoadPathTex: invalid TGA: %s\n", filename);
@@ -238,7 +238,7 @@ uint32_t M_LoadUberSplat(cstring_t uber_splat) {
         PATHSTR filename;
         if (!row->id) return 0;
         snprintf(filename, sizeof(PATHSTR), "%s\\%s.blp", row->Dir, row->file);
-        return gi.ImageIndex(filename) | ((uint32_t)row->Scale << 16);
+        return GI_ImageIndex(&gi, filename) | ((uint32_t)row->Scale << 16);
     } else {
         return 0;
     }
@@ -246,7 +246,7 @@ uint32_t M_LoadUberSplat(cstring_t uber_splat) {
 
 /* Probe only VFS presence; image/sound registration still owns actual loading. */
 static bool G_FileExists(cstring_t filename) {
-    return filename && *filename && gi.FileExists(filename);
+    return filename && *filename && Game_FileExists(filename);
 }
 
 static bool G_HasShadowName(cstring_t shadow) {
@@ -262,13 +262,13 @@ uint32_t G_LoadShadowTexture(cstring_t shadow, bool allowDDSFallback) {
 
     snprintf(filename, sizeof(filename), "ReplaceableTextures\\Shadows\\%s.blp", shadow);
     if (G_FileExists(filename)) {
-        return gi.ImageIndex(filename);
+        return GI_ImageIndex(&gi, filename);
     }
 
     if (allowDDSFallback) {
         snprintf(filename, sizeof(filename), "ReplaceableTextures\\Shadows\\%s.dds", shadow);
         if (G_FileExists(filename)) {
-            return gi.ImageIndex(filename);
+            return GI_ImageIndex(&gi, filename);
         }
     }
 
@@ -370,7 +370,7 @@ static void G_RegisterUnitSounds(edict_t *self) {
                 snprintf(path, sizeof(path), "%.*s%sDeath%s.wav",
                          slash ? (int)(slash - model + 1) : 0, model,
                          slash ? slash + 1 : model, numbered ? "1" : "");
-                if (G_FileExists(path)) { self->sound->death = gi.SoundIndex(path); break; }
+                if (G_FileExists(path)) { self->sound->death = GI_SoundIndex(&gi, path); break; }
             }
         }
     }
@@ -393,7 +393,7 @@ void G_RegisterGlobalSounds(void) {
     };
     g_numTreeFallSounds = 0;
     FOR_LOOP(i, sizeof(falls) / sizeof(*falls)) {
-        int idx = gi.SoundIndex(falls[i]);
+        int idx = GI_SoundIndex(&gi, falls[i]);
         if (idx) g_treeFallSounds[g_numTreeFallSounds++] = idx;
     }
 }

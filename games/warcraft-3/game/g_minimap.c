@@ -207,7 +207,7 @@ uint32_t G_SignalColorImage(gameClient_t *client) {
         }
     }
     snprintf(path, sizeof(path), "%s%02u.blp", prefix, color);
-    return gi.ImageIndex(path);
+    return GI_ImageIndex(&gi, path);
 }
 
 /* Signal is an overlay, not a replacement target callback. Right click/Esc

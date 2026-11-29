@@ -206,9 +206,8 @@ void G_PlaySound(vec3_t const *origin, edict_t *ent, int channel, int index, flo
          * process-independent equivalent on our wire. Spatial origin is separate. */
         policy.user = ent ? ent->s.number : 0;
         if (ent && (channel & CHAN_OWNER) && (channel & 7) == CHAN_VOICE) policy.cooldown_ms = 250;
-        gi.SoundPolicy(origin, ent, channel, index, volume, attenuation, timeofs, &policy);
-    } else if (origin) gi.PositionedSound(origin, ent, channel, index, volume, attenuation, timeofs);
-    else gi.Sound(ent, channel, index, volume, attenuation, timeofs);
+        GI_EmitSound(&gi, origin, ent, channel, index, volume, attenuation, timeofs, &policy);
+    } else GI_EmitSound(&gi, origin, ent, channel, index, volume, attenuation, timeofs, NULL);
 }
 
 static int G_RegisterSoundRowVariant(UnitAckSounds_t const *row, uint32_t variant) {
@@ -223,7 +222,7 @@ static int G_RegisterSoundRowVariant(UnitAckSounds_t const *row, uint32_t varian
         fprintf(stderr, "WC3 sound alias too long: %s\n", row->name);
         return 0;
     }
-    sound = gi.SoundIndexAlias(path, alias);
+    sound = GI_SoundIndexAlias(&gi, path, alias);
     if (sound > 0 && sound < MAX_SOUNDS) {
         sound_index_policy[sound] = policy;
         sound_index_row[sound] = row;

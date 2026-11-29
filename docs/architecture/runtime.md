@@ -145,7 +145,8 @@ separate bounded FIFO. Requests are not wire messages. The listen host consumes 
 `CL_FramePrepare`, after the previous server tick/worker; dedicated mode consumes authored map and zone transitions
 from the server scheduler, never local menus, movies or control-group writes. A load callback may request a later
 transition, but cannot run it recursively. Shutdown, including a failed map load, discards the failed session's
-queued requests. External-controller `RequestMap` and `RequestQuit` retain their own completion semantics.
+queued requests. The external controller uses `RequestExternalTransition` and keeps its separate completion semantics.
+The [game import audit](game-import-history.md) records why these dependencies moved and the 30-callback limit.
 
 Once the presentation gate releases a request, `SV_ExecuteSessionTransition` owns map/level replacement, save
 namespace validation, and save-scope changes. A fresh map resets the script workspace; campaign level changes retain

@@ -21,13 +21,13 @@
 #include <stdlib.h>
 
 /* sc2_layout_import — host services for menu_layout.c when compiled into the game module.
- * gi.ReadFile signature (handle_t, uint32_t *) differs from sc2_layout_import.FS_ReadFile
+ * Game_ReadFile signature (handle_t, uint32_t *) differs from sc2_layout_import.FS_ReadFile
  * (int, void**), so we wrap it. */
 sc2LayoutImport_t sc2_layout_import;
 
 static int sc2_hud_read_file(cstring_t filename, void **buf) {
     uint32_t size = 0;
-    *buf = gi.ReadFile(filename, &size);
+    *buf = Game_ReadFile(filename, &size);
     return *buf ? (int)size : -1;
 }
 
@@ -39,7 +39,7 @@ static void sc2_hud_free_file(void *buf) { gi.MemFree(buf); }
  *   UI/LogicalName=Assets\Textures\file.dds   (one entry per line)
  * This is the SC2 equivalent of WC3's war3skins.txt.  Multiple archives
  * each have their own Assets.txt (Core.SC2Mod, Liberty.SC2Mod, …);
- * gi.ReadFile returns only the highest-priority copy, so we use
+ * Game_ReadFile returns only the highest-priority copy, so we use
  * gi.ReadFileAll to collect and merge all copies. */
 
 #define SC2_ASSETS_MAX 4096
@@ -120,14 +120,14 @@ static int sc2_hud_image_index(cstring_t resource) {
     while (*resource == '@') resource++;
     for (int i = 0; i < assets_catalog_count; i++) {
         if (!strcasecmp(resource, assets_catalog[i].key))
-            return gi.ImageIndex(assets_catalog[i].val);
+            return GI_ImageIndex(&gi, assets_catalog[i].val);
     }
     if (!strncasecmp(resource, "UI/", 3)) {
         if (!sc2_hud_missing_ui_seen(resource))
             fprintf(stderr, "SC2_HUD: unresolved UI resource '%s'\n", resource);
         return 0;
     }
-    return gi.ImageIndex(resource);
+    return GI_ImageIndex(&gi, resource);
 }
 
 /* Resolve a UI model resource key (e.g. @@UI/ConsoleModelInfopanel) to its
@@ -136,15 +136,20 @@ static int sc2_hud_model_index(cstring_t resource) {
     while (*resource == '@') resource++;
     for (int i = 0; i < assets_catalog_count; i++) {
         if (!strcasecmp(resource, assets_catalog[i].key))
-            return gi.ModelIndex(assets_catalog[i].val);
+            return GI_ModelIndex(&gi, assets_catalog[i].val);
     }
     if (!strncasecmp(resource, "UI/", 3)) {
         if (!sc2_hud_missing_ui_seen(resource))
             fprintf(stderr, "SC2_HUD: unresolved model resource '%s'\n", resource);
         return 0;
     }
-    return gi.ModelIndex(resource);
+    return GI_ModelIndex(&gi, resource);
 }
+
+static int sc2_hud_font_index(cstring_t path, uint32_t size) {
+    return GI_FontIndex(&gi, path, size);
+}
+
 
 void SC2_HUD_InitLayoutHost(void) {
     memset(&sc2_layout_import, 0, sizeof(sc2_layout_import));
@@ -152,8 +157,8 @@ void SC2_HUD_InitLayoutHost(void) {
     sc2_layout_import.FS_FreeFile = sc2_hud_free_file;
     sc2_layout_import.ImageIndex = sc2_hud_image_index;
     sc2_layout_import.ModelIndex = sc2_hud_model_index;
-    sc2_layout_import.FontIndex = gi.FontIndex;
-    gi.ReadFileAll("GameData/Assets.txt", sc2_hud_parse_assets_txt, NULL);
+    sc2_layout_import.FontIndex = sc2_hud_font_index;
+    Game_ReadLayers("GameData/Assets.txt", sc2_hud_parse_assets_txt, NULL);
 }
 
 /* ------------------------------------------------------------------ */

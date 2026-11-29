@@ -393,8 +393,8 @@ TEST(wc3_shortcuts, hero_buttons_match_multiselect_order) {
     UnitProfile_t hero_profile = { .art = "TestUI\\Textures\\solid_white.blp" };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     reset_entities();
     setup_test_world();
@@ -428,15 +428,15 @@ TEST(wc3_shortcuts, hero_buttons_match_multiselect_order) {
     shortcut_vital_backdrop_count = 0;
     gi.Write = shortcut_test_write;
     gi.unicast = shortcut_test_unicast;
-    gi.ImageIndex = shortcut_test_image;
-    gi.FontIndex = shortcut_test_font;
+    game_test_media.ImageIndex = shortcut_test_image;
+    game_test_media.FontIndex = shortcut_test_font;
 
     UI_WriteUnitShortcutLayer(clent);
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.ImageIndex = old_image;
-    gi.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
     T_EQ(shortcut_hero_entity_count, 3);
     T_EQ(shortcut_vital_counts[0], 3);
     T_EQ(shortcut_vital_counts[1], 3);
@@ -470,8 +470,8 @@ TEST(wc3_shortcuts, hud_buttons_share_full_canvas_left_root) {
     UnitProfile_t worker_profile;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     reset_entities();
     setup_test_world();
@@ -518,15 +518,15 @@ TEST(wc3_shortcuts, hud_buttons_share_full_canvas_left_root) {
     shortcut_vital_backdrop_count = 0;
     gi.Write = shortcut_test_write;
     gi.unicast = shortcut_test_unicast;
-    gi.ImageIndex = shortcut_test_image;
-    gi.FontIndex = shortcut_test_font;
+    game_test_media.ImageIndex = shortcut_test_image;
+    game_test_media.FontIndex = shortcut_test_font;
 
     UI_WriteUnitShortcutLayer(clent);
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.ImageIndex = old_image;
-    gi.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
     T_ASSERT(shortcut_root_extended);
     T_EQ(shortcut_root_number, 1);
     T_ASSERT(shortcut_hero_parented);
@@ -550,8 +550,8 @@ TEST(wc3_shortcuts, controlled_hero_vitals_are_delta_sent_without_vision_and_fol
     edict_t *clent, *hero;
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
     UnitProfile_t profile = { .art = "TestUI\\Textures\\solid_white.blp" };
     uint32_t saved_alliance;
 
@@ -576,7 +576,7 @@ TEST(wc3_shortcuts, controlled_hero_vitals_are_delta_sent_without_vision_and_fol
     T_ASSERT(G_UnitShowsHeroShortcut(client, hero));
 
     gi.Write = shortcut_test_write; gi.unicast = shortcut_test_unicast;
-    gi.ImageIndex = shortcut_test_image; gi.FontIndex = shortcut_test_font;
+    game_test_media.ImageIndex = shortcut_test_image; game_test_media.FontIndex = shortcut_test_font;
     UI_WriteUnitShortcutLayer(clent);
     T_EQ(client->shortcuts.vital_count, 1);
     gi.Write = shortcut_vital_write; gi.unicast = shortcut_vital_unicast;
@@ -640,7 +640,7 @@ TEST(wc3_shortcuts, controlled_hero_vitals_are_delta_sent_without_vision_and_fol
     T_ASSERT(client->shortcuts.vitals == NULL);
     T_EQ(client->shortcuts.vital_count, 0);
     gi.Write = old_write; gi.unicast = old_unicast;
-    gi.ImageIndex = old_image; gi.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image; game_test_media.FontIndex = old_font;
 }
 
 /* Exercise the same recipient policy for both roster admission and a stale
@@ -763,8 +763,8 @@ TEST(wc3_shortcuts, vital_cache_allocation_failure_preserves_shortcut_controls) 
     edict_t *clent, *hero;
     UnitProfile_t profile = { .art = "TestUI\\Textures\\solid_white.blp" };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     reset_entities(); setup_test_world();
     client->ps.number = 0;
@@ -780,8 +780,8 @@ TEST(wc3_shortcuts, vital_cache_allocation_failure_preserves_shortcut_controls) 
     shortcut_hero_entity_count = 0;
     memset(shortcut_vital_counts, 0, sizeof(shortcut_vital_counts));
     gi.Write = shortcut_test_write;
-    gi.ImageIndex = shortcut_test_image;
-    gi.FontIndex = shortcut_test_font;
+    game_test_media.ImageIndex = shortcut_test_image;
+    game_test_media.FontIndex = shortcut_test_font;
     shortcut_original_memalloc = gi.MemAlloc;
     shortcut_fail_vital_alloc = true;
     gi.MemAlloc = shortcut_test_memalloc;
@@ -790,8 +790,8 @@ TEST(wc3_shortcuts, vital_cache_allocation_failure_preserves_shortcut_controls) 
 
     gi.MemAlloc = shortcut_original_memalloc;
     gi.Write = old_write;
-    gi.ImageIndex = old_image;
-    gi.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
     T_ASSERT(!shortcut_fail_vital_alloc);
     T_EQ(client->shortcuts.vital_count, 0);
     T_ASSERT(client->shortcuts.vitals == NULL);
@@ -809,8 +809,8 @@ TEST(wc3_shortcuts, vital_cache_is_discarded_and_rebuilt_after_save_load) {
     edict_t *clent, *hero;
     UnitProfile_t profile = { .art = "TestUI\\Textures\\solid_white.blp" };
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
 
     reset_entities(); setup_test_world();
     client->ps.number = 0;
@@ -822,12 +822,12 @@ TEST(wc3_shortcuts, vital_cache_is_discarded_and_rebuilt_after_save_load) {
     hero->data.UnitProfile = &profile;
 
     gi.Write = shortcut_test_write;
-    gi.ImageIndex = shortcut_test_image;
-    gi.FontIndex = shortcut_test_font;
+    game_test_media.ImageIndex = shortcut_test_image;
+    game_test_media.FontIndex = shortcut_test_font;
     UI_WriteUnitShortcutLayer(clent);
     gi.Write = old_write;
-    gi.ImageIndex = old_image;
-    gi.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
     T_NOT_NULL(client->shortcuts.vitals);
     T_EQ(client->shortcuts.vital_count, 1);
 

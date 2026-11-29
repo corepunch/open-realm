@@ -943,23 +943,23 @@ uint32_t SetReservedLocalHeroButtons(jass_t *j) { (void)jass_checkinteger(j, 1);
 uint32_t CopySaveGame(jass_t *j) {
     cstring_t source = jass_checkstring(j, 1);
     cstring_t target = jass_checkstring(j, 2);
-    return jass_pushboolean(j, gi.ScriptCopySave && gi.ScriptCopySave(source, target));
+    return jass_pushboolean(j, gi.EditStorage(GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_COPY, source, target));
 }
 uint32_t GetSaveBasicFilename(jass_t *j) {
     return jass_pushstring(j, G_GetSaveBasicFilename());
 }
 uint32_t SaveGameExists(jass_t *j) {
     cstring_t name = jass_checkstring(j, 1);
-    return jass_pushboolean(j, gi.ScriptSaveExists && gi.ScriptSaveExists(name));
+    return jass_pushboolean(j, Game_StoragePath(&gi, GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_PROBE, name, NULL, 0));
 }
 uint32_t RenameSaveDirectory(jass_t *j) {
     cstring_t source = jass_checkstring(j, 1);
     cstring_t target = jass_checkstring(j, 2);
-    return jass_pushboolean(j, gi.ScriptRenameSaveDirectory && gi.ScriptRenameSaveDirectory(source, target));
+    return jass_pushboolean(j, gi.EditStorage(GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_RENAME, source, target));
 }
 uint32_t RemoveSaveDirectory(jass_t *j) {
     cstring_t name = jass_checkstring(j, 1);
-    return jass_pushboolean(j, gi.ScriptRemoveSaveDirectory && gi.ScriptRemoveSaveDirectory(name));
+    return jass_pushboolean(j, gi.EditStorage(GAME_STORAGE_SCRIPT_SAVE, GAME_STORAGE_REMOVE, name, NULL));
 }
 uint32_t GetTerrainType(jass_t *j) { (void)jass_checknumber(j, 1); (void)jass_checknumber(j, 2); return jass_pushinteger(j, 0); }
 uint32_t GetTerrainVariance(jass_t *j) { (void)jass_checknumber(j, 1); (void)jass_checknumber(j, 2); return jass_pushinteger(j, 0); }
@@ -1609,9 +1609,9 @@ uint32_t SetDayNightModels(jass_t *j) {
      * the ordinary model configstring pool, then publish only their compact
      * indices. The generic client turns those indices back into model handles
      * and the WC3 renderer samples their first animated lights. */
-    if (gi.ModelIndex) {
-        if (terrainDNCFile && *terrainDNCFile) terrain_model = gi.ModelIndex(terrainDNCFile);
-        if (unitDNCFile && *unitDNCFile) unit_model = gi.ModelIndex(unitDNCFile);
+    if (gi.RegisterMedia) {
+        if (terrainDNCFile && *terrainDNCFile) terrain_model = GI_ModelIndex(&gi, terrainDNCFile);
+        if (unitDNCFile && *unitDNCFile) unit_model = GI_ModelIndex(&gi, unitDNCFile);
     }
     if (gi.configstring) {
         snprintf(value, sizeof(value), "%d", terrain_model);
@@ -1623,7 +1623,7 @@ uint32_t SetDayNightModels(jass_t *j) {
 }
 uint32_t SetSkyModel(jass_t *j) {
     cstring_t skyModelFile = jass_checkstring(j, 1);
-    int sky_model = skyModelFile && *skyModelFile ? gi.ModelIndex(skyModelFile) : 0;
+    int sky_model = skyModelFile && *skyModelFile ? GI_ModelIndex(&gi, skyModelFile) : 0;
     char value[16];
     snprintf(value, sizeof(value), "%d", sky_model);
     gi.configstring(CS_SKY, value);

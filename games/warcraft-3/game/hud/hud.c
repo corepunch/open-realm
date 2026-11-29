@@ -217,7 +217,7 @@ static cstring_t UI_ControlHighlightSkin(cstring_t name) {
 
 static uint32_t UI_ControlThemeImage(cstring_t key) {
     if (!key || !*key) return 0;
-    return gi.ImageIndex(UI_ThemeImagePath(key));
+    return GI_ImageIndex(&gi, UI_ThemeImagePath(key));
 }
 
 static uiBackdrop_t MakeButtonBackdrop(frameDef_t const *frame, cstring_t name) {
@@ -330,7 +330,7 @@ static uiBackdrop_t MakeScrollBarImage(uint32_t image) {
 static uint32_t UI_ScrollBarThemeImage(cstring_t key, cstring_t fallback) {
     uint32_t image = UI_ControlThemeImage(key);
     if (!image && fallback && *fallback)
-        image = gi.ImageIndex(UI_ResolveTextureAlias(fallback));
+        image = GI_ImageIndex(&gi, UI_ResolveTextureAlias(fallback));
     return image;
 }
 
@@ -342,9 +342,9 @@ static uiScrollBar_t MakeScrollBar(frameDef_t const *frame) {
         "EscMenuSliderBorder", "UI\\Widgets\\EscMenu\\Human\\slider-border.blp");
     uint32_t thumb = UI_ScrollBarThemeImage(
         "EscMenuSliderThumbButton", "UI\\Widgets\\EscMenu\\Human\\slider-knob.blp");
-    uint32_t up = gi.ImageIndex(UI_ResolveTextureAlias(
+    uint32_t up = GI_ImageIndex(&gi, UI_ResolveTextureAlias(
         "UI\\Widgets\\Glues\\GlueScreen-Scrollbar-UpArrow.blp"));
-    uint32_t down = gi.ImageIndex(UI_ResolveTextureAlias(
+    uint32_t down = GI_ImageIndex(&gi, UI_ResolveTextureAlias(
         "UI\\Widgets\\Glues\\GlueScreen-Scrollbar-DownArrow.blp"));
 
     if (!frame) return result;
@@ -607,8 +607,8 @@ bool UI_BuildFrameForWrite(frameDef_t const *frame,
         }
         case FT_LISTBOX: {
             uiLabel_t label = MakeLabel(frame);
-            if (!label.font && gi.FontIndex)
-                label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+            if (!label.font && gi.RegisterMedia)
+                label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
             uiListBox_t data = {
                 .background = MakeBackdrop(frame),
                 .text = label,
@@ -881,7 +881,7 @@ BZ_HOST_HIDDEN handle_t UI_FdfAlloc(long size) { return gi.MemAlloc(size); }
 BZ_HOST_HIDDEN void UI_FdfFree(handle_t ptr) { gi.MemFree(ptr); }
 BZ_HOST_HIDDEN int UI_FdfReadFile(cstring_t name, handle_t *out) {
     uint32_t size = 0;
-    *out = gi.ReadFile(name, &size);
+    *out = Game_ReadFile(name, &size);
     return *out ? (int)size : -1;
 }
 BZ_HOST_HIDDEN void UI_FdfFreeFile(handle_t buf) { gi.MemFree(buf); }
@@ -892,5 +892,5 @@ BZ_HOST_HIDDEN void UI_ClearTheme(void) {}
 
 /* Game module doesn't load 3D models for UI — stub */
 BZ_HOST_HIDDEN uint32_t UI_LoadModel(cstring_t file, bool decorate) {
-    return file && *file ? gi.ModelIndex(decorate ? Theme_PlayerString(NULL, file, file) : file) : 0;
+    return file && *file ? GI_ModelIndex(&gi, decorate ? Theme_PlayerString(NULL, file, file) : file) : 0;
 }

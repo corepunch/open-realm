@@ -11,7 +11,7 @@
 static void UI_WriteHoverTexture(uint32_t parent, float y, float w, float h, cstring_t art, uint32_t stat, color32_t color) {
     uiFrame_t frame = { 0 };
 
-    frame.flags.type = FT_TEXTURE; frame.tex.index = gi.ImageIndex(art); frame.stat = stat; frame.color = color;
+    frame.flags.type = FT_TEXTURE; frame.tex.index = GI_ImageIndex(&gi, art); frame.stat = stat; frame.color = color;
     frame.size.width = w; frame.size.height = h;
     UI_SetFramePoint(&frame.points.x[FPP_MID], FPP_MID, UI_PARENT, 0.0f, false);
     UI_SetFramePoint(&frame.points.y[FPP_MIN], FPP_MIN, UI_PARENT, y, true);
@@ -22,7 +22,7 @@ static void UI_WriteHoverTexture(uint32_t parent, float y, float w, float h, cst
 static void UI_WriteHoverBar(uint32_t parent, float y, float w, float h, cstring_t art, uint32_t stat, color32_t color) {
     uiFrame_t frame = { 0 };
 
-    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = gi.ImageIndex(art); frame.stat = stat; frame.color = color;
+    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = GI_ImageIndex(&gi, art); frame.stat = stat; frame.color = color;
     if (stat == UI_STAT_CONTEXT_HEALTH) frame.flagsvalue |= UIFLAG_HEALTH_GRADIENT;
     frame.size.width = w; frame.size.height = h;
     UI_SetFramePoint(&frame.points.x[FPP_MID], FPP_MID, UI_PARENT, 0.0f, false);
@@ -63,8 +63,8 @@ static uint32_t UI_WriteHoverCargoBar(cstring_t filled_art, cstring_t empty_art)
     uint32_t const number = ui_next_frame_number;
 
     frame.flags.type = FT_SEGMENTED_STATUSBAR;
-    frame.tex.index = gi.ImageIndex(filled_art);
-    frame.tex.index2 = gi.ImageIndex(empty_art);
+    frame.tex.index = GI_ImageIndex(&gi, filled_art);
+    frame.tex.index2 = GI_ImageIndex(&gi, empty_art);
     frame.stat = ENT_CARGO;
     frame.color = MAKE(color32_t, 255, 204, 0, 255);
     frame.value = 0.001f; /* separation between capacity-sized segments */
@@ -111,15 +111,15 @@ void UI_WriteHoverLayout(edict_t *ent) {
       frame.tooltip = level && strcmp(level, "LEVEL") ? level : "Level"; }
     uiNameTag_t data = MAKE(uiNameTag_t,
         .background = MAKE(uiBackdrop_t,
-            .Background = gi.ImageIndex("ToolTipBackground"),
-            .EdgeFile = gi.ImageIndex("ToolTipBorder"),
+            .Background = GI_ImageIndex(&gi, "ToolTipBackground"),
+            .EdgeFile = GI_ImageIndex(&gi, "ToolTipBorder"),
             .CornerFlags = 0x1ff,
             .CornerSize = 0.010f,
             .BackgroundSize = 0.036f,
             .BackgroundInsets = { 0.0019f, 0.0019f, 0.0019f, 0.0019f },
             .TileBackground = true),
         .text = MAKE(uiLabel_t,
-            .font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE),
+            .font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE),
             .textalignx = FONT_JUSTIFYCENTER,
             .textaligny = FONT_JUSTIFYMIDDLE),
         .padding_x = 0.008f,

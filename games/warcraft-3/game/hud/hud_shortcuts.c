@@ -35,7 +35,7 @@ static void UI_WriteShortcutNumber(uint32_t parent, float x, float y, float w, f
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = COLOR32_WHITE;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     label.textalignx = FONT_JUSTIFYRIGHT;
     label.textaligny = FONT_JUSTIFYBOTTOM;
     UI_SetShortcutRect(&frame, parent, x + 0.001f, y + 0.001f, w - 0.002f, h - 0.002f);
@@ -55,7 +55,7 @@ static void UI_WriteUnitShortcutButton(uint32_t parent, float x, float y, float 
      * corpse. Dim the portrait while dead and restore it on revival. */
     frame.color = G_UnitIsHero(unit) && M_IsDead(unit)
         ? MAKE(color32_t, 128, 128, 128, 255) : COLOR32_WHITE;
-    frame.tex.index = gi.ImageIndex(art);
+    frame.tex.index = GI_ImageIndex(&gi, art);
     frame.onclick = command;
     frame.tooltip = tooltip;
     if (gamepad_status_icon) frame.flagsvalue |= UIFLAG_GAMEPAD_STATUS_ICON;
@@ -76,7 +76,7 @@ static void UI_WriteHeroShortcutBar(uint32_t parent, float x, float y, edict_t c
     /* Match the hover bars: a black backing gives the colored fill a clear
      * border and keeps the empty portion legible over the world. */
     frame.flags.type = FT_TEXTURE;
-    frame.tex.index = gi.ImageIndex("Textures\\Black32.blp");
+    frame.tex.index = GI_ImageIndex(&gi, "Textures\\Black32.blp");
     frame.color = MAKE(color32_t, 0, 0, 0, 220);
     UI_SetShortcutRect(&frame, parent, x - 0.001f, y - 0.001f, 0.0360f, 0.0060f);
     UI_WriteProxyFrame(&frame, NULL, 0);
@@ -87,7 +87,7 @@ static void UI_WriteHeroShortcutBar(uint32_t parent, float x, float y, edict_t c
     if (vital == ENT_HEALTH) frame.flagsvalue |= UIFLAG_HEALTH_GRADIENT;
     frame.stat = vital;
     frame.value = (float)hero->s.number;
-    frame.tex.index = gi.ImageIndex(vital == ENT_HEALTH ? "SimpleHpBarConsole" : "SimpleManaBarConsole");
+    frame.tex.index = GI_ImageIndex(&gi, vital == ENT_HEALTH ? "SimpleHpBarConsole" : "SimpleManaBarConsole");
     frame.color = vital == ENT_HEALTH ? MAKE(color32_t, 0, 255, 0, 255) : MAKE(color32_t, 0, 255, 255, 255);
     UI_SetShortcutRect(&frame, parent, x, y, 0.0340f, 0.0040f);
     UI_WriteProxyFrame(&frame, NULL, 0);

@@ -118,7 +118,7 @@ TEST(wc3_spell, naga_ensnare_shows_fallback_buff_target_effect) {
     slkTestData_t *ability_rows, *old_ability;
     slkTestData_t *buff_rows, *old_buff;
     edict_t *caster, *target;
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     bool found = false;
 
     reset_entities(); setup_test_world(); level.time = 1000;
@@ -129,7 +129,7 @@ TEST(wc3_spell, naga_ensnare_shows_fallback_buff_target_effect) {
     old_ability = G_SetSLKRows("AbilityData", ability_rows);
     buff_rows = parse_slk_string(buff_slk);
     old_buff = G_SetSLKRows("AbilityBuffData", buff_rows);
-    gi.ModelIndex = ens_test_model_index;
+    game_test_media.ModelIndex = ens_test_model_index;
     caster = alloc_test_unit(MAKEFOURCC('o','r','a','i'), 0, 0);
     target = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
     caster->s.player = 0; target->s.player = 1;
@@ -150,7 +150,7 @@ TEST(wc3_spell, naga_ensnare_shows_fallback_buff_target_effect) {
     }
     T_ASSERT(found);
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     G_SetSLKRows("AbilityBuffData", old_buff); free_slk_rows(buff_rows);
     G_SetSLKRows("AbilityData", old_ability); free_slk_rows(ability_rows);
 }

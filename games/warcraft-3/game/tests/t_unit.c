@@ -59,6 +59,12 @@ static cstring_t death_sound_existing = "Units\\Human\\Test\\TestDeath1.wav";
 static bool death_sound_probe(cstring_t path) {
     return !strcmp(path, death_sound_existing);
 }
+static bool death_sound_probe_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_PROBE) return false;
+    (void)io;
+    return death_sound_probe(path);
+}
+
 static int death_sound_index(cstring_t path) {
     strlcpy(death_sound_path, path, sizeof(death_sound_path));
     return 77;
@@ -148,6 +154,7 @@ TEST(wc3_unit, movement_storage_is_optional) {
 
 TEST(wc3_unit, death_sound_uses_existing_numbered_asset) {
     struct game_import old = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     UnitUI_t ui = { .soundLabel = "Test", .modelFile = "Units\\Human\\Test\\Test" };
     UnitWeapons_t weapons = { 0 };
     edict_t ent = { .data.UnitUI = &ui, .data.UnitWeapons = &weapons };
@@ -155,16 +162,17 @@ TEST(wc3_unit, death_sound_uses_existing_numbered_asset) {
     setup_test_world();
     death_sound_existing = "Units\\Human\\Test\\TestDeath1.wav";
     death_sound_path[0] = '\0';
-    gi.FileExists = death_sound_probe;
-    gi.SoundIndex = death_sound_index;
+    gi.AccessAsset = death_sound_probe_access;
+    game_test_media.SoundIndex = death_sound_index;
     G_RegisterUnitSounds(&ent);
     T_STREQ(death_sound_path, "Units\\Human\\Test\\TestDeath1.wav");
     T_EQ(ent.sound->death, 77);
-    gi = old;
+    gi = old; game_test_media = saved_media_overrides;
 }
 
 TEST(wc3_unit, death_sound_uses_existing_unnumbered_asset) {
     struct game_import old = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     UnitUI_t ui = { .soundLabel = "Test", .modelFile = "Units\\Human\\Test\\Test" };
     UnitWeapons_t weapons = { 0 };
     edict_t ent = { .data.UnitUI = &ui, .data.UnitWeapons = &weapons };
@@ -172,12 +180,12 @@ TEST(wc3_unit, death_sound_uses_existing_unnumbered_asset) {
     setup_test_world();
     death_sound_existing = "Units\\Human\\Test\\TestDeath.wav";
     death_sound_path[0] = '\0';
-    gi.FileExists = death_sound_probe;
-    gi.SoundIndex = death_sound_index;
+    gi.AccessAsset = death_sound_probe_access;
+    game_test_media.SoundIndex = death_sound_index;
     G_RegisterUnitSounds(&ent);
     T_STREQ(death_sound_path, death_sound_existing);
     T_EQ(ent.sound->death, 77);
-    gi = old;
+    gi = old; game_test_media = saved_media_overrides;
 }
 
 static int order_sound_calls, order_sound_index;
@@ -198,6 +206,7 @@ static void order_sound_policy_capture(vec3_t const *origin, edict_t *ent, int c
 /* A right-click must survive command dispatch and the next entity update. */
 TEST(wc3_unit, smart_move_emits_selected_unit_response) {
     struct game_import old = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     cstring_t command[] = { "smartpoint", "256", "256" };
     setup_test_world();
     edict_t *ent = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 64, 64);
@@ -208,7 +217,7 @@ TEST(wc3_unit, smart_move_emits_selected_unit_response) {
     G_InitSounds(ent);
     ent->sound->yes[0] = 118; ent->sound->num_yes = 1;
     unit_stand(ent);
-    gi.Write = order_sound_write; gi.unicast = order_sound_unicast; gi.Sound = order_sound_capture; gi.SoundPolicy = order_sound_policy_capture;
+    gi.Write = order_sound_write; gi.unicast = order_sound_unicast; game_test_media.Sound = order_sound_capture; game_test_media.SoundPolicy = order_sound_policy_capture;
     order_sound_calls = order_sound_index = 0;
     G_ClientCommand(clent, 3, command);
     T_NOT_NULL(ent->goalentity);
@@ -217,7 +226,7 @@ TEST(wc3_unit, smart_move_emits_selected_unit_response) {
     T_EQ(order_sound_calls, 1);
     T_EQ(order_sound_index, 118);
     T_EQ(ent->sound->pending, 0);
-    gi = old;
+    gi = old; game_test_media = saved_media_overrides;
 }
 
 /* Reset the entity pool between tests. */
@@ -562,15 +571,15 @@ TEST(wc3_unit, repeated_selection_walks_pissed_responses_after_three_what_lines)
     edict_t *ent = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0, 0);
     slkTestData_t *sounds = parse_slk_string(slk);
     slkTestData_t *old = G_SetSLKRows("UnitAckSounds", sounds);
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     ent->data.UnitUI = &ui;
     G_InitSounds(ent);
     ent->sound->select[0] = 11;
     G_InitSounds(ent);
     ent->sound->num_select = 1;
-    gi.SoundIndex = selection_sound_index_77; gi.SoundIndexAlias = selection_sound_index_77_alias;
+    game_test_media.SoundIndex = selection_sound_index_77; game_test_media.SoundIndexAlias = selection_sound_index_77_alias;
     G_ResetSelectionSoundState();
 
     G_QueueSelectionSound(ent, true); T_EQ(ent->sound->pending, 11);
@@ -587,7 +596,7 @@ TEST(wc3_unit, repeated_selection_walks_pissed_responses_after_three_what_lines)
     G_QueueSelectionSound(ent, false); T_EQ(ent->sound->pending, 77);
     response_test_finish(ent);
 
-    gi.SoundIndex = old_sound_index; gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.SoundIndex = old_sound_index; game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetSLKRows("UnitAckSounds", old); free_slk_rows(sounds);
 }
 
@@ -606,16 +615,16 @@ TEST(wc3_unit, attack_order_uses_yesattack_instead_of_weapon_swing_slot) {
     edict_t *ent = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0, 0);
     slkTestData_t *sounds = parse_slk_string(slk);
     slkTestData_t *old = G_SetSLKRows("UnitAckSounds", sounds);
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
 
     ent->data.UnitUI = &ui;
     G_InitSounds(ent);
-    gi.SoundIndex = selection_sound_index_77; gi.SoundIndexAlias = selection_sound_index_77_alias;
+    game_test_media.SoundIndex = selection_sound_index_77; game_test_media.SoundIndexAlias = selection_sound_index_77_alias;
     G_QueueAttackOrderSound(ent);
     T_EQ(ent->sound->pending, 77);
 
-    gi.SoundIndex = old_sound_index; gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.SoundIndex = old_sound_index; game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetSLKRows("UnitAckSounds", old); free_slk_rows(sounds);
 }
 
@@ -802,6 +811,7 @@ static int phoenix_spawn_model_index(cstring_t path) {
 
 TEST(wc3_unit, phoenix_egg_uses_egg_model_without_overriding_custom_model) {
     struct game_import old = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     UnitUI_t ui = { .modelFile = "units\\human\\phoenix\\phoenix", .modelScale = 1.0f, .selectionScale = 1.0f };
     edict_t *egg;
 
@@ -810,7 +820,7 @@ TEST(wc3_unit, phoenix_egg_uses_egg_model_without_overriding_custom_model) {
     egg = make_unit(64.0f, 96.0f);
     egg->class_id = MAKEFOURCC('h','p','x','e');
     egg->data.UnitUI = &ui;
-    gi.ModelIndex = phoenix_spawn_model_index;
+    game_test_media.ModelIndex = phoenix_spawn_model_index;
     phoenix_spawn_model[0] = '\0';
     SP_SpawnUnit(egg);
     T_STREQ(phoenix_spawn_model, "Units\\Human\\Phoenix\\PhoenixEgg.mdx");
@@ -819,23 +829,24 @@ TEST(wc3_unit, phoenix_egg_uses_egg_model_without_overriding_custom_model) {
     phoenix_spawn_model[0] = '\0';
     SP_SpawnUnit(egg);
     T_STREQ(phoenix_spawn_model, "Custom\\Phoenix\\Egg.mdx");
-    gi = old;
+    gi = old; game_test_media = saved_media_overrides;
 }
 
 TEST(wc3_unit, scripted_explosion_selects_unit_special_art) {
     struct game_import old = gi;
+    gameTestMedia_t const saved_media_overrides = game_test_media;
     UnitProfile_t profile = { .specialArt = "Abilities\\Spells\\Other\\TestExplosion.mdl" };
     reset_test_entities();
     edict_t *unit = make_unit(80.0f, 130.0f);
     unit->data.UnitProfile = &profile;
-    gi.ModelIndex = test_explode_special_model_index;
+    game_test_media.ModelIndex = test_explode_special_model_index;
     exploded_special_art[0] = '\0';
     unit->aiflags |= AI_SCRIPT_EXPLODED;
     unit_die(unit, NULL);
     T_STREQ(exploded_special_art, profile.specialArt);
     T_ASSERT(unit->svflags & SVF_DEADMONSTER);
     T_ASSERT(unit->s.renderfx & RF_HIDDEN);
-    gi = old;
+    gi = old; game_test_media = saved_media_overrides;
 }
 
 TEST(wc3_unit, scripted_explosion_keeps_death_lifecycle_without_corpse) {

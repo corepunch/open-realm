@@ -137,8 +137,8 @@ TEST(wc3_spell, purge_renders_authored_slow_target_art) {
 		"C;Y2;X3;K\"TestUI\\\\Models\\\\anim_oneshot.mdx\"\nE\n";
 	slkTestData_t *buff_rows = parse_slk_string(buff_slk), *old_buff = G_SetSLKRows("AbilityBuffData", buff_rows);
 	purgeFix_t fix = purge_setup(PURGE_APG2_SLK, BZ_APG2);
-	int (*old_model_index)(cstring_t) = gi.ModelIndex;
-	gi.ModelIndex = purge_test_model_index;
+	int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
+	game_test_media.ModelIndex = purge_test_model_index;
 	int const buff_model = G_RegisterModel(G_AbilityEffectArt(BZ_BPRG, WC3_EFFECT_TARGET, 0));
 	bool buff_seen = false;
 
@@ -148,7 +148,7 @@ TEST(wc3_spell, purge_renders_authored_slow_target_art) {
 		if (effect->s.model == buff_model && effect->status_effect_code == BZ_BPRG) buff_seen = true;
 	}
 	T_ASSERT(buff_seen);
-	gi.ModelIndex = old_model_index;
+	game_test_media.ModelIndex = old_model_index;
 	purge_done(fix);
 	G_SetSLKRows("AbilityBuffData", old_buff);
 	free_slk_rows(buff_rows);

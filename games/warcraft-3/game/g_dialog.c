@@ -228,7 +228,7 @@ void G_JassDialogClick(edict_t *ent, uint32_t dialog_id, uint32_t button_id) {
 static void DialogStyleText(frameDef_t *frame) {
     if (!frame) return;
     if (!frame->Font.Index)
-        frame->Font.Index = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+        frame->Font.Index = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     if (!frame->Font.Color.a) frame->Font.Color = COLOR32_WHITE;
 }
 

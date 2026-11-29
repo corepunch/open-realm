@@ -84,8 +84,7 @@ extern uint32_t test_cursor_draw_calls;
 extern uint32_t test_client_realtime, test_cursor_time;
 extern color32_t test_cursor_tint;
 extern char test_forwarded_command[128];
-extern char test_menu_action[32];
-extern char test_menu_action_arg[128];
+extern uint32_t test_menu_return_requests;
 extern char test_console_message[MAX_CONSOLE_MESSAGE_LEN];
 
 static rect_t test_scroll_rects[3], test_scroll_uvs[3];
@@ -2061,8 +2060,7 @@ TEST(net, window_disconnect_action_defers_world_to_main_menu) {
                      "Quit", UI_WINDOW_DISCONNECT_ACTION);
     T_ASSERT(CL_WindowMouseEvent(MENU_MOUSE_DOWN, 128, 256, 1));
     T_ASSERT(CL_WindowMouseEvent(MENU_MOUSE_UP, 128, 256, 1));
-    T_STREQ(test_menu_action, "menu");
-    T_STREQ(test_menu_action_arg, "menu_main");
+    T_EQ(test_menu_return_requests, 1);
     CL_WindowClear();
 }
 

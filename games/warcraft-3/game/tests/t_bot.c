@@ -149,7 +149,7 @@ TEST(wc3_bot, map_ai_script_beats_game_data_set_script) {
     handle_t archive = NULL, bytes;
     uint32_t size = 0;
     strlcpy(saved, game.data_prefix, sizeof(saved));
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
     gi.SetPriorityArchive(archive);

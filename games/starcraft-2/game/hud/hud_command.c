@@ -41,7 +41,7 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
                 if (!strncmp(card->abilcmd,unit->unit.abils[a].link,len) && card->abilcmd[len]==',' && unit->unit.abils[a].hidden) hidden=true;
             }
             if (hidden) continue;
-            btn->type=FT_COMMANDBUTTON; btn->image=gi.ImageIndex(face.icon);
+            btn->type=FT_COMMANDBUTTON; btn->image=GI_ImageIndex(&gi, face.icon);
             btn->color=enabled ? COLOR32_WHITE : (color32_t){96,96,96,255};
             cstring_t name=SC2_HUD_Localized(face.name), key=SC2_HUD_Localized(face.hotkey);
             snprintf(sc2_command_tip[slot],sizeof(sc2_command_tip[slot]),"%s%s",name,enabled ? "" : " (unavailable)");

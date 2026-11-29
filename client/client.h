@@ -158,6 +158,7 @@ struct client_static {
 
 // cl_main.c
 void CL_Connect(cstring_t host, unsigned short port);
+void CL_RequestMenuReturn(void);
 void CL_Disconnect(cstring_t reason, bool notify);
 void CL_SetMenuBindings(void);
 void CL_SetGameplayInput(void);

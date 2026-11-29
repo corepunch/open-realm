@@ -208,8 +208,8 @@ TEST(wc3_dialog, paused_choice_action_runs_synchronously) {
 TEST(wc3_dialog, displaying_choice_suppresses_pending_result_fallback) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t old_theme = game.config.theme, theme = { 0 };
     cstring_t theme_text = "[Default]\nEscMenuBackground=DialogBackground.blp\nEscMenuBorder=DialogBorder.blp\n";
     jassDialog_t *dialog;
@@ -228,8 +228,8 @@ TEST(wc3_dialog, displaying_choice_suppresses_pending_result_fallback) {
     game.config.theme = theme;
     gi.Write = dialog_test_capture_write;
     gi.unicast = dialog_test_unicast;
-    gi.FontIndex = dialog_test_font;
-    gi.ImageIndex = dialog_test_image;
+    game_test_media.FontIndex = dialog_test_font;
+    game_test_media.ImageIndex = dialog_test_image;
     dialog_open_count = dialog_write_state = 0;
 
     G_JassDialogDisplay(&game.clients[0].ps, dialog, true);
@@ -241,8 +241,8 @@ TEST(wc3_dialog, displaying_choice_suppresses_pending_result_fallback) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
-    gi.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
     UI_ClearTemplates();
     Stb_IniCacheFree(&game.config.theme);
     game.config.theme = old_theme;
@@ -316,8 +316,8 @@ TEST(wc3_dialog, clear_hides_client_by_warcraft_player_number) {
 TEST(wc3_dialog, repeated_display_reclaims_temporary_fdf_frames) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t old_theme = game.config.theme, theme = { 0 };
     cstring_t theme_text = "[Default]\nEscMenuBackground=DialogBackground.blp\nEscMenuBorder=DialogBorder.blp\n";
     jassDialog_t *dialog;
@@ -335,8 +335,8 @@ TEST(wc3_dialog, repeated_display_reclaims_temporary_fdf_frames) {
     game.config.theme = theme;
     gi.Write = dialog_test_write;
     gi.unicast = dialog_test_unicast;
-    gi.FontIndex = dialog_test_font;
-    gi.ImageIndex = dialog_test_image;
+    game_test_media.FontIndex = dialog_test_font;
+    game_test_media.ImageIndex = dialog_test_image;
 
     UI_JassDialogShow(g_edicts, dialog);
     baseline = dialog_test_frame_count();
@@ -347,8 +347,8 @@ TEST(wc3_dialog, repeated_display_reclaims_temporary_fdf_frames) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
-    gi.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
     UI_ClearTemplates();
     Stb_IniCacheFree(&game.config.theme);
     game.config.theme = old_theme;
@@ -573,8 +573,8 @@ static float dialog_test_show_height(cstring_t message) {
 TEST(wc3_dialog, long_message_grows_dialog_below_its_rows) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     void (*old_unicast)(edict_t *) = gi.unicast;
-    int (*old_font)(cstring_t, uint32_t) = gi.FontIndex;
-    int (*old_image)(cstring_t) = gi.ImageIndex;
+    int (*old_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    int (*old_image)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t old_theme = game.config.theme, theme = { 0 };
     cstring_t theme_text = "[Default]\nEscMenuBackground=DialogBackground.blp\nEscMenuBorder=DialogBorder.blp\n";
     float short_height, tall_height;
@@ -588,8 +588,8 @@ TEST(wc3_dialog, long_message_grows_dialog_below_its_rows) {
     game.config.theme = theme;
     gi.Write = dialog_test_capture_root;
     gi.unicast = dialog_test_unicast;
-    gi.FontIndex = dialog_test_font;
-    gi.ImageIndex = dialog_test_image;
+    game_test_media.FontIndex = dialog_test_font;
+    game_test_media.ImageIndex = dialog_test_image;
 
     short_height = dialog_test_show_height("Defeat");
     tall_height = dialog_test_show_height("Defeat\n1\n2\n3\n4\n5\n6\n7");
@@ -601,8 +601,8 @@ TEST(wc3_dialog, long_message_grows_dialog_below_its_rows) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
-    gi.FontIndex = old_font;
-    gi.ImageIndex = old_image;
+    game_test_media.FontIndex = old_font;
+    game_test_media.ImageIndex = old_image;
     UI_ClearTemplates();
     Stb_IniCacheFree(&game.config.theme);
     game.config.theme = old_theme;

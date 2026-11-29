@@ -16,9 +16,9 @@ static bool CursorTestEntity(edict_t *client, edict_t *target) { (void)client; (
 TEST(wc3_cursor, race_map_skin_and_target_lifecycle) {
     gameClient_t client = {0};
     stbIniCache_t theme = game.config.theme, skin = game.config.map_skin;
-    int (*model_index)(cstring_t) = gi.ModelIndex;
+    int (*model_index)(cstring_t) = game_test_media.ModelIndex;
     game.config.theme = (stbIniCache_t){0}; game.config.map_skin = (stbIniCache_t){0};
-    gi.ModelIndex = CursorTestModelIndex;
+    game_test_media.ModelIndex = CursorTestModelIndex;
     T_ASSERT(Stb_IniCacheLoadBuffer(&game.config.theme,
         "[Default]\nCursor=Default.mdl\n[Human]\nCursor=HumanAuthored.mdl\n"
         "[Orc]\nCursor=OrcAuthored.mdl\n[Undead]\nCursor=UndeadAuthored.mdl\n"
@@ -50,7 +50,7 @@ TEST(wc3_cursor, race_map_skin_and_target_lifecycle) {
     UI_UpdateCursorPresentation(&client);
     T_STREQ(cursor_registered_path, "NightElfAuthored.mdl");
     Stb_IniCacheFree(&game.config.theme);
-    game.config.theme = theme; game.config.map_skin = skin; gi.ModelIndex = model_index;
+    game.config.theme = theme; game.config.map_skin = skin; game_test_media.ModelIndex = model_index;
 }
 static int CursorTestImageIndex(cstring_t path) {
     snprintf(cursor_registered_path, sizeof(cursor_registered_path), "%s", path);
@@ -60,11 +60,11 @@ TEST(wc3_cursor, signal_preserves_underlying_target_and_uses_skin_color) {
     setup_test_world();
     edict_t *ent = g_edicts;
     gameClient_t *client = ent->client;
-    int (*image_index)(cstring_t) = gi.ImageIndex;
+    int (*image_index)(cstring_t) = game_test_media.ImageIndex;
     stbIniCache_t skin = game.config.map_skin, misc = game.config.misc;
     game.config.misc = (stbIniCache_t){0};
     game.config.map_skin = (stbIniCache_t){0};
-    gi.ImageIndex = CursorTestImageIndex;
+    game_test_media.ImageIndex = CursorTestImageIndex;
     T_ASSERT(Stb_IniCacheLoadBuffer(&game.config.map_skin,
         "[CustomSkin]\nTeamColors=7\nTeamColor=CustomColors\\Swatch\n"));
     client->ps.color = 9;
@@ -95,6 +95,6 @@ TEST(wc3_cursor, signal_preserves_underlying_target_and_uses_skin_color) {
     memset(&client->menu, 0, sizeof(client->menu));
     Stb_IniCacheFree(&game.config.misc); game.config.misc = misc;
     Stb_IniCacheFree(&game.config.map_skin); game.config.map_skin = skin;
-    gi.ImageIndex = image_index;
+    game_test_media.ImageIndex = image_index;
 }
 #endif

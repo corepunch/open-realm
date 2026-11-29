@@ -116,6 +116,13 @@ static void test_set_paused(bool paused) { (void)paused; }
 /* Parallel shards share the per-user saves directory; game-module save slots
  * (hero_saveload_audit, JASS SaveGame) must stay private to this process. */
 static void test_save_path(cstring_t rel, string_t out, uint32_t out_size) { strlcpy(out, Test_TempPath(rel), out_size); }
+static bool test_save_path_storage(gameStorageKind_t kind, gameStorageAccess_t access,
+                            cstring_t path, string_t out, uint32_t size) {
+    if (kind != GAME_STORAGE_SAVE || access == GAME_STORAGE_PROBE || !out || !size) return false;
+    test_save_path(path, out, size);
+    return out[0] != '\0';
+}
+
 
 /* Pathmap tests need an explicit world-space transform; production maps normally provide it via war3map.w3e. */
 void setup_test_pathmap(uint32_t width, uint32_t height, uint8_t const *cells) {
@@ -210,7 +217,7 @@ static void reset_test_state(void) {
     G_InitPlayerAlliances(level.mapinfo);
     gi.GetTime = test_get_time;
     gi.SetPaused = test_set_paused;
-    gi.SavePath = test_save_path;
+    gi.StoragePath = test_save_path_storage;
     CM_SetupTestWorldBounds(&MAKE(box2_t, .min = {0, 0}, .max = {512, 384}));
     gi.ClearWorld();
 }
@@ -241,7 +248,7 @@ static bool run_test_jass_impl(cstring_t src, cstring_t expected) {
         .MemAlloc         = gi.MemAlloc,
         .MemFree          = gi.MemFree,
         .GetTime          = gi.GetTime,
-        .ReadFile         = gi.ReadFile,
+        .ReadFile         = Game_ReadFile,
         .natives          = jass_funcs,
         .rawcodes         = jass_rawcodes,
         .GetPlayerByNumber = G_GetPlayerByNumber,

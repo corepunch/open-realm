@@ -3211,7 +3211,7 @@ TEST(wc3_save, active_quest_count_may_differ_before_restore) {
     remove(filename);
 }
 
-/* Deterministic stand-in for gi.ModelIndex: each distinct path gets 91 + its first-seen slot,
+/* Deterministic stand-in for game_test_media.ModelIndex: each distinct path gets 91 + its first-seen slot,
  * so a test can prove which authored path a restored index was registered from. */
 static int save_test_model_index(cstring_t filename, bool insert) {
     if (!filename) return 0;
@@ -3225,12 +3225,12 @@ static int save_test_model_index(cstring_t filename, bool insert) {
 static int save_test_model_index_fn(cstring_t filename) { return save_test_model_index(filename, true); }
 
 static bool save_test_read_with_model_stub(cstring_t filename) {
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     bool loaded;
     memset(save_test_model_paths, 0, sizeof(save_test_model_paths));
-    gi.ModelIndex = save_test_model_index_fn;
+    game_test_media.ModelIndex = save_test_model_index_fn;
     loaded = ReadGame(filename);
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     return loaded;
 }
 

@@ -160,6 +160,12 @@ static handle_t test_read_file(cstring_t filename, uint32_t *size) {
     if (size) *size = 0;
     return NULL;
 }
+static bool test_read_file_access(cstring_t path, gameAssetMode_t mode, gameAssetIO_t *io) {
+    if (mode != GAME_ASSET_READ || !io) return false;
+    io->bytes = test_read_file(path, &io->size);
+    return io->bytes != NULL;
+}
+
 static handle_t test_mem_alloc(long n) { return calloc(1, (size_t)n); }
 static void test_mem_free(handle_t m) { free(m); }
 static void test_clear_world(void) {}
@@ -199,14 +205,21 @@ void UI_WriteWowHover(edict_t *ent) { (void)ent; }
 void UI_WriteWelcomeWindow(edict_t *ent) { (void)ent; }
 void UI_WriteLoadingLayout(edict_t *ent) { (void)ent; }
 
+static int test_register_media(gameMediaRequest_t const *request) {
+    switch (request->kind) {
+    case GAME_MEDIA_MODEL: return test_model_index(request->name);
+    case GAME_MEDIA_IMAGE: return test_image_index(request->name);
+    default: return 0;
+    }
+}
+
 static struct game_import test_import(void) {
     struct game_import import;
     memset(&import, 0, sizeof(import));
+    import.RegisterMedia = test_register_media;
     import.MemAlloc = test_mem_alloc;
     import.MemFree = test_mem_free;
-    import.ModelIndex = test_model_index;
-    import.ImageIndex = test_image_index;
-    import.ReadFile = test_read_file;
+    import.AccessAsset = test_read_file_access;
     /* Map-load tests provide required server callbacks; the old fixture crashed at a null call. */
     import.ClearWorld = test_clear_world;
     import.ApplyLobbySettings = test_apply_lobby_settings;
@@ -217,7 +230,7 @@ static struct game_import test_import(void) {
     return import;
 }
 
-int G_RegisterModel(cstring_t filename) { return gi.ModelIndex(filename); }
+int G_RegisterModel(cstring_t filename) { return GI_ModelIndex(&gi, filename); }
 animation_t const *G_GetAnimation(uint32_t idx, cstring_t name) {
     (void)idx;
     FOR_LOOP(i, sizeof(test_animations) / sizeof(test_animations[0]))

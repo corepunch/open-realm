@@ -77,10 +77,10 @@ static void UI_FormatTooltipLevel(cstring_t code, cstring_t tip, cstring_t ubert
     out[0] = '\0';
     snprintf(out, out_size, "%s", tip && *tip ? tip : " ");
     if (gold_cost || lumber_cost || mana_cost || food_cost) {
-        gold_icon = gi.ImageIndex("ToolTipGoldIcon");
-        lumber_icon = gi.ImageIndex("ToolTipLumberIcon");
-        mana_icon = gi.ImageIndex("ToolTipManaIcon");
-        supply_icon = gi.ImageIndex("ToolTipSupplyIcon");
+        gold_icon = GI_ImageIndex(&gi, "ToolTipGoldIcon");
+        lumber_icon = GI_ImageIndex(&gi, "ToolTipLumberIcon");
+        mana_icon = GI_ImageIndex(&gi, "ToolTipManaIcon");
+        supply_icon = GI_ImageIndex(&gi, "ToolTipSupplyIcon");
         snprintf(out + strlen(out), out_size - strlen(out), "|n");
         if (gold_cost) {
             snprintf(out + strlen(out), out_size - strlen(out), "<Icon,%u> %u   ",
@@ -138,7 +138,7 @@ static void UI_WriteCommandButtonNumber(float x, float y, float w, float h, uint
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = COLOR32_WHITE;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     label.textalignx = FONT_JUSTIFYRIGHT;
     label.textaligny = FONT_JUSTIFYBOTTOM;
     UI_SetFrameRect(&frame, x + 0.001f, y + 0.001f, w - 0.002f, h - 0.002f);
@@ -155,7 +155,7 @@ static void UI_WriteAutocastIndicator(gameCommandButton_t const *button, uint32_
         fprintf(stderr, "WC3: missing CommandButtonAutocast skin model\n");
         return;
     }
-    frame.tex.index = gi.ModelIndex(model);
+    frame.tex.index = GI_ModelIndex(&gi, model);
     if (!frame.tex.index) {
         fprintf(stderr, "WC3: unable to register autocast indicator %s\n", model);
         return;
@@ -172,7 +172,7 @@ static uint32_t UI_CommandButtonImage(gameCommandButton_t const *button) {
     PATHSTR path;
     bool const dimmed = button->indicator ? button->indicator_dimmed : button->disabled;
 
-    if (!dimmed) return gi.ImageIndex(button->art);
+    if (!dimmed) return GI_ImageIndex(&gi, button->art);
     prefix = Theme_PlayerString(ui_current_client, "CommandButtonDisabledArtPath", NULL);
     if (!prefix || !*prefix) {
         fprintf(stderr, "UI_CommandButtonImage: missing CommandButtonDisabledArtPath for %s\n", button->art);
@@ -183,7 +183,7 @@ static uint32_t UI_CommandButtonImage(gameCommandButton_t const *button) {
         fprintf(stderr, "UI_CommandButtonImage: disabled art path too long: %sDIS%s\n", prefix, base ? base + 1 : button->art);
         return 0;
     }
-    return gi.ImageIndex(path);
+    return GI_ImageIndex(&gi, path);
 }
 
 static bool ui_gamepad_build_menu;
@@ -291,8 +291,8 @@ void UI_WriteBuildQueue(edict_t *ent, gameClient_t *viewer) {
         memset(&buildtimer, 0, sizeof(buildtimer));
         buildtimer.flags.type = FT_SIMPLESTATUSBAR;
         buildtimer.color = COLOR32_WHITE;
-        buildtimer.tex.index = gi.ImageIndex("SimpleBuildTimeIndicator");
-        buildtimer.tex.index2 = gi.ImageIndex("SimpleBuildTimeIndicatorBorder");
+        buildtimer.tex.index = GI_ImageIndex(&gi, "SimpleBuildTimeIndicator");
+        buildtimer.tex.index2 = GI_ImageIndex(&gi, "SimpleBuildTimeIndicatorBorder");
         UI_SetFrameRect(&buildtimer, 0.371250f, 0.518125f, 0.105380f, 0.010300f);
         UI_WriteProxyFrame(&buildtimer, NULL, 0);
         buildtimer_number = buildtimer.number;
@@ -301,7 +301,7 @@ void UI_WriteBuildQueue(edict_t *ent, gameClient_t *viewer) {
     memset(&firstitem, 0, sizeof(firstitem));
     firstitem.flags.type = FT_TEXTURE;
     firstitem.color = COLOR32_WHITE;
-    firstitem.tex.index = gi.ImageIndex(queue[0].art);
+    firstitem.tex.index = GI_ImageIndex(&gi, queue[0].art);
     UI_SetFrameRect(&firstitem, active_x, active_y, active_size, active_size);
     UI_WriteProxyFrame(&firstitem, NULL, 0);
 
@@ -317,7 +317,7 @@ void UI_WriteBuildQueue(edict_t *ent, gameClient_t *viewer) {
     buildqueue->itemoffset = waiting_step;
     buildqueue->numitems = visible_count;
     FOR_LOOP(i, visible_count) {
-        buildqueue->items[i].image = (uint16_t)gi.ImageIndex(queue[i].art);
+        buildqueue->items[i].image = (uint16_t)GI_ImageIndex(&gi, queue[i].art);
         buildqueue->items[i].flags = queue[i].flags;
         buildqueue->items[i].starttime = queue[i].starttime;
         buildqueue->items[i].endtime = queue[i].endtime;

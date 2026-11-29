@@ -251,6 +251,7 @@ void  FS_MunmapFile(void *ptr);
 handle_t FS_FindFirstFile(cstring_t mask, sfileFindData_t *findData);
 bool FS_FindNextFile(handle_t find, sfileFindData_t *findData);
 bool FS_FindClose(handle_t find);
+uint32_t FS_VisitSaveNames(fsMapListFunc_t func, void *userData);
 uint32_t FS_ListMaps(fsMapListFunc_t func, void *userData);
 fsMapResolve_t FS_ResolveMapPath(cstring_t name, string_t out, uint32_t out_size);
 /* Register one generic archive manifest that exposes map basenames below a virtual path. */
@@ -311,7 +312,6 @@ uint32_t SV_PlayerCreateMap(void);
 #endif
 void SV_LobbyBroadcastChat(cstring_t sender, cstring_t text);
 void SV_LobbyBroadcastChatFrom(uint32_t sender_client, cstring_t sender, cstring_t text);
-void MenuAction(cstring_t action, cstring_t arg);
 
 handle_t MemAlloc(long size);
 void MemFree(handle_t mem);

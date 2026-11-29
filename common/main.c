@@ -740,7 +740,7 @@ int main(int argc, string_t argv[]) {
         if (has_map) {
             fprintf(stderr, "Dedicated server starting on map: %s\n", map);
             /* Call SV_Map directly instead of routing through the 'map' command,
-             * because Com_Map_f -> MenuAction -> CL_BeginLoadingMap requires the
+             * because Com_Map_f -> CL_BeginLoadingMap requires the
              * client stack which is not initialized in dedicated mode. */
             SV_Map(map);
         }

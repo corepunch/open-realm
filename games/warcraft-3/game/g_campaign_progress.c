@@ -12,7 +12,7 @@ static uint32_t G_CampaignProgressEdition(void) {
 static bool G_CampaignProgressPath(string_t path, uint32_t path_size) {
     if (!path || !path_size) return false;
     path[0] = '\0';
-    gi.UserPath(WC3_CAMPAIGN_PROGRESS_FILENAME, path, path_size);
+    Game_StoragePath(&gi, GAME_STORAGE_USER, GAME_STORAGE_WRITE, WC3_CAMPAIGN_PROGRESS_FILENAME, path, path_size);
     return path[0] != '\0';
 }
 
@@ -100,7 +100,7 @@ bool G_CampaignProgressRecordVictory(uint32_t player_num) {
         level.mapinfo->players[player_num].playerType != kPlayerTypeHuman ||
         !(client = G_GetPlayerClientByNumber(player_num)) || !client->connected ||
         !client->jass.removed || client->ps.stats[PLAYERSTATE_GAME_RESULT] != 0 ||
-        !gi.ReadFile || !gi.MemFree) return false;
+        !gi.AccessAsset || !gi.MemFree) return false;
 
     /* This is profile completion for single-player missions, not multiplayer
      * sessions run against campaign maps. */
@@ -113,7 +113,7 @@ bool G_CampaignProgressRecordVictory(uint32_t player_num) {
     campaign_file = Theme_String("CampaignFile", "Default");
     if (campaign_file && strcmp(campaign_file, "CampaignFile") &&
         strcmp(campaign_file, "Default")) {
-        data = gi.ReadFile(campaign_file, &size);
+        data = Game_ReadFile(campaign_file, &size);
         if (data) {
             found = wc3_campaign_progress_resolve_map(edition, level.map_path, data, size, &key);
             gi.MemFree(data);
@@ -124,8 +124,8 @@ bool G_CampaignProgressRecordVictory(uint32_t player_num) {
     }
     if (!found) {
         if (edition == WC3_CAMPAIGN_EDITION_TFT)
-            data = gi.ReadFile("UI\\CampaignStrings_exp.txt", &size);
-        if (!data) data = gi.ReadFile("UI\\CampaignStrings.txt", &size);
+            data = Game_ReadFile("UI\\CampaignStrings_exp.txt", &size);
+        if (!data) data = Game_ReadFile("UI\\CampaignStrings.txt", &size);
         if (!data) return false;
         found = wc3_campaign_progress_resolve_map(edition, level.map_path, data, size, &key);
         gi.MemFree(data);

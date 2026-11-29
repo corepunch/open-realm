@@ -382,7 +382,7 @@ TEST_BROWSER_SUITE := # test-browser
  test: $(SHARED_LIB) $(JASS_LIB) $(SHEET_LIB) | $(BIN_DIR) $(TEST_JUNIT_DIR)
 	@rm -f $(TEST_JUNIT_DIR)/*.xml
 	@# Run independent suites concurrently while preserving recursive-make failure propagation.
-	@$(MAKE) -j$(TEST_JOBS) test-core test-eos-release test-linux-media-release test-windows-bundle test-menu-boundary test-assets test-gl-shader test-commands test-jass-build test-test-build test-galaxy test-server-net test-sound test-music-mp3 test-wc3-iso-import \
+	@$(MAKE) -j$(TEST_JOBS) test-core test-eos-release test-linux-media-release test-windows-bundle test-menu-boundary test-game-import-boundary test-assets test-gl-shader test-commands test-jass-build test-test-build test-galaxy test-server-net test-sound test-music-mp3 test-wc3-iso-import \
 		$(TEST_BROWSER_SUITE) \
 		test-renderer-model test-mdx-geoset test-mdx-ui test-mdx-texture test-renderer-view test-renderer-frame test-renderer-font test-renderer-shadows test-ui-canvas test-sc2 test-wow-appearance \
 		test-wow-engine test-wow-game test-wow-entities test-wow-abilities test-wow-menu \
@@ -555,7 +555,10 @@ WC3_PHONY := wc3-build jass-tool jass sheet renderer game menu openwarcraft3 run
 	test-gl-shader test-commands test-server-net test-renderer-model test-mdx-geoset test-mdx-ui test-mdx-texture test-renderer-view test-renderer-frame test-renderer-font test-renderer-shadows test-galaxy test-menu test-mpq-compat test-assets test-render-golden \
 	update-render-golden openwarcraft3-tests test-wc3-engine download
 
-.PHONY: test-menu-boundary
+.PHONY: test-menu-boundary test-game-import-boundary
+test-game-import-boundary:
+	@python3 tools/game_import_audit.py
+
 test-menu-boundary:
 	@python3 tools/menu_boundary_audit.py
 

@@ -78,7 +78,7 @@ static void resource_gain_text(edict_t *source, uint32_t resource_state, int32_t
     uint32_t viewer_count = 0;
 
     if (!source || amount <= 0 || !resource_text_style(resource_state, bounty, &style)) return;
-    if (!gi.Write || !gi.unicast || !gi.FontIndex || recipient >= MAX_PLAYERS) return;
+    if (!gi.Write || !gi.unicast || !gi.RegisterMedia || recipient >= MAX_PLAYERS) return;
 
     /* Resolve every connected audience member before serializing anything.
      * Basic control/vision alone never exposes income coordinates, and the
@@ -113,7 +113,7 @@ static void resource_gain_text(edict_t *source, uint32_t resource_state, int32_t
     lifetime_ms = (uint32_t)(lifetime * 1000.0f + 0.5f);
     fade_start_ms = (uint32_t)(fade_start * 1000.0f + 0.5f);
     font_size = (uint32_t)MAX(1.0f, height * RESOURCE_TEXT_FONT_SCALE + 0.5f);
-    font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), font_size);
+    font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), font_size);
     if (font <= 0 || font >= MAX_FONTSTYLES) return;
 
     snprintf(text, sizeof(text), "+%d", (int)amount);

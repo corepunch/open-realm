@@ -121,10 +121,10 @@ TEST(wc3_spell, anti_magic_shell_spawns_authored_buff_target_effect) {
         "C;Y2;X3;K\"TestUI\\\\Models\\\\anim_pulse.mdx\"\nE\n";
     slkTestData_t *buff_rows = parse_slk_string(buff_slk), *old_buff = G_SetSLKRows("AbilityBuffData", buff_rows);
     amsFix_t fix = ams_setup(slk, BZ_AMS);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     int model;
     bool found = false;
-    gi.ModelIndex = ams_test_model_index;
+    game_test_media.ModelIndex = ams_test_model_index;
     model = G_RegisterModel(G_AbilityEffectArt(BZ_BAMS, WC3_EFFECT_TARGET, 0));
 
     T_ASSERT(model > 0);
@@ -134,7 +134,7 @@ TEST(wc3_spell, anti_magic_shell_spawns_authored_buff_target_effect) {
         found = true;
     T_ASSERT(found);
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     ams_done(fix);
     G_SetSLKRows("AbilityBuffData", old_buff);
     free_slk_rows(buff_rows);

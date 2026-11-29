@@ -664,7 +664,7 @@ void S_SpellCursorSplat(edict_t *clent, float radius) {
     if (isfinite(radius) && radius > 0.0f) {
         edict_t const *caster = G_GetMainSelectedUnit(clent->client);
         cstring_t const race = caster && caster->data.UnitData ? caster->data.UnitData->race : NULL;
-        image = gi.ImageIndex(Theme_UnitString(race, "PlacementCursor", DEFAULT_SPELL_AREA_CURSOR));
+        image = GI_ImageIndex(&gi, Theme_UnitString(race, "PlacementCursor", DEFAULT_SPELL_AREA_CURSOR));
     } else {
         radius = 0.0f;
     }

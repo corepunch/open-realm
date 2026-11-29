@@ -132,7 +132,7 @@ static void UI_WriteTextFrame(float x, float y, float w, float h, cstring_t text
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = color;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     label.textalignx = align;
     label.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, x, y, w, h);
@@ -147,19 +147,19 @@ void UI_WriteWowHover(edict_t *ent) {
     if (!ent || !ent->client) return;
     UI_WriteStart(LAYER_WORLD_HOVER);
     frame.flags.type = FT_STRING; frame.stat = UI_STAT_CONTEXT_NAME; frame.color = MAKE(color32_t, 0, 255, 0, 255);
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 14);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 14);
     label.textalignx = FONT_JUSTIFYCENTER; label.textaligny = FONT_JUSTIFYMIDDLE;
     UI_SetFrameRect(&frame, -PW(120), -PH(34), PW(240), PH(20));
     UI_WriteProxyFrame(&frame, &label, sizeof(label));
 
     memset(&frame, 0, sizeof(frame));
-    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = gi.ImageIndex("Interface\\TargetingFrame\\UI-StatusBar.blp");
+    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = GI_ImageIndex(&gi, "Interface\\TargetingFrame\\UI-StatusBar.blp");
     frame.stat = UI_STAT_CONTEXT_HEALTH; frame.color = MAKE(color32_t, 0, 255, 0, 255);
     UI_SetFrameRect(&frame, -PW(60), -PH(13), PW(120), PH(6));
     UI_WriteProxyFrame(&frame, NULL, 0);
 
     memset(&frame, 0, sizeof(frame));
-    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = gi.ImageIndex("Interface\\TargetingFrame\\UI-StatusBar.blp");
+    frame.flags.type = FT_SIMPLESTATUSBAR; frame.tex.index = GI_ImageIndex(&gi, "Interface\\TargetingFrame\\UI-StatusBar.blp");
     frame.stat = UI_STAT_CONTEXT_MANA; frame.color = MAKE(color32_t, 60, 90, 235, 255);
     UI_SetFrameRect(&frame, -PW(60), -PH(6), PW(120), PH(5));
     UI_WriteProxyFrame(&frame, NULL, 0);
@@ -176,7 +176,7 @@ static void UI_WriteTextArea(float x, float y, float w, float h, cstring_t text,
     frame.flags.type = FT_TEXTAREA;
     frame.text = text ? text : "";
     frame.color = color;
-    area.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 13);
+    area.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 13);
     area.inset = 0;
     UI_SetFrameRect(&frame, x, y, w, h);
     UI_WriteProxyFrame(&frame, &area, sizeof(area));
@@ -194,7 +194,7 @@ static void UI_WriteQuestScrollBar(float x, float y) {
 
     frame.flags.type = FT_SCROLLBAR;
     FOR_LOOP(i, sizeof(paths) / sizeof(paths[0])) {
-        scroll.image[i] = gi.ImageIndex(paths[i]);
+        scroll.image[i] = GI_ImageIndex(&gi, paths[i]);
     }
     scroll.texcoord[0] = scroll.texcoord[2] = (uint8_t)(0.25f * 0xff);
     scroll.texcoord[1] = scroll.texcoord[3] = (uint8_t)(0.75f * 0xff);
@@ -211,7 +211,7 @@ static void UI_WriteClickRegion(float x, float y, float w, float h, cstring_t co
     frame.flags.type = FT_STRING;
     frame.text = "";
     frame.onclick = command;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     UI_SetFrameRect(&frame, x, y, w, h);
     UI_WriteProxyFrame(&frame, &label, sizeof(label));
 }
@@ -220,8 +220,8 @@ static void UI_WriteSimpleButton(float x, float y, float w, float h,
                                  cstring_t text, cstring_t command) {
     uiFrame_t frame;
     uiSimpleButton_t button;
-    RESOURCE texture = gi.ImageIndex("Interface\\Buttons\\UI-Panel-Button-Up.blp");
-    RESOURCE font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 12);
+    RESOURCE texture = GI_ImageIndex(&gi, "Interface\\Buttons\\UI-Panel-Button-Up.blp");
+    RESOURCE font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 12);
 
     memset(&frame, 0, sizeof(frame));
     memset(&button, 0, sizeof(button));
@@ -249,7 +249,7 @@ static void UI_WriteQuestTitle(float x, float y, cstring_t text) {
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = MAKE(color32_t, 0, 0, 0, 255);
-    label.font = gi.FontIndex("Fonts\\MORPHEUS.ttf", 18);
+    label.font = GI_FontIndex(&gi, "Fonts\\MORPHEUS.ttf", 18);
     label.textalignx = FONT_JUSTIFYLEFT;
     label.textaligny = FONT_JUSTIFYTOP;
     UI_SetFrameRect(&frame, x + PW(28), y + PH(91), PW(285), PH(24));
@@ -264,7 +264,7 @@ static void UI_WriteQuestNpcName(float x, float y, cstring_t text) {
     frame.flags.type = FT_STRING;
     frame.text = text;
     frame.color = COLOR32_WHITE;
-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 12);
+    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 12);
     label.textalignx = FONT_JUSTIFYCENTER;
     label.textaligny = FONT_JUSTIFYTOP;
     /* QuestNpcNameFrame is TOP-anchored 23px below QuestFrame; the old 17px offset placed text over the border. */
@@ -450,7 +450,7 @@ static void UI_WriteImageUV(cstring_t path, float x, float y, float w, float h,
     memset(&uv, 0, sizeof(uv));
     frame.flags.type = FT_TEXTURE;
     frame.color = color;
-    frame.tex.index = gi.ImageIndex(path);
+    frame.tex.index = GI_ImageIndex(&gi, path);
     uv.l = l; uv.r = r; uv.t = t; uv.b = b;
     uv.color = color;
     uv.alphamode = BLEND_MODE_ALPHAKEY;
@@ -476,9 +476,9 @@ void UI_WriteWowMessageQueue(edict_t *ent) {
         if (!(message->flags & WOW_UI_MESSAGE_UNREAD) && message->message_id != wc->message_open_id) continue;
         queue = (uiMessageQueue_t){
             .message_id = message->message_id,
-            .image = gi.ImageIndex("Interface\\TutorialFrame\\TutorialFrameAlert"),
-            .title_font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 16),
-            .body_font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 12),
+            .image = GI_ImageIndex(&gi, "Interface\\TutorialFrame\\TutorialFrameAlert"),
+            .title_font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 16),
+            .body_font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 12),
             .flags = (message->flags & WOW_UI_MESSAGE_UNREAD ? UI_MESSAGE_UNREAD : 0) |
                      (message->message_id == wc->message_open_id ? UI_MESSAGE_OPEN : 0),
         };
@@ -526,7 +526,7 @@ void UI_WriteLoadingLayout(edict_t *ent) {
     uiTextureUV_t uv = { .l = 0, .r = 1, .t = 0, .b = 1, .color = COLOR32_WHITE, .alphamode = BLEND_MODE_ALPHAKEY };
 
     UI_WriteStart(LAYER_LOADING);
-    frame.flags.type = FT_TEXTURE; frame.color = COLOR32_WHITE; frame.tex.index = gi.ImageIndex(wow_loading_texture);
+    frame.flags.type = FT_TEXTURE; frame.color = COLOR32_WHITE; frame.tex.index = GI_ImageIndex(&gi, wow_loading_texture);
     /* Layout sizes are normalized; pixel dimensions magnified the background into a solid corner. */
     UI_SetFrameRect(&frame, 0, 0, 1, 1); UI_WriteProxyFrame(&frame, &uv, sizeof(uv));
     UI_WriteTextFrame(PX(164), PY(590), PW(696), PH(42), wow_loading_title,
@@ -535,7 +535,7 @@ void UI_WriteLoadingLayout(edict_t *ent) {
     memset(&frame, 0, sizeof(frame));
     frame.flags.type = FT_LOADING_BAR;
     /* Classic archives provide Loading-BarFill; Loading-Bar.blp never resolved. */
-    frame.tex.index = gi.ImageIndex("Interface\\Glues\\LoadingBar\\Loading-BarFill.blp");
+    frame.tex.index = GI_ImageIndex(&gi, "Interface\\Glues\\LoadingBar\\Loading-BarFill.blp");
     frame.color = MAKE(color32_t, 220, 180, 60, 255);
     UI_SetFrameRect(&frame, PX(166), PY(652), PW(692), PH(8)); UI_WriteProxyFrame(&frame, NULL, 0);
     UI_WriteEnd();
@@ -645,7 +645,7 @@ void UI_WriteWowActionBar(edict_t *ent) {
         uiFrame_t button = {0};
         button.flags.type = FT_COMMANDBUTTON;
         button.stat = UINT8_MAX;
-        button.tex.index = gi.ImageIndex(client->actions[i].icon);
+        button.tex.index = GI_ImageIndex(&gi, client->actions[i].icon);
         button.onclick = command;
         if (timer.radialEndTime != timer.radialStartTime) button.flagsvalue |= UIFLAG_RADIAL_SHADE;
         UI_SetFrameRect(&button, x, y, PW(36), PH(36));
@@ -762,7 +762,7 @@ static void UI_WriteLootWindow(edict_t *ent) {
         UI_WriteColorRect(x + PW(8), row_y, PW(362.0f), PH(32.0f), MAKE(color32_t, 35, 28, 16, 200));
 
         /* Item icon */
-        icon_img = gi.ImageIndex(wc->loot_snap[i].icon);
+        icon_img = GI_ImageIndex(&gi, wc->loot_snap[i].icon);
         if (icon_img) {
             uiFrame_t icon; memset(&icon, 0, sizeof(icon));
             icon.flags.type = FT_TEXTURE;
@@ -893,7 +893,7 @@ static void UI_WriteBackpackWindow(edict_t *ent) {
     FOR_LOOP(i, WOW_UI_INVENTORY_SLOTS) {
         float sx = x + PW(8.0f + (float)(i % 4) * 44.0f);
         float sy = y + PH(26.0f + (float)(i / 4) * 44.0f);
-        uint32_t img = wc->inventory[i].icon[0] ? gi.ImageIndex(wc->inventory[i].icon) : 0;
+        uint32_t img = wc->inventory[i].icon[0] ? GI_ImageIndex(&gi, wc->inventory[i].icon) : 0;
         UI_WriteActionButtonSlot(sx, sy, img, wc->inventory[i].count);
         char command[32];
         snprintf(command, sizeof(command), "bag_select %u", (unsigned)i);
@@ -990,8 +990,8 @@ void UI_WriteWelcomeWindow(edict_t *ent) {
     UI_WriteWindowStart(&(uiWindowDef_t){ .id = 1, .class_id = 1,
         .flags = UI_WINDOW_UNIQUE });
     frame.flags.type = FT_BACKDROP; frame.color = COLOR32_WHITE;
-    backdrop.Background = gi.ImageIndex("Interface\\DialogFrame\\UI-DialogBox-Background.blp");
-    backdrop.EdgeFile = gi.ImageIndex("Interface\\DialogFrame\\UI-DialogBox-Border.blp");
+    backdrop.Background = GI_ImageIndex(&gi, "Interface\\DialogFrame\\UI-DialogBox-Background.blp");
+    backdrop.EdgeFile = GI_ImageIndex(&gi, "Interface\\DialogFrame\\UI-DialogBox-Border.blp");
     UI_SetFrameRect(&frame, PX(256), PY(192), PW(512), PH(384)); UI_WriteProxyFrame(&frame, &backdrop, sizeof(backdrop));
     UI_WriteTextFrame(PX(288), PY(224), PW(448), PH(32), "Welcome to World of Warcraft!", COLOR32_WHITE, FONT_JUSTIFYCENTER);
     UI_WriteTextArea(PX(288), PY(272), PW(448), PH(210),
@@ -1028,7 +1028,7 @@ static cstring_t UI_WorldMapRowName(stbDbc_t const *header, uint8_t const *recor
 bool UI_ResolveWorldMap(edict_t *ent) {
     wowClient_t *wc = (wowClient_t *)ent->client;
     uint32_t size = 0;
-    uint8_t *data = gi.ReadFile("DBFilesClient\\WorldMapArea.dbc", &size);
+    uint8_t *data = Game_ReadFile("DBFilesClient\\WorldMapArea.dbc", &size);
     stbDbc_t header;
     float smallest_area = INFINITY;
     bool showing_continent = false;
@@ -1078,7 +1078,7 @@ bool UI_ResolveWorldMap(edict_t *ent) {
     wc->worldmap_title[0] = '\0';
     if (selected_area) {
         uint32_t area_size = 0;
-        uint8_t *areas = gi.ReadFile("DBFilesClient\\AreaTable.dbc", &area_size);
+        uint8_t *areas = Game_ReadFile("DBFilesClient\\AreaTable.dbc", &area_size);
         cstring_t title = UI_WorldMapAreaTitle(areas, area_size, selected_area);
         if (title) snprintf(wc->worldmap_title, sizeof(wc->worldmap_title), "%s", title);
         SAFE_DELETE(areas, gi.MemFree);
@@ -1112,8 +1112,8 @@ static cstring_t UI_WorldMapAreaTitle(uint8_t const *data, uint32_t size, uint32
  * is validated again by UI_ResolveWorldMap against the current map. */
 static void UI_WriteWorldMapZones(wowClient_t *wc) {
     uint32_t size = 0, area_size = 0, count = 0;
-    uint8_t *data = gi.ReadFile("DBFilesClient\\WorldMapArea.dbc", &size);
-    uint8_t *areas = gi.ReadFile("DBFilesClient\\AreaTable.dbc", &area_size);
+    uint8_t *data = Game_ReadFile("DBFilesClient\\WorldMapArea.dbc", &size);
+    uint8_t *areas = Game_ReadFile("DBFilesClient\\AreaTable.dbc", &area_size);
     wc->worldmap_has_next_page = false;
     stbDbc_t header;
     if (!Stb_DbcValid(data, size, &header) || header.fields < 8 || header.record_size < 32) {
@@ -1148,7 +1148,7 @@ static void UI_WriteWorldMapZones(wowClient_t *wc) {
  * and inside the displayed area. Row IDs are validated again on selection. */
 static void UI_WriteLandmarks(wowClient_t *wc, float x, float y, float width, float height) {
     uint32_t size = 0, count = 0;
-    uint8_t *data = gi.ReadFile("DBFilesClient\\AreaPOI.dbc", &size);
+    uint8_t *data = Game_ReadFile("DBFilesClient\\AreaPOI.dbc", &size);
     uint32_t rows = Wow_LandmarkRows(data, size);
     for (uint32_t row = 0; row < rows; ++row) {
         wowLandmark_t landmark;
@@ -1400,7 +1400,7 @@ void UI_WriteWowHud(edict_t *ent) {
 
     /* First 6 inventory slots shown in the quick-access bar; all 16 visible in backpack window. */
     FOR_LOOP(i, 6) {
-        uint32_t img = wc->inventory[i].icon[0] ? gi.ImageIndex(wc->inventory[i].icon) : 0;
+        uint32_t img = wc->inventory[i].icon[0] ? GI_ImageIndex(&gi, wc->inventory[i].icon) : 0;
         UI_WriteActionButtonSlot(PX(939.0f - (float)i * 42.0f), PY(728), img, wc->inventory[i].count);
     }
 

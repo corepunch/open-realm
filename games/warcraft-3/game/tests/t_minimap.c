@@ -149,7 +149,7 @@ TEST(wc3_minimap, fixture_mpq_skin_override_wins_over_stock_default) {
 
     strlcpy(saved_prefix, game.data_prefix, sizeof(saved_prefix));
     game.data_prefix[0] = '\0';
-    bytes = gi.ReadFile("Maps\\MapOverlay.w3x", &size);
+    bytes = Game_ReadFile("Maps\\MapOverlay.w3x", &size);
     T_NOT_NULL(bytes);
     if (!bytes) goto done;
     T_ASSERT(SFileOpenArchiveFromMemory(bytes, size, 0, &archive));
@@ -181,7 +181,7 @@ TEST(wc3_minimap, fixture_mpq_skin_override_wins_over_stock_default) {
         T_EQ(capture.pinned, 1);
         T_EQ(capture.streamed, 1);
     }
-    texture_bytes = gi.ReadFile(assets[0].path, &texture_size);
+    texture_bytes = Game_ReadFile(assets[0].path, &texture_size);
     T_NOT_NULL(texture_bytes);
 
     Stb_IniCacheFree(&map_skin);

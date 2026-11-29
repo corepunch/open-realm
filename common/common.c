@@ -819,29 +819,46 @@ static int FS_CompareSaveEntries(void const *a, void const *b) {
     return strcasecmp(left->name, right->name);
 }
 
-/* Return save basenames as a double-NUL-terminated list. Newest files come
- * first; equal mtimes fall back to a case-insensitive name sort so callers
- * still get deterministic ordering across hosts. */
-uint32_t FS_ListSaves(string_t out, uint32_t out_size) {
+/* Newest first; equal mtimes use a deterministic case-insensitive sort. */
+uint32_t FS_VisitSaveNames(fsMapListFunc_t visit, void *context) {
     fsSaveListCollect_t collect = { 0 };
-    uint32_t written = 0, used = 0;
-
-    if (!out || out_size == 0) return 0;
-    out[0] = '\0';
     if (!FS_EnsureSaveDirectory()) return 0;
     FS_ForEachDiskEntry(fs_save_dir, FS_CollectSaveEntry, &collect);
     if (collect.count > 1)
         qsort(collect.entries, collect.count, sizeof(*collect.entries), FS_CompareSaveEntries);
-    FOR_LOOP(i, collect.count) {
-        uint32_t len = (uint32_t)strlen(collect.entries[i].name) + 1;
-        if (used + len + 1 > out_size) break;
-        memcpy(out + used, collect.entries[i].name, len);
-        used += len;
-        written++;
+    if (visit) {
+        FOR_LOOP(i, collect.count) visit(collect.entries[i].name, context);
     }
-    if (used < out_size) out[used] = '\0';
     free(collect.entries);
-    return written;
+    return collect.count;
+}
+
+typedef struct {
+    string_t out;
+    uint32_t size, used, written;
+    bool full;
+} fsSaveNameBuffer_t;
+
+static void FS_AppendSaveName(cstring_t name, void *context) {
+    fsSaveNameBuffer_t *buffer = context;
+    uint32_t len = (uint32_t)strlen(name) + 1;
+    if (buffer->full || len >= buffer->size - buffer->used) {
+        buffer->full = true;
+        return;
+    }
+    memcpy(buffer->out + buffer->used, name, len);
+    buffer->used += len;
+    buffer->written++;
+    buffer->out[buffer->used] = '\0';
+}
+
+/* The menu's legacy buffer adapter is separate from the game import API. */
+uint32_t FS_ListSaves(string_t out, uint32_t out_size) {
+    if (!out || !out_size) return 0;
+    out[0] = '\0';
+    fsSaveNameBuffer_t buffer = { .out = out, .size = out_size };
+    FS_VisitSaveNames(FS_AppendSaveName, &buffer);
+    return buffer.written;
 }
 
 static void FS_AddGameDirectory(cstring_t dirname) {

@@ -99,7 +99,7 @@ static void WriteLeaderboardText(leaderboardTextParams_t const *params) {
     frame.color = params->color.a ? params->color : COLOR32_WHITE;
     label.font = hud.leaderboard.LeaderboardTitle
         ? UI_LiveFont(hud.leaderboard.LeaderboardTitle->Font.Index)
-        : gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+        : GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
     label.textalignx = params->align;
     label.textaligny = FONT_JUSTIFYMIDDLE;
     frame.size.height = params->h;
@@ -252,7 +252,7 @@ void UI_WriteLeaderboard(edict_t *ent) {
                                      LeaderboardItemValueVisible(board, item) ? number : NULL);
     }
     measure_font = title ? UI_LiveFont(title->Font.Index) : 0;
-    if (!measure_font) measure_font = gi.FontIndex("Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
+    if (!measure_font) measure_font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", HUD_FONT_SIZE);
 
     UI_SetCurrentClient(ent->client);
     UI_WriteStart(WC3_LAYER_LEADERBOARD);

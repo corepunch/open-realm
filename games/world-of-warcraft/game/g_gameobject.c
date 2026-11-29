@@ -257,7 +257,7 @@ static void WowGo_SpawnFromTile(int tile_x, int tile_y) {
         fprintf(stderr, "WoW: current map has no ADT path for game-object tile %d,%d\n", tile_x, tile_y);
         return;
     }
-    data = (uint8_t *)gi.ReadFile(path, &size);
+    data = (uint8_t *)Game_ReadFile(path, &size);
     if (!data || !size)
         return;
 

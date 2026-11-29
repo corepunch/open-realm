@@ -332,13 +332,13 @@ TEST(wc3_ability_lifecycle, flame_strike_stock_data_burns_within_two_seconds) {
 TEST(wc3_ability_lifecycle, flame_strike_plays_warning_impact_field_and_damage_art) {
     edict_t *caster = review_setup(), *enemy = review_unit(1, 100);
     slkTestData_t *rows = parse_slk_string(review_slk), *old = G_SetSLKRows("AbilityData", rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t *thinker, *field = NULL;
     uint32_t owned_fields = 0;
     edict_t *missile = NULL;
 
     flame_strike_model_count = 0;
-    gi.ModelIndex = flame_strike_capture_model;
+    game_test_media.ModelIndex = flame_strike_capture_model;
     caster->unit_state->attack1.projectile.model = 99;
     caster->unit_state->attack1.projectile.speed = 1000.0f;
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("AHfs"), &enemy->s.origin2));
@@ -371,7 +371,7 @@ TEST(wc3_ability_lifecycle, flame_strike_plays_warning_impact_field_and_damage_a
     T_NOT_NULL(field);
 
     G_DestroyOwnedEffects(thinker);
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     G_SetSLKRows("AbilityData", old);
     free_slk_rows(rows);
 }
@@ -415,14 +415,14 @@ TEST(wc3_ability_lifecycle, blizzard_stock_zero_duration_keeps_all_six_waves) {
 TEST(wc3_ability_lifecycle, blizzard_shards_use_authored_effect_object) {
     edict_t *caster = review_setup(), *enemy = review_unit(1, 100);
     slkTestData_t *rows = parse_slk_string(review_slk), *old = G_SetSLKRows("AbilityData", rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     blizzard_effect_model[0] = '\0';
-    gi.ModelIndex = review_capture_model;
+    game_test_media.ModelIndex = review_capture_model;
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("AHbz"), &enemy->s.origin2));
     edict_t *thinker = review_thinker(caster);
     level.time = thinker->freetime; G_RunEntity(thinker);
     T_STREQ(blizzard_effect_model, "TestUI\\Models\\quad_sprite.mdx");
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     S_SpellCancelChannel(caster);
     if (thinker && thinker->inuse) G_RunEntity(thinker);
     G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
@@ -457,13 +457,13 @@ TEST(wc3_ability_lifecycle, blizzard_shards_use_authored_ability_sound) {
     slkTestData_t *ability_rows = parse_slk_string(review_slk), *old_ability = G_SetSLKRows("AbilityData", ability_rows);
     slkTestData_t *buff_rows = parse_slk_string(buff_slk), *old_buff = G_SetSLKRows("AbilityBuffData", buff_rows);
     slkTestData_t *sound_rows = parse_slk_string(sound_slk), *old_sound_rows = G_SetSLKRows("AbilitySounds", sound_rows);
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
 
     blizzard_sound_path[0] = '\0'; blizzard_sound_calls = 0; blizzard_sound_index = 0;
     blizzard_sound_emitter = NULL; blizzard_sound_volume = 0.0f;
-    gi.SoundIndex = review_capture_sound_index; gi.SoundIndexAlias = review_capture_sound_index_alias; gi.SoundPolicy = review_capture_sound_policy;
+    game_test_media.SoundIndex = review_capture_sound_index; game_test_media.SoundIndexAlias = review_capture_sound_index_alias; game_test_media.SoundPolicy = review_capture_sound_policy;
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("AHbz"), &enemy->s.origin2));
     edict_t *thinker = review_thinker(caster);
     level.time = thinker->freetime; G_RunEntity(thinker);
@@ -472,7 +472,7 @@ TEST(wc3_ability_lifecycle, blizzard_shards_use_authored_ability_sound) {
     T_STREQ(blizzard_sound_path, "TestUI\\Sounds\\blizzard.wav");
     T_FEQ(blizzard_sound_volume, 0.5f, .001f);
 
-    gi.SoundIndex = old_sound_index; gi.SoundIndexAlias = old_sound_alias; gi.SoundPolicy = old_sound_policy;
+    game_test_media.SoundIndex = old_sound_index; game_test_media.SoundIndexAlias = old_sound_alias; game_test_media.SoundPolicy = old_sound_policy;
     S_SpellCancelChannel(caster);
     if (thinker && thinker->inuse) G_RunEntity(thinker);
     G_SetSLKRows("AbilitySounds", old_sound_rows); free_slk_rows(sound_rows);
@@ -513,16 +513,16 @@ TEST(wc3_ability_lifecycle, area_spell_presentation_resolves_authored_effect_obj
     slkTestData_t *old_ability = G_SetSLKRows("AbilityData", ability_rows);
     slkTestData_t *old_effect = G_SetSLKRows("AbilityBuffData", effect_rows);
     slkTestData_t *old_sound_rows = G_SetSLKRows("AbilitySounds", sound_rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
     edict_t *caster = review_setup();
     edict_t *thinker, *effect = NULL;
 
     caster->data.UnitAbilities = &abilities;
     blizzard_effect_model[0] = '\0'; blizzard_sound_path[0] = '\0';
-    gi.ModelIndex = review_capture_model;
-    gi.SoundIndex = review_capture_sound_index; gi.SoundIndexAlias = review_capture_sound_index_alias;
+    game_test_media.ModelIndex = review_capture_model;
+    game_test_media.SoundIndex = review_capture_sound_index; game_test_media.SoundIndexAlias = review_capture_sound_index_alias;
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("AOeq"), &caster->s.origin2));
     thinker = review_thinker(caster);
     T_NOT_NULL(thinker);
@@ -532,7 +532,7 @@ TEST(wc3_ability_lifecycle, area_spell_presentation_resolves_authored_effect_obj
     T_ASSERT(effect->s.sound != 0);
     T_STREQ(blizzard_sound_path, "TestUI\\Sounds\\quake-loop.wav");
 
-    gi.ModelIndex = old_model_index; gi.SoundIndex = old_sound_index; gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.ModelIndex = old_model_index; game_test_media.SoundIndex = old_sound_index; game_test_media.SoundIndexAlias = old_sound_alias;
     S_SpellCancelChannel(caster);
     G_SetSLKRows("AbilitySounds", old_sound_rows); free_slk_rows(sound_rows);
     G_SetSLKRows("AbilityBuffData", old_effect); free_slk_rows(effect_rows);
@@ -565,16 +565,16 @@ TEST(wc3_ability_lifecycle, roc_tranquility_resolves_rain_effect_object) {
     slkTestData_t *old_ability = G_SetSLKRows("AbilityData", ability_rows);
     slkTestData_t *old_effect = G_SetSLKRows("AbilityBuffData", effect_rows);
     slkTestData_t *old_sound_rows = G_SetSLKRows("AbilitySounds", sound_rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
     edict_t *caster = review_setup();
     edict_t *effect = NULL;
 
     caster->data.UnitAbilities = &abilities;
     blizzard_effect_model[0] = '\0'; blizzard_sound_path[0] = '\0';
-    gi.ModelIndex = review_capture_model;
-    gi.SoundIndex = review_capture_sound_index; gi.SoundIndexAlias = review_capture_sound_index_alias;
+    game_test_media.ModelIndex = review_capture_model;
+    game_test_media.SoundIndex = review_capture_sound_index; game_test_media.SoundIndexAlias = review_capture_sound_index_alias;
     T_ASSERT(S_CastNoTargetSpell(caster, FS_SLKKey("AEtq")));
     FILTER_EDICTS(candidate, candidate->inuse && candidate->owner && candidate->owner->inuse &&
                   candidate->owner->owner == caster && candidate->s.model)
@@ -589,7 +589,7 @@ TEST(wc3_ability_lifecycle, roc_tranquility_resolves_rain_effect_object) {
     /* Strict mode deliberately does not infer a missing EfctID. */
     T_NULL(effect);
 #endif
-    gi.ModelIndex = old_model_index; gi.SoundIndex = old_sound_index; gi.SoundIndexAlias = old_sound_alias;
+    game_test_media.ModelIndex = old_model_index; game_test_media.SoundIndex = old_sound_index; game_test_media.SoundIndexAlias = old_sound_alias;
     S_SpellCancelChannel(caster);
     G_SetSLKRows("AbilitySounds", old_sound_rows); free_slk_rows(sound_rows);
     G_SetSLKRows("AbilityBuffData", old_effect); free_slk_rows(effect_rows);
@@ -615,13 +615,13 @@ TEST(wc3_ability_lifecycle, roc_starfall_resolves_rain_effect_object) {
     slkTestData_t *effect_rows = parse_slk_string(effect_slk);
     slkTestData_t *old_ability = G_SetSLKRows("AbilityData", ability_rows);
     slkTestData_t *old_effect = G_SetSLKRows("AbilityBuffData", effect_rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t *caster = review_setup();
     edict_t *effect = NULL;
 
     caster->data.UnitAbilities = &abilities;
     blizzard_effect_model[0] = '\0';
-    gi.ModelIndex = review_capture_model;
+    game_test_media.ModelIndex = review_capture_model;
     T_ASSERT(S_CastNoTargetSpell(caster, FS_SLKKey("AEsf")));
     FILTER_EDICTS(candidate, candidate->owner && candidate->owner->owner == caster && candidate->s.model)
         effect = candidate;
@@ -633,7 +633,7 @@ TEST(wc3_ability_lifecycle, roc_starfall_resolves_rain_effect_object) {
     /* Strict mode deliberately does not infer a missing EfctID. */
     T_NULL(effect);
 #endif
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     S_SpellCancelChannel(caster);
     G_SetSLKRows("AbilityBuffData", old_effect); free_slk_rows(effect_rows);
     G_SetSLKRows("AbilityData", old_ability); free_slk_rows(ability_rows);
@@ -1253,13 +1253,13 @@ TEST(wc3_ability_lifecycle, life_drain_lethal_pulse_does_not_drain_mana) {
 TEST(wc3_ability_lifecycle, life_drain_attaches_art_beam_and_looped_sound) {
     edict_t *caster = review_setup(), *victim = review_unit(1, 100);
     slkTestData_t *rows = parse_slk_string(review_slk), *old = G_SetSLKRows("AbilityData", rows);
-    int (*old_alias)(cstring_t, cstring_t) = gi.SoundIndexAlias;
+    int (*old_alias)(cstring_t, cstring_t) = game_test_media.SoundIndexAlias;
     gLightning_t *beam = NULL;
     edict_t *thinker;
     uint32_t visuals = 0;
     uint32_t const model = G_RegisterModel("TestUI\\Models\\anim_pulse.mdx");
 
-    gi.SoundIndexAlias = review_capture_sound_index_alias;
+    game_test_media.SoundIndexAlias = review_capture_sound_index_alias;
     memset(level.lightning_effects, 0, sizeof(level.lightning_effects));
     T_EQ(G_AbilityLightningId(FS_SLKKey("ANdr"), 1), MAKEFOURCC('D','R','A','L'));
     T_ASSERT(model != 0);
@@ -1299,7 +1299,7 @@ TEST(wc3_ability_lifecycle, life_drain_attaches_art_beam_and_looped_sound) {
             T_ASSERT(effect->owner != thinker);
         }
     }
-    gi.SoundIndexAlias = old_alias;
+    game_test_media.SoundIndexAlias = old_alias;
     G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
 }
 
@@ -1672,12 +1672,12 @@ TEST(wc3_ability_lifecycle, rexxar_storm_bolt_launches_authored_missile_before_d
     slkTestData_t *effect_rows = parse_slk_string(effect_slk);
     slkTestData_t *old_ability = G_SetSLKRows("AbilityData", ability_rows);
     slkTestData_t *old_effect = G_SetSLKRows("AbilityBuffData", effect_rows);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     edict_t *caster = review_setup(), *enemy = review_unit(1, 100), *missile = NULL;
     float health_before = enemy->health.value;
 
     caster->data.UnitAbilities = &abilities;
-    gi.ModelIndex = review_capture_model;
+    game_test_media.ModelIndex = review_capture_model;
     blizzard_effect_model[0] = '\0';
     T_ASSERT(S_CastUnitTargetSpell(caster, storm_bolt, enemy));
     FILTER_EDICTS(ent, ent->inuse && ent->owner == caster && ent->class_id == storm_bolt &&
@@ -1694,7 +1694,7 @@ TEST(wc3_ability_lifecycle, rexxar_storm_bolt_launches_authored_missile_before_d
         T_EQ(G_UnitStatusLevel(enemy, FS_SLKKey("Bstu")), 1);
     }
 
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     G_SetSLKRows("AbilityBuffData", old_effect); free_slk_rows(effect_rows);
     G_SetSLKRows("AbilityData", old_ability); free_slk_rows(ability_rows);
 }
@@ -2433,19 +2433,19 @@ TEST(wc3_ability_lifecycle, pit_lord_rain_of_fire_uses_xerf_shards_wave_audio_an
     slkTestData_t *sounds = parse_slk_string(sound_slk);
     slkTestData_t *old_effects = G_SetSLKRows("AbilityBuffData", effects);
     slkTestData_t *old_sounds = G_SetSLKRows("AbilitySounds", sounds);
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
-    int (*old_sound_index)(cstring_t) = gi.SoundIndex;
-    __typeof__(gi.SoundIndexAlias) old_sound_alias = gi.SoundIndexAlias;
-    __typeof__(gi.SoundPolicy) old_sound_policy = gi.SoundPolicy;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
+    int (*old_sound_index)(cstring_t) = game_test_media.SoundIndex;
+    __typeof__(game_test_media.SoundIndexAlias) old_sound_alias = game_test_media.SoundIndexAlias;
+    __typeof__(game_test_media.SoundPolicy) old_sound_policy = game_test_media.SoundPolicy;
     vec2_t point = { 300, 0 };
 
     flame_strike_model_count = 0;
     blizzard_sound_calls = 0;
     blizzard_sound_path[0] = '\0';
-    gi.ModelIndex = flame_strike_capture_model;
-    gi.SoundIndex = rain_fire_capture_sound_index;
-    gi.SoundIndexAlias = rain_fire_capture_sound_index_alias;
-    gi.SoundPolicy = review_capture_sound_policy;
+    game_test_media.ModelIndex = flame_strike_capture_model;
+    game_test_media.SoundIndex = rain_fire_capture_sound_index;
+    game_test_media.SoundIndexAlias = rain_fire_capture_sound_index_alias;
+    game_test_media.SoundPolicy = review_capture_sound_policy;
     T_EQ(G_AbilityEffectCode(FS_SLKKey("ANrf"), 1), FS_SLKKey("XErf"));
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("ANrf"), &point));
     thinker = review_thinker(caster);
@@ -2469,10 +2469,10 @@ TEST(wc3_ability_lifecycle, pit_lord_rain_of_fire_uses_xerf_shards_wave_audio_an
         T_ASSERT(!thinker->inuse); /* freeing the carrier also stops looped audio */
         T_EQ(flame_strike_model_count, 6u); /* no new impacts on cancellation */
     }
-    gi.ModelIndex = old_model_index;
-    gi.SoundIndex = old_sound_index;
-    gi.SoundIndexAlias = old_sound_alias;
-    gi.SoundPolicy = old_sound_policy;
+    game_test_media.ModelIndex = old_model_index;
+    game_test_media.SoundIndex = old_sound_index;
+    game_test_media.SoundIndexAlias = old_sound_alias;
+    game_test_media.SoundPolicy = old_sound_policy;
     G_SetSLKRows("AbilityBuffData", old_effects); free_slk_rows(effects);
     G_SetSLKRows("AbilitySounds", old_sounds); free_slk_rows(sounds);
     rain_of_fire_test_done(rows, old);
@@ -2486,7 +2486,7 @@ TEST(wc3_ability_lifecycle, pit_lord_rain_of_fire_still_deals_damage_without_eff
     edict_t *thinker;
     vec2_t point = { 300, 0 };
     slkTestData_t *without_art, *previous;
-    int (*old_model_index)(cstring_t) = gi.ModelIndex;
+    int (*old_model_index)(cstring_t) = game_test_media.ModelIndex;
     memcpy(slk, rain_of_fire_slk, sizeof(slk));
     char *effect = strstr(slk, "XErf");
     T_NOT_NULL(effect);
@@ -2495,14 +2495,14 @@ TEST(wc3_ability_lifecycle, pit_lord_rain_of_fire_still_deals_damage_without_eff
     without_art = parse_slk_string(slk);
     previous = G_SetSLKRows("AbilityData", without_art);
     flame_strike_model_count = 0;
-    gi.ModelIndex = flame_strike_capture_model;
+    game_test_media.ModelIndex = flame_strike_capture_model;
     T_ASSERT(S_CastPointTargetSpell(caster, FS_SLKKey("ANrf"), &point));
     thinker = review_thinker(caster);
     T_NOT_NULL(thinker);
     T_EQ(flame_strike_model_count, 0u);
     T_FEQ(enemy->health.value, 975, .001f);
     if (thinker) { S_SpellCancelChannel(caster); G_RunEntity(thinker); }
-    gi.ModelIndex = old_model_index;
+    game_test_media.ModelIndex = old_model_index;
     G_SetSLKRows("AbilityData", previous); free_slk_rows(without_art);
     rain_of_fire_test_done(rows, old);
 }
