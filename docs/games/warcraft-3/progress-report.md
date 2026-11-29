@@ -10,13 +10,13 @@ OpenRealm is still a work in progress, so changes may occasionally introduce reg
 
 ## Performance
 
-The frame rate is limited to 60 FPS by default. On very low-end hardware, such as an RG40xx H, simple levels run at around 30 FPS. Most computers should handle 60 FPS easily, and Apple silicon Macs should be able to handle more than 120 FPS easily when the frame-rate limit is raised.
+The frame rate is limited to 60 FPS by default. The contributor reported around 30 FPS on simple levels on an RG40xx H. This is a playtest observation, not a benchmark or a minimum hardware requirement.
 
 ## Current status
 
-- All Reign of Chaos and The Frozen Throne campaign levels are playable.
+- The contributor reported playable campaign levels in Reign of Chaos and The Frozen Throne. The [build and automated tests for this report](https://github.com/corepunch/open-realm/actions/runs/46138432397) passed; they do not establish that every campaign level can be completed from start to finish.
 - Core base-building mechanics work for all four races: Human, Orc, Undead, and Night Elf.
-- Warcraft III abilities and items are implemented and work in gameplay.
+- The game implements Warcraft III abilities and items, with fidelity gaps noted below.
 - Network play works, but has not been tested as extensively as single-player.
 
 ## Differences from retail
@@ -28,7 +28,7 @@ OpenRealm is a rewrite, not a decompilation of Blizzard's original executable. S
 - Pathfinding can produce different movement and routing.
 - Particle and other visual effects may differ.
 
-These differences can affect fidelity, but the campaigns are generally playable from beginning to end.
+These differences can affect individual levels. Include the campaign, mission, game-data version, and OpenRealm build when reporting a blocker.
 
 ## How to help
 
