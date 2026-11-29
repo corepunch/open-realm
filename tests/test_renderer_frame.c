@@ -9,7 +9,9 @@ static struct {
     uint32_t swaps, delays, slept, sets, ends, stages, shader_resets;
     uint32_t current_time, worker_frames, serial_frames;
     uint32_t client_prepares, client_renders, client_frames, worker_msec;
-    uint32_t pause_applies, pending_request_applies;
+    uint32_t pause_applies, pending_request_applies, checkpoints, checkpoints_before_request;
+    uint32_t worker_checkpoint_count;
+    bool checkpoint_out_of_order;
     int vsync, applied, maxfps;
     bool shader_cache, cache_applied;
     bool server_worker, online_mode, external_control, fast_forward;
@@ -126,8 +128,15 @@ bool SV_NeedsFrame(void) { return true; }
 bool SV_HasExternalControl(void) { return frame_test.external_control; }
 bool SV_LocalClientReadyForWorker(void) { return frame_test.server_client_ready; }
 bool CL_LocalServerWorkerReady(void) { return frame_test.client_worker_ready; }
+bool CL_ControlGroupsSave(cstring_t name) {
+    char expected[24];
+    snprintf(expected, sizeof(expected), "slot-%u", frame_test.checkpoints++);
+    if (com_in_server_worker || strcmp(name, expected)) frame_test.checkpoint_out_of_order = true;
+    return true;
+}
 bool SV_ProcessPendingRequests(void) {
     if (!frame_test.pending_request) return false;
+    frame_test.checkpoints_before_request = frame_test.checkpoints;
     frame_test.pending_request = false;
     frame_test.pending_request_applies++;
     return true;
@@ -139,6 +148,11 @@ void SV_FrameWorker(uint32_t msec) {
     if (frame_test_release_worker && SDL_SemWaitTimeout(frame_test_release_worker, 2000) != 0)
         frame_test.worker_release_timed_out = true;
     frame_test.worker_frames++; frame_test.worker_msec = msec;
+    FOR_LOOP(i, frame_test.worker_checkpoint_count) {
+        char name[24];
+        snprintf(name, sizeof(name), "slot-%u", (unsigned)i);
+        Com_CommitLocalCheckpoint(name);
+    }
 }
 void CL_FramePrepare(uint32_t msec) {
     (void)msec; frame_test.client_prepares++;
@@ -291,6 +305,7 @@ TEST(renderer_frame, disabling_local_server_worker_joins_before_serial_fallback)
 
 TEST(renderer_frame, pending_server_request_short_circuits_after_worker_join) {
     memset(&frame_test, 0, sizeof(frame_test));
+    frame_test.worker_checkpoint_count = 20;
     frame_test.server_worker = true;
     frame_test.client_worker_ready = true;
     frame_test.server_client_ready = true;
@@ -304,6 +319,9 @@ TEST(renderer_frame, pending_server_request_short_circuits_after_worker_join) {
     Com_ServerWorkerShutdown();
     T_EQ(frame_test.worker_frames, 1u);
     T_EQ(frame_test.pending_request_applies, 1u);
+    T_EQ(frame_test.checkpoints_before_request, 20u);
+    T_EQ(frame_test.checkpoints, 20u);
+    T_ASSERT(!frame_test.checkpoint_out_of_order);
     T_EQ(frame_test.pause_applies, 1u);
     T_EQ(frame_test.client_prepares, 1u);
     T_EQ(frame_test.client_renders, 1u);

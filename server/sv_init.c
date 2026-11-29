@@ -3,6 +3,8 @@
 #include <zlib.h>
 #ifdef BZ_TESTS
 #include "shared/test.h"
+#include "client/client.h"
+#include "client/cl_control_groups.h"
 #endif
 
 static const struct { uint32_t base, count; } loading_pools[] = {
@@ -66,7 +68,7 @@ void SV_SaveNamed(cstring_t requested_name) {
         !ge->SaveGame(path))
         fprintf(stderr, "save: failed to write %s\n", path);
     else {
-        SV_RequestSession(SESSION_SAVE_SIDECAR, name);
+        Com_CommitLocalCheckpoint(name);
         if (!FS_BindScriptSaveScope(name))
             fprintf(stderr, "save: saved game but could not bind campaign zone storage\n");
         SV_NotifyCheckpoint(GAME_CHECKPOINT_SAVE_COMMITTED, name);
@@ -106,7 +108,7 @@ static bool SV_TestNamedSaveWrite(cstring_t path) {
     return fclose(file) == 0;
 }
 
-TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failure) {
+TEST(server_session, named_save_vetoes_or_commits_without_presentation) {
     struct game_export api = {
         .SaveGame = SV_TestNamedSaveWrite,
         .Checkpoint = SV_TestNamedSaveCheckpoint,
@@ -144,9 +146,6 @@ TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failur
     sv_named_save_steps[0] = '\0';
     SV_RequestSession(SESSION_SAVE_NAMED, name);
     T_STREQ(sv_named_save_steps, "BWA");
-    T_ASSERT(SV_TakeSessionPresentation(&request));
-    T_EQ(request.type, SESSION_SAVE_SIDECAR);
-    T_STREQ(request.arg, name);
     T_ASSERT(!SV_TakeSessionPresentation(&request));
     T_ASSERT(FS_DeleteSave(name));
 
@@ -160,6 +159,75 @@ TEST(server_session, named_save_commits_before_local_sidecar_and_never_on_failur
     Cvar_Set("dedicated", dedicated ? "1" : "0");
     ge = old_game;
     sv.state = old_state;
+}
+/* A console load clears the live groups before reloading this sidecar.
+ * Exercise that sequence without starting a second world inside this fixture. */
+static void SV_TestReloadGroups_f(void) {
+    CL_ControlGroupsReset();
+    CL_ControlGroupsLoad(Cmd_Argv(1));
+}
+
+TEST(server_session, committed_control_groups_are_visible_to_the_next_command) {
+    cstring_t const slot = "sidecar-checkpoint";
+    struct game_export api = { .SaveGame = SV_TestNamedSaveWrite };
+    struct game_export *old_game = ge;
+    serverState_t const old_state = sv.state;
+    int const dedicated = Cvar_Integer("dedicated", 0);
+    PATHSTR old_home;
+    uint8_t old_groups[sizeof(cl.groups)];
+    uint32_t const last = cl.group_last, last_ms = cl.group_last_ms;
+    strlcpy(old_home, FS_HomePath(), sizeof(old_home));
+    memcpy(old_groups, cl.groups, sizeof(old_groups));
+    FS_SetHomeDirectory(Test_TempPath("sidecar-home"));
+    ge = &api;
+    sv.state = ss_game;
+    sv_named_save_fail = false;
+    Cvar_Set("dedicated", "0");
+    CL_ControlGroupsReset();
+    cl.groups[2].num_selected = 1;
+    cl.groups[2].entity_nums[0] = 7;
+    SV_ClearSessionRequests();
+
+    Cmd_AddCommand("test_reload_groups", SV_TestReloadGroups_f);
+    Cbuf_AddText("save sidecar-checkpoint; test_reload_groups sidecar-checkpoint\n");
+    Cbuf_Execute();
+    Cmd_RemoveCommand("test_reload_groups");
+    T_EQ(cl.groups[2].num_selected, 1);
+    T_EQ(cl.groups[2].entity_nums[0], 7);
+
+    /* A full cinematic queue cannot discard a committed group snapshot. */
+    FOR_LOOP(i, 16) SV_RequestSession(SESSION_MOVIE, "test-movie");
+    cl.groups[2].num_selected = 1;
+    cl.groups[2].entity_nums[0] = 19;
+    SV_RequestSession(SESSION_SAVE_NAMED, slot);
+    CL_ControlGroupsLoad(slot);
+    T_EQ(cl.groups[2].num_selected, 1);
+    T_EQ(cl.groups[2].entity_nums[0], 19);
+
+    sv_named_save_fail = true;
+    cl.groups[2].entity_nums[0] = 23;
+    SV_RequestSession(SESSION_SAVE_NAMED, slot);
+    CL_ControlGroupsLoad(slot);
+    T_EQ(cl.groups[2].num_selected, 1);
+    T_EQ(cl.groups[2].entity_nums[0], 19);
+    sv_named_save_fail = false;
+
+    Cvar_Set("dedicated", "1");
+    cl.groups[2].entity_nums[0] = 23;
+    SV_RequestSession(SESSION_SAVE_NAMED, slot);
+    CL_ControlGroupsLoad(slot);
+    T_EQ(cl.groups[2].num_selected, 1);
+    T_EQ(cl.groups[2].entity_nums[0], 19);
+
+    SV_ClearSessionRequests();
+    FS_DeleteSave(slot);
+    if (old_home[0]) FS_SetHomeDirectory(old_home);
+    Cvar_Set("dedicated", dedicated ? "1" : "0");
+    ge = old_game;
+    sv.state = old_state;
+    memcpy(cl.groups, old_groups, sizeof(old_groups));
+    cl.group_last = last;
+    cl.group_last_ms = last_ms;
 }
 #endif
 
