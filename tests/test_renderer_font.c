@@ -5,9 +5,11 @@ refImport_t ri;
 struct render_globals tr;
 static rect_t font_test_scene;
 static bool font_test_enabled;
+static cstring_t font_test_scale = "1.0";
 
 static cstring_t font_test_cvar(cstring_t name, cstring_t fallback) {
     if (!strcmp(name, "r_font_lowres_sharp")) return font_test_enabled ? "1" : "0";
+    if (!strcmp(name, "r_font_scale")) return font_test_scale;
     return fallback;
 }
 
@@ -16,6 +18,23 @@ rect_t R_UISceneRect(void) { return font_test_scene; }
 /* Include production helpers so the test exercises the renderer's thresholds
  * and coordinate conversion without requiring a GL context or font asset. */
 #include "renderer/r_font.c"
+
+TEST(renderer_font, font_scale_uses_finite_value_and_clamps_to_supported_range) {
+    cstring_t (*saved_cvar)(cstring_t, cstring_t) = ri.CvarString;
+
+    ri.CvarString = font_test_cvar;
+    font_test_scale = "1.25";
+    T_FEQ(R_FontScale(), 1.25f, 0.0001f);
+    font_test_scale = "0.1";
+    T_FEQ(R_FontScale(), 0.5f, 0.0001f);
+    font_test_scale = "4.0";
+    T_FEQ(R_FontScale(), 2.0f, 0.0001f);
+    font_test_scale = "nan";
+    T_FEQ(R_FontScale(), 1.0f, 0.0001f);
+
+    ri.CvarString = saved_cvar;
+    font_test_scale = "1.0";
+}
 
 TEST(renderer_font, low_resolution_anchor_snapping_uses_drawable_pixel_scale) {
     size2_t saved_size = tr.drawableSize;

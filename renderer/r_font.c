@@ -191,45 +191,48 @@ void R_ShutdownFonts(void) {
     }
 }
 
+static float R_FontScale(void) {
+    float scale = ri.CvarString ? (float)atof(ri.CvarString("r_font_scale", "1.0")) : 1.0f;
+    if (!isfinite(scale)) return 1.0f;
+    if (scale < 0.5f) return 0.5f;
+    if (scale > 2.0f) return 2.0f;
+    return scale;
+}
+
 float R_GetFontWidth(font_t *font, cstring_t text) {
     float x = 0;
+    float const scale = R_FontScale();
     cstring_t p = text;
     unsigned codepoint;
     while (*p) {
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet(font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        x += INV_SCALE_X(g->xadvance);
+        x += INV_SCALE_X(g->xadvance) * scale;
     }
     return x;
 }
 
 
-static float R_FontScale(void) {
-    float scale = ri.CvarString ? (float)atof(ri.CvarString("r_font_scale", "1.0")) : 1.0f;
-    if (!isfinite(scale)) return 1.0f;
-    return CLAMP(scale, 0.5f, 2.0f);
-}
-
 float R_GetFontHeight(font_t *font) {
     return FONT_SCALE * INV_SCALE_Y(font->height) * R_FontScale();
 }
 
-bool will_word_fit(cstring_t text, float width, font_t const *font) {
+bool will_word_fit(cstring_t text, float width, font_t const *font, float scale) {
     cstring_t p = text;
     for (; *p && !isspace(*p) && *p != '|';) {
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        width -= INV_SCALE_X(g->xadvance) * R_FontScale();
+        width -= INV_SCALE_X(g->xadvance) * scale;
     }
     for (; *p && isspace(*p) && *p != '\n';) {
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        width -= INV_SCALE_X(g->xadvance) * R_FontScale();
+        width -= INV_SCALE_X(g->xadvance) * scale;
     }
     /* Measurement and drawing subtract the same advances in different orders; tolerate sub-pixel residue. */
     return R_TextFitsWidth(width);
@@ -418,7 +421,7 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
             p += 10;
             continue;
         }
-        if ((arg->flags & DRAW_WORD_WRAP) && cursor.x > pos.x && !will_word_fit(p, arg->textWidth - (cursor.x - pos.x), arg->font)) {
+        if ((arg->flags & DRAW_WORD_WRAP) && cursor.x > pos.x && !will_word_fit(p, arg->textWidth - (cursor.x - pos.x), arg->font, font_scale)) {
             cursor.x = pos.x;
             cursor.y += line_advance;
             max_cursor_y = MAX(max_cursor_y, cursor.y);
