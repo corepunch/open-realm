@@ -165,7 +165,9 @@ void UI_LoadHudInfoPanel(void) {
          * icons chained left-to-right with a 0.001 gap. */
         UI_InitFrame(&hud.buff_label, FT_STRING);
         snprintf(hud.buff_label.Name, sizeof(hud.buff_label.Name), "SmashBuffStatusBar");
-        UI_SetSize(&hud.buff_label, 0.035f, 0.010f);
+        /* Let the client measure this localized label with its active font
+         * scale; the buff icons are chained from the label's right edge. */
+        UI_SetSize(&hud.buff_label, 0.0f, 0.010f);
         UI_SetPoint(&hud.buff_label, FRAMEPOINT_BOTTOMLEFT, hud.simple.SimpleInfoPanelUnitDetail,
                     FRAMEPOINT_BOTTOMLEFT, 0.030f, 0.003f);
         hud.buff_label.Font.Size = 0.010f;

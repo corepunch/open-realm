@@ -2386,6 +2386,42 @@ TEST(net, layout_text_length_uses_space_advance_for_implicit_width) {
     T_FEQ(rect->w, 0.060f, 0.001f);
 }
 
+TEST(net, layout_unbounded_status_label_uses_measured_text_width) {
+    uint8_t buf[256];
+    sizeBuf_t sb = make_msg_buf(buf, sizeof(buf));
+    uiFrame_t empty = {0}, frame = {0};
+    uiLabel_t label = {0};
+    rect_t const *rect;
+
+    frame.number = 1;
+    frame.flags.type = FT_STRING;
+    frame.text = "Status:";
+    frame.size.height = 0.010f;
+    frame.points.x[FPP_MIN].used = 1;
+    frame.points.x[FPP_MIN].targetPos = FPP_MIN;
+    frame.points.x[FPP_MIN].relativeTo = 0;
+    frame.points.y[FPP_MIN].used = 1;
+    frame.points.y[FPP_MIN].targetPos = FPP_MIN;
+    frame.points.y[FPP_MIN].relativeTo = 0;
+
+    test_client_stubs_init();
+    re.GetTextSize = text_length_mock_size;
+    MSG_WriteByte(&sb, LAYER_CONSOLE);
+    MSG_WriteDeltaUIFrame(&sb, &empty, &frame, true);
+    MSG_WriteByte(&sb, sizeof(label));
+    MSG_Write(&sb, &label, sizeof(label));
+    MSG_WriteLong(&sb, 0);
+    MSG_WriteShort(&sb, 0);
+    sb.readcount = 0;
+
+    CL_ParseLayout(&sb);
+    T_NOT_NULL(cl.layout[LAYER_CONSOLE]);
+    SCR_Clear(cl.layout[LAYER_CONSOLE]);
+    rect = SCR_LayoutRect(SCR_Frame(1));
+    T_NOT_NULL(rect);
+    T_FEQ(rect->w, 0.018f, 0.001f);
+}
+
 TEST(net, layout_structural_frame_sizes_to_measured_text) {
     uint8_t buf[512];
     sizeBuf_t sb = make_msg_buf(buf, sizeof(buf));
