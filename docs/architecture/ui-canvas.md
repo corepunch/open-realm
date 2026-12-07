@@ -125,6 +125,12 @@ detail that is absent from very small physical glyphs; further readability
 improvements may require different font hinting or size and should be evaluated
 separately rather than changing UI art filtering.
 
+`r_font_scale` is an archived client cvar, default `1.0`, clamped to `0.5..2.0`.
+It scales glyph geometry, advances, wrapping measurements, and line height at
+the renderer text boundary, so the value can change live and applies uniformly
+to game-authored and FDF-authored text. UI frames keep their authored bounds;
+larger text can therefore wrap or clip in fixed-size controls.
+
 ## Verification
 
 - `tests/test_ui_canvas.c`: resolver matrix for all policies and aspects; renderer keeps the pushed scene and rejects empty rects.
