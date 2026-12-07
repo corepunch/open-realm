@@ -10,6 +10,9 @@
 #include "hud_local.h"
 #include "hud_utils.h"
 #include "../skills/s_skills.h"
+#ifdef BZ_TESTS
+#include "shared/test.h"
+#endif
 
 #define INVENTORY_CHARGE_FONT_SIZE 10
 #define DAMAGE_TOOLTIP_TIP_SIZE 256 // bytes; fits one localized label with color codes and NUL for tooltip formatting
@@ -81,6 +84,46 @@ static void InitStatusWrapper(frameDef_t *frame, float x, float y, float width, 
     UI_SetPoint(frame, FRAMEPOINT_TOPLEFT, hud.simple.SimpleInfoPanelUnitDetail,
                 FRAMEPOINT_TOPLEFT, x, y);
 }
+
+static void InitBuffStatusLabel(frameDef_t *frame, frameDef_t *unit_detail) {
+    UI_InitFrame(frame, FT_STRING);
+    snprintf(frame->Name, sizeof(frame->Name), "SmashBuffStatusBar");
+    UI_SetSize(frame, 0.0f, 0.010f);
+    UI_SetPoint(frame, FRAMEPOINT_BOTTOMLEFT, unit_detail,
+                FRAMEPOINT_BOTTOMLEFT, 0.030f, 0.003f);
+    frame->Font.Size = 0.010f;
+    frame->Font.Index = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
+    frame->Font.Justification.Horizontal = FONT_JUSTIFYLEFT;
+    frame->Font.Justification.Vertical = FONT_JUSTIFYMIDDLE;
+    UI_SetText(frame, "%s", UI_GetString("COLON_STATUS"));
+}
+
+#ifdef BZ_TESTS
+static int buff_status_label_test_font(cstring_t name, uint32_t size) {
+    (void)name;
+    (void)size;
+    return 1;
+}
+
+TEST(wc3_info_panel, buff_status_label_serializes_without_fixed_width) {
+    int (*saved_font_index)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    frameDef_t unit_detail = {0}, label;
+    uiFrame_t wire = {0};
+    uint8_t typedata[128] = {0};
+    char textbuf[128] = {0};
+
+    game_test_media.FontIndex = buff_status_label_test_font;
+    UI_InitFrame(&unit_detail, FT_SIMPLEFRAME);
+    InitBuffStatusLabel(&label, &unit_detail);
+    UI_ResetFrameWriteList();
+    T_ASSERT(UI_BuildFrameForWrite(&label, &wire, typedata, sizeof(typedata),
+                                   textbuf, sizeof(textbuf)));
+    T_EQ(wire.flags.type, FT_STRING);
+    T_FEQ(wire.size.width, 0.0f, 0.0001f);
+    T_EQ(wire.textLength, 0u);
+    game_test_media.FontIndex = saved_font_index;
+}
+#endif
 
 void UI_LoadHudInfoPanel(void) {
     bool global_strings_loaded;
@@ -163,18 +206,9 @@ void UI_LoadHudInfoPanel(void) {
          * retail SimpleInfoPanel FDF.  Keep its geometry relative to the retail
          * unit-detail frame: label at BOTTOMLEFT + (0.03, 0.003), then 0.015
          * icons chained left-to-right with a 0.001 gap. */
-        UI_InitFrame(&hud.buff_label, FT_STRING);
-        snprintf(hud.buff_label.Name, sizeof(hud.buff_label.Name), "SmashBuffStatusBar");
-        /* Let the client measure this localized label with its active font
-         * scale; the buff icons are chained from the label's right edge. */
-        UI_SetSize(&hud.buff_label, 0.0f, 0.010f);
-        UI_SetPoint(&hud.buff_label, FRAMEPOINT_BOTTOMLEFT, hud.simple.SimpleInfoPanelUnitDetail,
-                    FRAMEPOINT_BOTTOMLEFT, 0.030f, 0.003f);
-        hud.buff_label.Font.Size = 0.010f;
-        hud.buff_label.Font.Index = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), HUD_FONT_SIZE);
-        hud.buff_label.Font.Justification.Horizontal = FONT_JUSTIFYLEFT;
-        hud.buff_label.Font.Justification.Vertical = FONT_JUSTIFYMIDDLE;
-        UI_SetText(&hud.buff_label, "%s", UI_GetString("COLON_STATUS"));
+        /* This runtime label must follow the localized text and active font scale;
+         * buff icons chain from its measured right edge. */
+        InitBuffStatusLabel(&hud.buff_label, hud.simple.SimpleInfoPanelUnitDetail);
 
         FOR_LOOP(i, MAX_UNIT_STATUSES) {
             UI_InitFrame(&hud.buff_icon[i], FT_SIMPLEFRAME);
