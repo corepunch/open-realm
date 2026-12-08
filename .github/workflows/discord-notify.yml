@@ -1,17 +1,21 @@
 name: Discord Notify
 
 on:
-  # pull_request_target (not pull_request) so fork PRs still see
-  # DISCORD_WEBHOOK_URL. Safe: this job never checks out code.
-  pull_request_target:
-    types: [opened, ready_for_review]
+  workflow_run:
+    workflows: ["Discord PR event"]
+    types: [completed]
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
         description: 'Published release tag to announce (manual catch-up; posts again if repeated)'
-        required: true
+        required: false
+        type: string
+
+      pr_number:
+        description: 'Missed PR number to announce (use instead of release_tag)'
+        required: false
         type: string
 
 permissions:
@@ -19,44 +23,64 @@ permissions:
 
 jobs:
   notify:
-    # Drafts announce once, when marked ready; bot PRs never post.
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/discord-pr-event.yml' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.display_title != 'Skip' &&
+       github.event.workflow_run.run_attempt == 1) ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && inputs.release_tag == '')
+    permissions:
+      pull-requests: read
     runs-on: ubuntu-latest
     steps:
       - name: Post compact title card
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_AVATAR: ${{ github.event.pull_request.user.avatar_url }}
-          PR_AUTHOR_URL: ${{ github.event.pull_request.user.html_url }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
-          if [ -z "$DISCORD_WEBHOOK_URL" ]; then echo "DISCORD_WEBHOOK_URL not set, skipping."; exit 0; fi
-          TITLE="#$PR_NUMBER: $PR_TITLE"; URL="$PR_URL"
+          set -o pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            PR_NUMBER=$(jq -er '.workflow_run.display_title | capture("^PR (?<number>[1-9][0-9]*)$").number' "$GITHUB_EVENT_PATH")
+          fi
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > pr.json
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              .head.repo.id == $event[0].workflow_run.head_repository.id and
+              .head.ref == $event[0].workflow_run.head_branch' pr.json > /dev/null
+          fi
+          if ! jq -e '.draft == false and .user.type != "Bot"' pr.json > /dev/null; then exit 0; fi
+          if [[ -z "$DISCORD_WEBHOOK_URL" ]]; then
+            echo '::error::DISCORD_WEBHOOK_URL is not set; PR announcement cannot be sent.'
+            exit 1
+          fi
           # Summary: first paragraph of the body (headings, comments and the
           # Claude Code footer dropped), cut at a word boundary to ~200 chars.
-          jq -n --arg author "$PR_AUTHOR" --arg avatar "$PR_AVATAR" --arg author_url "$PR_AUTHOR_URL" --arg title "$TITLE" --arg url "$URL" --arg body "$PR_BODY" \
-            '($body | gsub("<!--[\\s\\S]*?-->"; "") | gsub("\r"; "") | split("\n\n")
+          jq '
+            .user.login as $author | .user.avatar_url as $avatar | .user.html_url as $author_url
+            | ("#" + (.number | tostring) + ": " + .title) as $title | .html_url as $url
+            | (.body // "" | gsub("<!--[\\s\\S]*?-->"; "") | gsub("\r"; "") | split("\n\n")
               | map(split("\n") | map(select(test("^\\s*#|Generated with \\[Claude") | not) | sub("^\\s*[-*]\\s+"; ""))
                     | join(" ") | gsub("\\s+"; " ") | sub("^ | $"; ""; "g"))
               | map(select(length > 0)) | first // ""
               | if length > 200 then (.[0:200] | sub(" \\S*$"; "")) + "…" else . end) as $summary
             | {embeds: [{author: {name: $author, url: $author_url, icon_url: $avatar}, title: ($title | .[0:256]), url: $url, color: 3066993}
-                + (if $summary == "" then {} else {description: $summary} end)], allowed_mentions: {parse: []}}' \
+                + (if $summary == "" then {} else {description: $summary} end)], allowed_mentions: {parse: []}}' pr.json \
             | curl -sS --fail-with-body --connect-timeout 10 --max-time 30 \
                 -X POST -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"
 
   notify-release:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && (inputs.pr_number == '' || inputs.release_tag != ''))
     runs-on: ubuntu-latest
     steps:
       - name: Post published release card
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ inputs.pr_number }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
@@ -64,6 +88,10 @@ jobs:
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = 'workflow_dispatch' ]; then
+            if [[ -z "$RELEASE_TAG" || -n "$PR_NUMBER" ]]; then
+              echo '::error::Specify exactly one release tag or PR number.'
+              exit 1
+            fi
             TAG_PATH=$(jq -rn --arg tag "$RELEASE_TAG" '$tag | @uri')
             gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_PATH" > release.json
           else

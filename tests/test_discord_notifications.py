@@ -34,9 +34,9 @@ class DiscordNotificationTests(unittest.TestCase):
         self.event_path = self.root / "event.json"
         self.api_call = self.root / "api-call.txt"
 
-    def execute(self, script, release=None, event="release", **overrides):
+    def execute(self, script, release=None, event="release", payload=None, **overrides):
         release = RELEASE if release is None else release
-        self.event_path.write_text(json.dumps({"release": release}))
+        self.event_path.write_text(json.dumps(payload or {"release": release}))
         environment = dict(os.environ, DISCORD_WEBHOOK_URL="https://example.invalid/webhook",
                            GITHUB_EVENT_NAME=event, GITHUB_EVENT_PATH=str(self.event_path),
                            GITHUB_REPOSITORY="corepunch/open-realm", GH_TOKEN="fixture-token",
@@ -104,14 +104,29 @@ gh() { printf '%s\\n' "$*" > "$TEST_API_CALL"; printf '%s' "$FAKE_RELEASE_JSON";
         self.assertFalse((self.root / "injected").exists())
 
     def test_existing_pr_card_retains_summary_and_author_row(self):
-        card = self.card(self.execute(SCRIPTS[0], PR_NUMBER="572", PR_TITLE='Fix "release" notifications',
-                                     PR_URL="https://github.com/corepunch/open-realm/pull/572",
-                                     PR_AUTHOR="corepunch", PR_AVATAR=RELEASE["author"]["avatar_url"],
-                                     PR_AUTHOR_URL=RELEASE["author"]["html_url"],
-                                     PR_BODY="# Summary\n\nPost new releases.\n\nDetails."))
+        pr = dict(number=572, title='Fix "release" notifications', draft=False,
+                  head={"repo": {"id": 123}, "ref": "topic"},
+                  user=dict(RELEASE["author"], type="User"), html_url="https://example.test/pr",
+                  body="# Summary\n\nPost new releases.\n\nDetails.")
+        run = dict(display_title="PR 572", head_repository={"id": 123}, head_branch="topic")
+
+        def execute():
+            return self.execute(SCRIPTS[0], event="workflow_run", payload={"workflow_run": run},
+                                FAKE_RELEASE_JSON=json.dumps(pr))
+
+        card = self.card(execute())
+        self.assertEqual(self.api_call.read_text().strip(), "api repos/corepunch/open-realm/pulls/572")
         self.assertEqual(card["title"], '#572: Fix "release" notifications')
         self.assertEqual(card["author"]["name"], "corepunch")
         self.assertEqual(card["description"], "Post new releases.")
+        pr["draft"] = True
+        self.assertEqual(execute().stdout, "")
+        pr["draft"] = False
+        pr["user"]["type"] = "Bot"
+        self.assertEqual(execute().stdout, "")
+        run["head_repository"]["id"] = 456
+        self.assertNotEqual(execute().returncode, 0)
+
 
 
 if __name__ == "__main__":

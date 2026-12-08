@@ -1,0 +1,15 @@
+name: Discord PR event
+run-name: ${{ (github.event.pull_request.draft || github.event.pull_request.user.type == 'Bot') && 'Skip' || format('PR {0}', github.event.number) }}
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  eligible:
+    if: github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR is ready for announcement"

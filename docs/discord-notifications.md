@@ -1,7 +1,7 @@
 # Discord notifications
 
 [Discord Notify](https://github.com/corepunch/open-realm/blob/main/.github/workflows/discord-notify.yml) posts concise webhook embeds for
-new PRs and published releases. PRs use `pull_request_target`, types `opened` and
+new PRs and published releases. PRs use `pull_request`, types `opened` and
 `ready_for_review`. Draft PRs post only when marked ready; bot PRs never post.
 Releases use `release`, type `published`, including published prereleases. Draft
 release creation, edits, PR reopen/close/merge and issue events post nothing. This workflow is the
@@ -9,10 +9,11 @@ only Discord integration: do not add a repository webhook pointing at Discord's 
 endpoint, or every PR is announced twice. The destination comes from the
 `DISCORD_WEBHOOK_URL` repository secret.
 
-Pull requests trigger on `pull_request_target`, not `pull_request`, so fork PRs still see the
-secret. This stays safe only because the notification workflow never checks out
-code: event/API title, URL, author and body strings are only jq data. Do not add
-a checkout step. Fixture tests run in the separate, unprivileged `CI` workflow.
+The PR event workflow runs without permissions or secrets needed for delivery.
+When it completes, the default-branch notification workflow reads the PR from
+the GitHub API and checks the source repository and branch against the event.
+Neither workflow checks out PR code. Fork contributions may need the usual
+Actions approval before their event workflow runs.
 
 Both cards put the author on its own row with login, profile URL and avatar.
 PR titles are `#{number}: {title}` linked to the PR, with a green border and the
@@ -36,8 +37,8 @@ The manual job fetches that tag from this repository with a read-only GitHub
 token and rejects draft/unpublished releases. Use the workflow deployed on
 `main`. Repeating a successful manual run posts another card; edits to release
 notes do not repost automatically. Verify the previous job result before retrying.
-Release delivery fails on a missing webhook or failed HTTP request; existing PR
-notifications retain their skip behavior when the secret is absent.
+To announce a missed PR, supply `-f pr_number=NUMBER` in place of the release
+tag. Both jobs report missing webhooks and failed HTTP requests.
 
 ### Offline validation
 
