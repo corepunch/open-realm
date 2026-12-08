@@ -2083,6 +2083,38 @@ static void G_CheatSetTimeOfDay(edict_t *clent, bool daytime) {
     G_CheatPrintf(clent, "WC3: time of day set to %s", daytime ? "day" : "night");
 }
 
+CLIENTCOMMAND(Reveal) {
+    uint32_t duration = 60u * 60u;
+    uint32_t player;
+
+    if (!G_CheatsEnabled()) {
+        G_CheatPrintf(clent, "WC3: cheats are disabled; set sv_cheats 1");
+        return;
+    }
+    if (!clent || !clent->client) return;
+    if (argc > 2 || (argc == 2 && (!G_DebugIsNumber(argv[1]) || argv[1][0] == '-'))) {
+        G_CheatPrintf(clent, "WC3: usage: reveal [duration-seconds]");
+        return;
+    }
+    if (argc == 2) {
+        unsigned long parsed = strtoul(argv[1], NULL, 10);
+        if (!parsed || parsed > UINT32_MAX / 1000u) {
+            G_CheatPrintf(clent, "WC3: reveal duration must be a positive number of seconds");
+            return;
+        }
+        duration = (uint32_t)parsed;
+    }
+    if (duration > (UINT32_MAX - G_Time()) / 1000u) {
+        G_CheatPrintf(clent, "WC3: reveal duration is too long for the current game clock");
+        return;
+    }
+
+    player = clent->client->ps.number;
+    G_FowRevealEntireMapTimed(player, (float)duration);
+    G_CheatPrintf(clent, "WC3: revealed the map for player %u for %u game-time second%s",
+            (unsigned)player, duration, duration == 1 ? "" : "s");
+}
+
 CLIENTCOMMAND(Day) {
     (void)argc; (void)argv;
     G_CheatSetTimeOfDay(clent, true);
@@ -3469,6 +3501,7 @@ clientCommand_t clientCommands[] = {
     { "lose", CMD_Lose },
     { "day", CMD_Day },
     { "night", CMD_Night },
+    { "reveal", CMD_Reveal },
     { "instant", CMD_Instant },
     { "warpten", CMD_InstantBuild },
     { "button", CMD_Button },

@@ -139,6 +139,15 @@ lose
 
 Both require `sv_cheats 1`. They intentionally use the same authoritative player-removal/result transition as JASS `RemovePlayer`: `win` records `PLAYER_GAME_RESULT_VICTORY` and publishes `EVENT_PLAYER_VICTORY`, while `lose` records `PLAYER_GAME_RESULT_DEFEAT` and publishes `EVENT_PLAYER_DEFEAT`. Existing map result triggers, ending cinematics, pause-aware result-event draining, and the normal campaign/result dialog continuation therefore remain in control; the cheats do not directly switch maps or force a UI screen. Repeating either command after the player has already been removed is a no-op, matching `RemovePlayer` idempotence.
 
+The `reveal` cheat temporarily reveals the entire map to the issuing player. Its duration is a positive whole number of game-time seconds and defaults to one hour:
+
+```
+reveal          # one game-time hour
+reveal 300      # five game-time minutes
+```
+
+The reveal uses the normal player-local full-map fog path. Repeating the command extends an active reveal when the new deadline is later; it does not shorten one. Explored terrain remains explored after temporary visibility expires.
+
 Campaign quest/script debugging uses several related command families, all gated by `sv_cheats 1`. Their diagnostic/result lines are written both to stderr and to the issuing player's in-game console, so `quest list`, `trigger list`, `objective list`, and `cinematic list` are usable without watching the launch terminal:
 
 For JASS group-lifetime diagnostics, `wc3_group_debug 1` records each live group's creator, nested JASS call path, and trigger ordinal in a non-persistent growable side table. The group registry itself grows past the old 1024-handle ceiling and prints `WC3_GROUP_DEBUG grow ...` at each pointer-table expansion; if allocation genuinely fails, the engine prints grouped `WC3_GROUP_DEBUG chain` summaries with live/allocated/freed/outstanding counts. Use these to find pathological retention without adding map-specific cleanup rules.

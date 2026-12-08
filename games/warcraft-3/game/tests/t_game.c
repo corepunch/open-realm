@@ -554,6 +554,24 @@ TEST(wc3_game, instant_build_cheat_is_per_player_and_toggleable) {
     gi.CvarString = old_cvar;
 }
 
+TEST(wc3_game, reveal_cheat_defaults_to_one_game_time_hour_and_accepts_seconds) {
+    cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
+    cstring_t default_duration[] = { "reveal" };
+    cstring_t custom_duration[] = { "reveal", "7200" };
+
+    setup_test_world();
+    game.clients[0].connected = true;
+    gi.CvarString = give_resources_cheat_cvar;
+
+    G_ClientCommand(&g_edicts[0], 1, default_duration);
+    T_EQ(level.fow.omniscience_until[0], G_Time() + 60u * 60u * 1000u);
+
+    G_ClientCommand(&g_edicts[0], 2, custom_duration);
+    T_EQ(level.fow.omniscience_until[0], G_Time() + 2u * 60u * 60u * 1000u);
+
+    gi.CvarString = old_cvar;
+}
+
 
 TEST(wc3_game, instant_kill_cheat_is_per_player_and_toggleable) {
     cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
