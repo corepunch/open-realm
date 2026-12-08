@@ -1446,6 +1446,7 @@ void CL_Init(void) {
 
     CON_Init();
     Cvar_Get("ui_skip_transitions", "0", CVAR_ARCHIVE);
+    Cvar_Get("r_font_scale", "1.0", CVAR_ARCHIVE | CVAR_UI);
     CL_InitInput();
 
     CL_SetMenuBindings();

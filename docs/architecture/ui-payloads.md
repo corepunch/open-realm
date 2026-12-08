@@ -265,6 +265,10 @@ visible text. Keep the measurement string presentation-only: gameplay state rema
 only resolves renderer-dependent geometry. A newline-separated block is the right measurement shape for several visible lines:
 `R_GetTextSize()` returns the widest rendered line, not `strlen`.
 
+For a runtime `FT_STRING`/`FT_TEXT` label whose width should follow its actual localized text and active font scale, leave
+`size.width` at zero and keep `textLength` zero. The client then uses `R_GetTextSize()` for the natural width. A nonzero
+`textLength` with zero width intentionally uses a space-advance estimate instead, for frames that reserve authored text capacity.
+
 ## Key Files
 
 | File | Responsibility |

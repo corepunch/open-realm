@@ -191,39 +191,48 @@ void R_ShutdownFonts(void) {
     }
 }
 
+static float R_FontScale(void) {
+    float scale = ri.CvarString ? (float)atof(ri.CvarString("r_font_scale", "1.0")) : 1.0f;
+    if (!isfinite(scale)) return 1.0f;
+    if (scale < 0.5f) return 0.5f;
+    if (scale > 2.0f) return 2.0f;
+    return scale;
+}
+
 float R_GetFontWidth(font_t *font, cstring_t text) {
     float x = 0;
+    float const scale = R_FontScale();
     cstring_t p = text;
     unsigned codepoint;
     while (*p) {
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet(font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        x += INV_SCALE_X(g->xadvance);
+        x += INV_SCALE_X(g->xadvance) * scale;
     }
     return x;
 }
 
 
 float R_GetFontHeight(font_t *font) {
-    return FONT_SCALE * INV_SCALE_Y(font->height);
+    return FONT_SCALE * INV_SCALE_Y(font->height) * R_FontScale();
 }
 
-bool will_word_fit(cstring_t text, float width, font_t const *font) {
+bool will_word_fit(cstring_t text, float width, font_t const *font, float scale) {
     cstring_t p = text;
     for (; *p && !isspace(*p) && *p != '|';) {
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        width -= INV_SCALE_X(g->xadvance);
+        width -= INV_SCALE_X(g->xadvance) * scale;
     }
     for (; *p && isspace(*p) && *p != '\n';) {
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        width -= INV_SCALE_X(g->xadvance);
+        width -= INV_SCALE_X(g->xadvance) * scale;
     }
     /* Measurement and drawing subtract the same advances in different orders; tolerate sub-pixel residue. */
     return R_TextFitsWidth(width);
@@ -277,12 +286,12 @@ static vec2_t R_SnapTextAnchor(vec2_t pos) {
     return pos;
 }
 
-static rect_t get_screenrect(vec2_t const *cursor, stbtt_bakedchar *g) {
+static rect_t get_screenrect(vec2_t const *cursor, stbtt_bakedchar *g, float scale) {
     rect_t const screen = {
-        .x = cursor->x + INV_SCALE_X(g->xoff),
-        .y = cursor->y + INV_SCALE_Y(g->yoff),
-        .w = INV_SCALE_X(g->x1 - g->x0),
-        .h = INV_SCALE_Y(g->y1 - g->y0),
+        .x = cursor->x + INV_SCALE_X(g->xoff) * scale,
+        .y = cursor->y + INV_SCALE_Y(g->yoff) * scale,
+        .w = INV_SCALE_X(g->x1 - g->x0) * scale,
+        .h = INV_SCALE_Y(g->y1 - g->y0) * scale,
     };
     return screen;
 }
@@ -336,7 +345,8 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
     }
     color32_t color = arg->color;
     vec2_t cursor = pos;
-    vec2_t linesize = MAKE(vec2_t, 0.5f * arg->font->size / UI_FONT_COORD_SCALE, 0.5f * arg->font->size / UI_FONT_COORD_SCALE * UI_PIXEL_ASPECT);
+    float const font_scale = R_FontScale();
+    vec2_t linesize = MAKE(vec2_t, 0.5f * arg->font->size / UI_FONT_COORD_SCALE * font_scale, 0.5f * arg->font->size / UI_FONT_COORD_SCALE * UI_PIXEL_ASPECT * font_scale);
     float line_height = R_GetFontHeight((font_t *)arg->font);
     float line_advance = line_height * (arg->lineHeight > 0 ? arg->lineHeight : 1.0f);
     float max_cursor_x = pos.x;
@@ -411,7 +421,7 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
             p += 10;
             continue;
         }
-        if ((arg->flags & DRAW_WORD_WRAP) && cursor.x > pos.x && !will_word_fit(p, arg->textWidth - (cursor.x - pos.x), arg->font)) {
+        if ((arg->flags & DRAW_WORD_WRAP) && cursor.x > pos.x && !will_word_fit(p, arg->textWidth - (cursor.x - pos.x), arg->font, font_scale)) {
             cursor.x = pos.x;
             cursor.y += line_advance;
             max_cursor_y = MAX(max_cursor_y, cursor.y);
@@ -424,10 +434,10 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
             float const w = set->image->width;
             float const h = set->image->height;
             rect_t const uv_rect = get_uvrect(g, h, w);
-            rect_t const screen = get_screenrect(&cursor, g);
+            rect_t const screen = get_screenrect(&cursor, g, font_scale);
             add_text_glyph(batch, arg, set->image, &screen, &uv_rect, color);
         }
-        cursor.x += INV_SCALE_X(g->xadvance);
+        cursor.x += INV_SCALE_X(g->xadvance) * font_scale;
         max_cursor_x = MAX(max_cursor_x, cursor.x);
         max_cursor_y = MAX(max_cursor_y, cursor.y);
     }
