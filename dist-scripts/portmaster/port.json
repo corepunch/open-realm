@@ -1,5 +1,5 @@
 {
-    "version": 2,
+    "version": 4,
     "name": "open-realm-wc3.zip",
     "items": [
         "open-realm-wc3.sh",
@@ -9,7 +9,7 @@
     "attr": {
         "title": "OpenRealm WC3",
         "desc": "OpenRealm WC3 is an open-source implementation of Warcraft III that uses SDL2 and runs on Windows, Linux, and macOS.",
-        "inst": "",
+        "inst": "Copy legally owned Warcraft III ISO files into gamefiles/ for automatic import, or place extracted 1.29 game data in gamefiles/warcraft-3/.",
         "genres": [
             "strategy"
         ],
@@ -22,6 +22,7 @@
         "reqs": [],
         "arch": [
             "aarch64"
-        ]
+        ],
+        "min_glibc": "2.35"
     }
 }

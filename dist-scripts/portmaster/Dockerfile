@@ -134,15 +134,18 @@ RUN set -eux; \
         "${PKG_DIR}" \
         "${PKG_DIR}/libs.aarch64" \
         "${PKG_DIR}/ffmpeg.aarch64" \
+        "${PKG_DIR}/tools" \
         "${PKG_DIR}/gamefiles/warcraft-3" \
         "${PKG_DIR}/licenses"; \
     \
     # Verify the WC3 PortMaster files exist.
     test -f "${PM_SRC}/open-realm-wc3.sh"; \
-    test -f "${PM_SRC}/openrealm-wc3.gptk2.ini"; \
+    test -f "${PM_SRC}/patchscript.sh"; \
     test -f "${PM_SRC}/port.json"; \
     test -f "${PM_SRC}/gameinfo.xml"; \
     test -f "${PM_SRC}/README.md"; \
+    test -f "${PM_SRC}/screenshot.png"; \
+    test -f "${PM_SRC}/cover.png"; \
     \
     # Top-level PortMaster launcher.
     cp "${PM_SRC}/open-realm-wc3.sh" \
@@ -155,16 +158,17 @@ RUN set -eux; \
     cp "${PM_SRC}/gameinfo.xml" \
        "${PKG_DIR}/gameinfo.xml"; \
     cp "${PM_SRC}/README.md" "${PKG_DIR}/README.md"; \
-    cp "${PM_SRC}/openrealm-wc3.gptk2.ini" \
-       "${PKG_DIR}/openrealm-wc3.gptk2.ini"; \
+    cp "${PM_SRC}/screenshot.png" "${PKG_ROOT}/screenshot.png"; \
+    cp "${PM_SRC}/cover.png" "${PKG_ROOT}/cover.png"; \
     cp "${PM_SRC}/WC3-ISO-IMPORT.md" "${PKG_DIR}/WC3-ISO-IMPORT.md"; \
     \
     # Main ARM64 executable.
     cp /src/release/openwarcraft3.aarch64 \
        "${PKG_DIR}/openwarcraft3.aarch64"; \
     chmod +x "${PKG_DIR}/openwarcraft3.aarch64"; \
-    cp /src/release/isoextract.aarch64 /src/release/wc3setup.aarch64 "${PKG_DIR}/"; \
-    chmod +x "${PKG_DIR}/isoextract.aarch64" "${PKG_DIR}/wc3setup.aarch64"; \
+    cp /src/release/isoextract.aarch64 /src/release/wc3setup.aarch64 "${PKG_DIR}/tools/"; \
+    cp "${PM_SRC}/patchscript.sh" "${PKG_DIR}/tools/patchscript.sh"; \
+    chmod +x "${PKG_DIR}/tools/patchscript.sh" "${PKG_DIR}/tools/isoextract.aarch64" "${PKG_DIR}/tools/wc3setup.aarch64"; \
     \
     # Engine/game shared libraries.
     for lib in /src/release/*.so*; do \
@@ -176,8 +180,11 @@ RUN set -eux; \
     # ffmpeg.${DEVICE_ARCH} to LD_LIBRARY_PATH for the executable and its
     # transitive FFmpeg dependencies.
     if [ "${BUNDLE_FFMPEG_LIBS}" = "1" ]; then \
-        cp -a "${FFMPEG_PREFIX}"/lib/libav*.so* \
-            "${FFMPEG_PREFIX}"/lib/libsw*.so* "${PKG_DIR}/ffmpeg.aarch64/"; \
+        for lib in libavcodec libavformat libavutil libswresample libswscale; do \
+            soname="$(readelf -d "${FFMPEG_PREFIX}/lib/${lib}.so" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')"; \
+            test -n "${soname}"; \
+            cp -L "${FFMPEG_PREFIX}/lib/${soname}" "${PKG_DIR}/ffmpeg.aarch64/${lib}.so"; \
+        done; \
         mkdir -p "${PKG_DIR}/licenses/ffmpeg"; \
         cp /opt/ffmpeg-classic-licenses/COPYING.LGPLv2.1 \
             "${PKG_DIR}/licenses/ffmpeg/"; \
