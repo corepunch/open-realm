@@ -57,7 +57,7 @@ pm_platform_helper "$GAMEDIR/openwarcraft3.${DEVICE_ARCH}"
 
 ./openwarcraft3.${DEVICE_ARCH} -data "$GAMEDATA" \
   +set vid_native 1 +set vid_fullscreen 1 +set r_profile 0 +set r_vsync 0 +set r_render_scale 100 \
-  +set r_unit_shadows 0 +set cl_gamepad_nintendo 1 \
+  +set r_unit_shadows 0 +set r_font_scale 1.25 +set cl_gamepad_nintendo 1 \
   +set wc3_camera_default_distance 1250 +r_cursor 1
 
 pm_finish
