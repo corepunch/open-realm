@@ -1,0 +1,86 @@
+## Notes
+
+OpenRealm is an open-source, Quake 2-style engine written in C that reimplements
+the Warcraft III engine. It is not affiliated with or endorsed by Blizzard
+Entertainment.
+
+You must own Warcraft III and provide its game data. Copy original Reign of
+Chaos ISO files and, optionally, the Frozen Throne ISO directly into
+`ports/open-realm-wc3/gamefiles/`. Launch the port to import them. Importing
+takes several minutes and needs temporary free storage. The importer deletes
+the ISOs only after successful extraction and verification; keep backups if you
+want to retain them.
+
+Alternatively, place legally owned extracted 1.29 game data in
+`ports/open-realm-wc3/gamefiles/warcraft-3/`. This folder should contain
+`War3.mpq`, `War3x.mpq`, `War3Local.mpq`, `War3xLocal.mpq`, and the
+`Maps`, `CustomMapData`, and `Movies` folders.
+
+Import diagnostics are written to `ports/open-realm-wc3/patchlog.txt`; launch
+diagnostics are in `log.txt`.
+
+Thanks to Blizzard for Warcraft III, to the PortMaster team for bringing games
+to handhelds, to CorePunch for starting OpenRealm, and to everyone contributing
+to and testing the PortMaster build. Thanks to my wife for giving me time to
+contribute to OpenRealm.
+
+[OpenRealm source and project information](https://github.com/corepunch/open-realm)
+
+## Controls
+
+| Button | Action |
+|--|--|
+| Left stick | Pan the camera; hold **LB** to pan 5× faster. |
+| **B**, tap | Select a unit or click the focused UI button; select a spell target while targeting. |
+| **B**, hold | Paint-select units inside the white circle. Hold **RT** with A to add or **LT** with A to remove units. |
+| **Y** | Contextual right-click: move, interact, attack, or issue the contextual order. In the radial menu, toggle autocast. |
+| **A** | Cancel the current order or mode, or cancel the radial menu. |
+| **X**, tap | Open the command radial. |
+| **X**, hold | Confirm the focused radial command when released. |
+| Left stick, radial open | Move the radial selection; press **B** to confirm or **A** to cancel. |
+| **RT**, radial open | Show the next command or inventory page. |
+| **RB**, tap | Select visible on-screen units that are not gathering resources. |
+| **RB**, double-tap | Select all visible units on screen, including gatherers. |
+| Right stick up/down | Zoom the camera in/out. |
+| Right-stick click | Reset zoom to the game's default. |
+| **LT** / **RT**, tap | Cycle backward/forward through selected-unit subgroups. |
+| **LT + RT** | Keep only the focused subgroup selected. |
+| **LB**, tap | Enter portrait navigation; use D-pad to choose a unit or friendly spell target. Tap **LB** again to leave. |
+| D-pad up | Set rally points for producing buildings at the cursor. |
+| D-pad left | Cycle through town halls. |
+| D-pad down | Cycle through nearby groups of attacking units. |
+| D-pad right | Jump to the latest alert location. |
+| **RT + D-pad**, tap | Recall control group 1–4. |
+| **RT + D-pad**, hold | Assign the selection to control group 1–4. |
+| **Start + D-pad up/down** | Quick save / quick load. |
+| **Select** | Escape/cancel; also skips many cinematics. |
+| **Start** | Open the in-game main menu. |
+
+The left stick pans the world under the centered cursor. In modal menus it
+moves the pointer instead. Selection follows the game's ownership, visibility,
+and selection-limit rules.
+
+Configuration and save data are stored in the port's `conf/` directory. Use
+the in-game quick save/load controls or save menu.
+
+## Compile
+
+Build the aarch64 PortMaster package from the repository root with Docker
+Buildx and ARM64 emulation enabled:
+
+```sh
+docker run --privileged --rm tonistiigi/binfmt --install arm64
+dist-scripts/portmaster/build.sh
+```
+
+The build uses Ubuntu 22.04, SDL2, GLES3, and bundled FFmpeg libraries. The
+original Warcraft III game data is not included.
+
+## About
+
+- **Game:** Warcraft III: Reign of Chaos and The Frozen Throne
+- **Original developer and publisher:** Blizzard Entertainment
+- **OpenRealm:** CorePunch and Sookyboo
+- **Port / compatibility project:** [OpenRealm](https://github.com/corepunch/open-realm)
+- **Project license:** MIT; see `licenses/open-realm-LICENSE.txt`
+- **Game data:** Not included; provide data from a copy you legally own

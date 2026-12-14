@@ -174,17 +174,23 @@ class TestImporter(unittest.TestCase):
         installed = mpq([('installed.txt', b'preserve this archive')])
         (data / 'War3.mpq').write_bytes(installed)
         (data / 'War3x.mpq').write_bytes(installed)
-        (data / '.portmaster-iso-import-v1').touch()
+        (data / '.portmaster-iso-import-v2').write_text('stale marker\n')
         setup = mpq([('War3x.mpq', self.expansion())])
         movie = b'RIFF classic movie payload'
         iso = data.parent / 'expansion.iso'
         iso.write_bytes(iso_with_nested_setup(setup, ('IntroX.mpq', movie)))
-        (self.root / 'isoextract.test').symlink_to(self.iso_tool)
-        (self.root / 'wc3setup.test').symlink_to(self.setup_tool)
-        launcher_path = pathlib.Path(__file__).resolve().parents[1] / 'dist-scripts/portmaster/open-realm-wc3.sh'
-        installer = launcher_path.read_text().split('\ninstall() {', 1)[1].split('\nif ! install;', 1)[0]
-        script = 'GAMEDIR=$1\nDEVICE_ARCH=test\npm_message() { echo "$*"; }\n'
-        proc = self.invoke('bash', '-c', script + 'install() {' + installer + '\ninstall', 'install-test', self.root)
+        package = self.root / 'package'
+        tools = package / 'tools'
+        tools.mkdir(parents=True)
+        (tools / 'isoextract.test').symlink_to(self.iso_tool)
+        (tools / 'wc3setup.test').symlink_to(self.setup_tool)
+        (package / 'gamefiles').symlink_to(data.parent)
+        patchscript = pathlib.Path(__file__).resolve().parents[1] / 'dist-scripts/portmaster/patchscript.sh'
+        installed_script = tools / 'patchscript.sh'
+        installed_script.write_text(patchscript.read_text())
+        proc = subprocess.run(['bash', str(installed_script)], env={
+            **__import__('os').environ, 'DEVICE_ARCH': 'test'
+        }, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual((data / 'Movies' / 'INTROX.MPQ').read_bytes(), movie)
         self.assertEqual((data / 'War3x.mpq').read_bytes(), installed)
