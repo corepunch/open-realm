@@ -53,6 +53,13 @@ names select v3 kits and v3 kits cannot be combined with v1 or v2 kits, so the m
 An older `sbx` with built-in v2 agents cannot compose this kit; upgrade `sbx` and create a new
 sandbox rather than reusing one created from the v2 kit.
 
+The install hook is written for the Debian 13 base of the Codex sandbox, whose preinstalled
+hardened `+dhi` toolchain packages sort above the repository's `+deb13u0+dhi` builds. The hook
+therefore pins only the compiler runtime and `libelf` packages to the repository for its own
+`apt-get install` and passes `--allow-downgrades` and dpkg `--force-confold`, so that `g++` and
+`gdb` resolve without a prompt. Installing `libsdl2-dev` also replaces the base's Python 3.14 with
+Python 3.13. The `retail_tools` path (i386 Wine, Frida's Windows server) is only usable on `amd64`.
+
 Changing the kit selection or its arguments affects sandbox creation. Recreate an
 existing environment with `sbx env rm` followed by `sbx env run` when those values
 change. The recorded Ubuntu 26.04/amd64 versions below describe the environment in
@@ -95,7 +102,9 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y radare2
 ```
 
 The Ubuntu package supplies both commands used by the Warcraft III binary
-inspection workflow:
+inspection workflow. The current Codex sandbox base is Debian 13, which has no
+`radare2` package, so the `openrealm-dev` kit installs the upstream 6.0.7 `.deb`
+(SHA-256 checked, `amd64` and `arm64`) instead:
 
 ```sh
 r2 -v

@@ -51,6 +51,9 @@ capabilities:
           command: |
             set -eu
             export DEBIAN_FRONTEND=noninteractive
+            # The base customises some packaged config files (e.g. util-linux's su); keep them
+            # rather than stopping at dpkg's prompt, which a hook cannot answer.
+            apt_opts='-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
 
             packages="
               build-essential
@@ -62,7 +65,7 @@ capabilities:
               pkg-config
               ca-certificates
               git
-              radare2
+              curl
               xvfb
               xauth
             "
@@ -95,8 +98,35 @@ capabilities:
               "
             fi
 
+            # The sandbox base (Debian 13) ships hardened "+dhi" builds of the compiler runtime
+            # and libelf that sort above the "+deb13u0+dhi" builds in its own DHI apt repository,
+            # so exact-version dependencies (g++ -> gcc, gdb -> libelf) cannot be satisfied.
+            # Prefer the repository's builds of just those packages for this install; the pin
+            # is removed afterwards.
+            cat > /etc/apt/preferences.d/openrealm-dev-install <<'PIN'
+            Package: gcc* cpp* g++* libgcc* libstdc++* libgomp1 libitm1 libatomic1 libasan8 liblsan0 libtsan2 libubsan1 libhwasan0 libcc1-0 libelf1t64 libdw1t64 libdebuginfod*
+            Pin: origin dhi.io
+            Pin-Priority: 1001
+            PIN
+            trap 'rm -f /etc/apt/preferences.d/openrealm-dev-install' EXIT
+
             apt-get update
-            apt-get install -y $packages
+            apt-get install -y --allow-downgrades $apt_opts $packages
+
+            # radare2 is not packaged for Debian 13; install the upstream release package.
+            radare2_version=6.0.7
+            arch="$(dpkg --print-architecture)"
+            case "$arch" in
+              amd64) radare2_sha=b0cfb6eb8a7407eaf00852957a008f64847eea66275e6f4cc9be13d19912769e ;;
+              arm64) radare2_sha=7413f759b499e393a2dc7dc2b3ad8a5ef1e6657bea7426592c5b30420fddd328 ;;
+              *) echo "radare2: unsupported architecture $arch" >&2; exit 1 ;;
+            esac
+            radare2_deb="/tmp/radare2_${radare2_version}_${arch}.deb"
+            curl -fL --retry 3 -o "$radare2_deb" \
+              "https://github.com/radareorg/radare2/releases/download/${radare2_version}/radare2_${radare2_version}_${arch}.deb"
+            echo "$radare2_sha  $radare2_deb" | sha256sum -c -
+            apt-get install -y $apt_opts "$radare2_deb"
+            rm -f "$radare2_deb"
 
             if [ "${{ kit.args.retail_tools }}" = "1" ]; then
             tools_dir=/opt/openrealm-tools
