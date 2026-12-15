@@ -15,10 +15,13 @@ runtime and development transitive dependencies.
 ## Recreate the sandbox environment
 
 The repository includes a Docker Sandbox environment file at `sbxenv.yaml` and a
-local mixin kit at `tools/docker-sandbox/openrealm-dev/spec.yaml`. Docker Sandbox
-environment files cannot declare APT packages directly, so the environment file
-loads the local kit and the kit installs the package set recorded below when the
-sandbox is created.
+local v3 mixin kit at `tools/docker-sandbox/openrealm-dev/openrealm-dev.yaml`. Docker
+Sandbox environment files cannot declare APT packages directly, so the environment
+file loads the local kit and the kit's `lifecycle@1` install hook installs the package
+set recorded below when the sandbox is created. The kit is declaration-only (no
+`openrealm-dev.dockerfile`), so nothing is baked into an image; adding a Dockerfile
+recipe is the route to moving reusable content out of sandbox creation. Its
+`network-policy@1` `install` phase allows only the hosts the hook downloads from.
 
 From the repository root, review the environment plan and then create or attach to
 the sandbox:
@@ -43,6 +46,12 @@ ordinary build/test sandboxes do not need:
 ```sh
 sbx env run --env-arg retail_tools=1
 ```
+
+`sbxenv.yaml` does not name a workload kit: `agent: codex` selects Docker's built-in Codex
+workload, and the `openrealm-dev` mixin is layered onto it. With a current `sbx`, built-in agent
+names select v3 kits and v3 kits cannot be combined with v1 or v2 kits, so the mixin must be v3.
+An older `sbx` with built-in v2 agents cannot compose this kit; upgrade `sbx` and create a new
+sandbox rather than reusing one created from the v2 kit.
 
 Changing the kit selection or its arguments affects sandbox creation. Recreate an
 existing environment with `sbx env rm` followed by `sbx env run` when those values
@@ -104,7 +113,7 @@ and `libwine:i386` so the 32-bit retail Warcraft III executable can run under
 Wine. It installs OpenJDK 21 for Ghidra and creates `/opt/openrealm-tools` with
 Ghidra 12.1.4 and a Frida virtual environment containing Frida 17.19.0 and
 `frida-tools` 14.10.4. The Ghidra archive and Windows Frida server archive are
-SHA-256 checked in `tools/docker-sandbox/openrealm-dev/spec.yaml` before use.
+SHA-256 checked in `tools/docker-sandbox/openrealm-dev/openrealm-dev.yaml` before use.
 
 This install path has not been exercised end to end (the `sbx` CLI was unavailable when it was written);
 verify it the first time it is used and correct package names or release URLs here. The mixin adds these
