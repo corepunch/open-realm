@@ -19,6 +19,10 @@ args:
 workspace: .
 
 kits:
+  # Pinned Codex workload (agent: codex above names it). A bare `codex` resolves to
+  # docker.io/sbx/codex:latest, which can move. The openrealm-dev install hook was
+  # verified against this release; see docs/docker-sandbox-dependencies.md before bumping.
+  - sbx/codex:0.177.4
   - source: ./tools/docker-sandbox/openrealm-dev
     args:
       ffmpeg: "${{ env.args.ffmpeg }}"
