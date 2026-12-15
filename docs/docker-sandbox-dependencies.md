@@ -47,11 +47,25 @@ ordinary build/test sandboxes do not need:
 sbx env run --env-arg retail_tools=1
 ```
 
-`sbxenv.yaml` does not name a workload kit: `agent: codex` selects Docker's built-in Codex
-workload, and the `openrealm-dev` mixin is layered onto it. With a current `sbx`, built-in agent
-names select v3 kits and v3 kits cannot be combined with v1 or v2 kits, so the mixin must be v3.
-An older `sbx` with built-in v2 agents cannot compose this kit; upgrade `sbx` and create a new
-sandbox rather than reusing one created from the v2 kit.
+`agent: codex` selects Docker's built-in Codex workload, and the `openrealm-dev` mixin is layered
+onto it. With a current `sbx`, built-in agent names select v3 kits and v3 kits cannot be combined
+with v1 or v2 kits, so the mixin must be v3. An older `sbx` with built-in v2 agents cannot compose
+this kit; upgrade `sbx` and create a new sandbox rather than reusing one created from the v2 kit.
+
+**Codex workload version.** A bare `codex` resolves to `docker.io/sbx/codex:latest`, which can move
+to a release that needs a newer `sbx` or has different base packages. `sbxenv.yaml` therefore also
+lists the workload as `sbx/codex:0.177.4` under `kits:` (the agent name stays `codex`, the last
+component of the repository name) so every sandbox gets the base the install hook was verified
+against. The hook depends on that base: it is Debian 13, `radare2` is not packaged there, and
+the hook works around version skew between the base's preinstalled packages and its apt repository.
+To move to a newer Codex release:
+
+1. Change the tag in `sbxenv.yaml` (`docker buildx imagetools inspect docker.io/sbx/codex` lists
+   the published tags).
+2. Run the hook against the new image, e.g. `docker run --rm -u root --entrypoint bash
+   docker.io/sbx/codex:<tag> -c '<hook script>'`, or just `sbx env rm` and `sbx env run`, and
+   check `r2 -v`, `g++ --version`, `gdb --version` and `make openwarcraft3`.
+3. Update the tag here and in `sbxenv.yaml` together.
 
 The install hook is written for the Debian 13 base of the Codex sandbox, whose preinstalled
 hardened `+dhi` toolchain packages sort above the repository's `+deb13u0+dhi` builds. The hook
