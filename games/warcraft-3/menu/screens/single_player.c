@@ -10,6 +10,7 @@
 #include "common/campaign_progress.h"
 #include "common/stb_slk.h"
 #include "common/difficulty.h"
+#include <errno.h>
 #include <math.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -780,11 +781,28 @@ static uint32_t SinglePlayer_CampaignEdition(void) {
 
 static void SinglePlayer_LoadCampaignProgress(void) {
     PATHSTR path;
+    wc3CampaignProgressKey_t const openings[] = {
+        { WC3_CAMPAIGN_EDITION_ROC, 0, 0 }, // Tutorial / Prologue01
+        { WC3_CAMPAIGN_EDITION_ROC, 1, 0 }, // Human / Human01
+        { WC3_CAMPAIGN_EDITION_TFT, 0, 0 }, // Night Elf / NightElfX01
+    };
 
     wc3_campaign_progress_init(&campaign_progress);
     path[0] = '\0';
     mi.UserPath(WC3_CAMPAIGN_PROGRESS_FILENAME, path, sizeof(path));
-    if (path[0]) wc3_campaign_progress_load(path, &campaign_progress);
+    if (!path[0] || wc3_campaign_progress_load(path, &campaign_progress) || errno != ENOENT) return;
+
+    // A fresh profile can begin the campaign stories without exposing later missions.
+    FOR_LOOP(i, sizeof(openings) / sizeof(openings[0])) {
+        wc3CampaignProgressKey_t key = openings[i];
+        if (!wc3_campaign_progress_set_campaign(&campaign_progress, key, true) ||
+            !wc3_campaign_progress_set_mission(&campaign_progress, key, true)) {
+            SinglePlayer_Warn("Could not initialize opening campaign progress");
+            return;
+        }
+    }
+    if (!wc3_campaign_progress_save(path, &campaign_progress))
+        SinglePlayer_Warn("Could not save initial campaign progress");
 }
 
 static int32_t SinglePlayer_CampaignProgressIndex(singlePlayerCampaign_t const *campaign) {

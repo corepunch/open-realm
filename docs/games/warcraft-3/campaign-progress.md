@@ -150,12 +150,21 @@ wc3_campaign_visibility all
 wc3_campaign_visibility unlocked
 ```
 
-Default: `all`.
+Default: `unlocked`.
 
 `all` keeps the developer-friendly behavior of showing every parsed campaign and
 map-backed mission regardless of profile progress.
 
-`unlocked` uses authored/persisted availability:
+`unlocked` uses authored/persisted availability. When no progress file exists,
+the selector creates one with only these opening missions available:
+
+- RoC Tutorial mission 0 (Prologue01);
+- RoC Human mission 0 (Human01);
+- TFT Night Elf mission 0 (NightElfX01).
+
+The seed is saved as normal campaign progress, so later authored availability
+changes and mission completions persist in the same file. Existing valid
+progress is loaded unchanged; an invalid existing file is not replaced.
 
 - an explicit `SetCampaignAvailable` value wins when one has been written;
 - otherwise a campaign with `DefaultOpen=1` is shown;
@@ -175,7 +184,7 @@ Rows occupy fixed 0.0315625 slots. The campaign box has ten slots (the height of
 
 Choosing a campaign swaps the backdrop to that campaign's scene and plays its `Birth` camera move; Back from the mission column restores the selector's default-campaign scene with the same move.
 
-The 1.00 `War3.mpq` `CampaignStrings.txt` also predates the later schema: it has no `[Index]`, `Background`, `Cursor`, or `DefaultOpen`, splits missions into `TitleN`/`MissionN`/`FileN`, and names cinematics only by title (`InCinematic`/`OpCinematic`/`EdCinematic`, headers in `[Label]`). The parser maps those to `<Key>In/Op/Ed` movies and the `<Key>Backdrop` skin, printing a console warning for each campaign that falls back. Without `DefaultOpen`, `unlocked` visibility shows nothing until progress exists; the default `all` shows every campaign.
+The 1.00 `War3.mpq` `CampaignStrings.txt` also predates the later schema: it has no `[Index]`, `Background`, `Cursor`, or `DefaultOpen`, splits missions into `TitleN`/`MissionN`/`FileN`, and names cinematics only by title (`InCinematic`/`OpCinematic`/`EdCinematic`, headers in `[Label]`). The parser maps those to `<Key>In/Op/Ed` movies and the `<Key>Backdrop` skin, printing a console warning for each campaign that falls back. The fresh-profile unlocks above ensure the opening missions remain available with this older schema.
 
 The older `wc3_campaign_mission_visibility=played` and
 `wc3_campaign_played_<campaign>_<mission>` frontend bridge is removed. Merely
@@ -232,7 +241,8 @@ Regression coverage verifies:
 - the JASS availability natives create/update the progress file;
 - the persisted RoC Human campaign/mission bits survive a file reload;
 - RoC/TFT campaign string keys map to Blizzard's native campaign indices;
-- the menu defaults to showing all campaign content;
+- a fresh profile exposes only Prologue01, Human01 and NightElfX01 in their respective editions;
+- existing campaign progress remains intact when the selector loads;
 - `unlocked` mode shows `DefaultOpen` content plus campaigns/missions present in
   the progress sidecar;
 - selecting a mission no longer creates a synthetic `played` CVar.

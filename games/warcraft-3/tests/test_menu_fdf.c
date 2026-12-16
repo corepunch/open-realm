@@ -3810,6 +3810,20 @@ static void test_single_player_campaign_profile(bool tft) {
     human_button = UI_FindFrame("HumanButton");
     campaign_list_box = UI_FindFrame("CampaignListBox");
 
+    test_campaign_visibility = "unlocked";
+    SinglePlayerMenu_ShowCampaign();
+    if (tft) {
+        T_ASSERT(sp_row_shows("CampaignListBox", 0, "Sentinels Campaign", "Terror of the Tides", false, 0));
+        T_ASSERT(sp_row_blank("CampaignListBox", 1));
+    } else {
+        T_ASSERT(sp_row_shows("CampaignListBox", 0, "Prologue", "Exodus of the Horde", false, 0));
+        T_ASSERT(sp_row_blank("CampaignListBox", 2));
+        T_ASSERT(sp_row_shows("CampaignListBox", 2, "Human Campaign", "The Scourge of Lordaeron", false, 1));
+        T_ASSERT(sp_row_blank("CampaignListBox", 4));
+    }
+    test_campaign_visibility = NULL;
+    SinglePlayerMenu_ShowCampaign();
+
     if (!require_not_null(human_button) || !require_not_null(campaign_list_box)) {
         mi = saved;
         return;

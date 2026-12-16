@@ -97,20 +97,21 @@ class LinuxMediaReleaseTests(unittest.TestCase):
         self.assertIn("--enable-demuxer=avi,mp3", dockerfile)
         self.assertIn("--enable-decoder=mpeg4,mp3,mp3float", dockerfile)
         self.assertIn('"${PKG_DIR}/ffmpeg.aarch64"', dockerfile)
-        self.assertIn('"${FFMPEG_PREFIX}"/lib/libav*.so*', dockerfile)
-        self.assertIn('"${FFMPEG_PREFIX}"/lib/libsw*.so*', dockerfile)
         self.assertNotIn('bundle_media.py', dockerfile)
+        self.assertIn('readelf -d "${FFMPEG_PREFIX}/lib/${lib}.so"', dockerfile)
+        self.assertIn('cp -L "${FFMPEG_PREFIX}/lib/${soname}"', dockerfile)
+        self.assertIn('"${PKG_DIR}/ffmpeg.aarch64/${lib}.so"', dockerfile)
         self.assertNotIn("libavformat-dev", dockerfile)
         self.assertNotIn("--enable-vaapi", dockerfile)
 
         launcher = (ROOT / "dist-scripts/portmaster/open-realm-wc3.sh").read_text()
-        self.assertIn('"$GAMEDIR/ffmpeg.${DEVICE_ARCH}:$LD_LIBRARY_PATH"', launcher)
+        self.assertIn('"$GAMEDIR/libs.${DEVICE_ARCH}:$GAMEDIR/ffmpeg.${DEVICE_ARCH}:$LD_LIBRARY_PATH"', launcher)
 
     def test_portmaster_import_stages_loose_movie_payloads(self):
-        launcher = (ROOT / "dist-scripts/portmaster/open-realm-wc3.sh").read_text()
-        self.assertIn('extract-dir "$disc" Movies "$source/movies"', launcher)
-        self.assertIn('"$data/Movies/$movie_name"', launcher)
-        self.assertIn('.portmaster-iso-import-v2', launcher)
+        patchscript = (ROOT / "dist-scripts/portmaster/patchscript.sh").read_text()
+        self.assertIn('extract-dir "$iso" Movies "$source/movies"', patchscript)
+        self.assertIn('"$DATA/Movies/$movie_name"', patchscript)
+        self.assertIn('.portmaster-iso-import-v2', patchscript)
 
     def test_missing_copyright_notice_fails_before_packaging(self):
         self.roots = [self.library_file(name + ".so.60") for name in media.REQUIRED]
