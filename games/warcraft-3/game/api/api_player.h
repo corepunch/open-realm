@@ -175,11 +175,41 @@ uint32_t IssueNeutralImmediateOrder(jass_t *j) {
     //cstring_t unitToBuild = jass_checkstring(j, 3);
     return jass_pushboolean(j, 0);
 }
+/* A widget argument can also come from a generic handle. Verify its slot
+ * before reading it: jass_checkhandle diagnoses, but does not reject, casts. */
+static bool JassOrderWidgetLive(edict_t const *ent) {
+    uintptr_t const offset = (uintptr_t)ent - (uintptr_t)g_edicts;
+    if (!ent || !g_edicts || offset % sizeof(*ent) || offset / sizeof(*ent) >= globals.num_edicts)
+        return false;
+    return ent->s.number == offset / sizeof(*ent) && G_UnitIsWorldActive(ent) &&
+           !G_IsDeferredFree(ent) && !(ent->svflags & SVF_NOCLIENT) && !(ent->s.renderfx & RF_HIDDEN);
+}
+
+/* An explicit player can reissue an ordinary order to their own unit. This
+ * is not shared control, a transaction at a neutral shop, or a build order.
+ * Never interpret an arbitrary FourCC as order text via GetClassName(). */
+static cstring_t JassOwnedOrderName(jass_t *j, edict_t const *unit) {
+    player_t *player = jass_checkhandle(j, 1, "player");
+    uint32_t const id = (uint32_t)jass_checkinteger(j, 3);
+    if (!player || !JassOrderWidgetLive(unit) || !(unit->s.flags & EF_UNIT) ||
+        !(unit->svflags & SVF_MONSTER) || !unit->unit_state || !unit->orders ||
+        unit->s.player >= PLAYER_NEUTRAL_AGGRESSIVE || G_UnitIsStructure(unit) || M_IsDead(unit))
+        return NULL;
+    gameClient_t *owner = G_GetPlayerClientByNumber(unit->s.player);
+    if (!owner || player != &owner->ps || owner->ps.number != unit->s.player || owner->jass.removed)
+        return NULL;
+    FOR_LOOP(i, G_OrderDefinitionCount()) {
+        uint32_t known;
+        cstring_t name;
+        if (G_OrderDefinitionInfo(i, &known, &name, NULL) && known == id) return name;
+    }
+    return NULL;
+}
+
 uint32_t IssueNeutralImmediateOrderById(jass_t *j) {
-    //handle_t forWhichPlayer = jass_checkhandle(j, 1, "player");
-    //handle_t neutralStructure = jass_checkhandle(j, 2, "unit");
-    //int32_t unitId = jass_checkinteger(j, 3);
-    return jass_pushboolean(j, 0);
+    edict_t *unit = jass_checkhandle(j, 2, "unit");
+    cstring_t order = JassOwnedOrderName(j, unit);
+    return jass_pushboolean(j, order && unit_issueimmediateorder(unit, order));
 }
 uint32_t IssueNeutralPointOrder(jass_t *j) {
     //handle_t forWhichPlayer = jass_checkhandle(j, 1, "player");
@@ -190,12 +220,11 @@ uint32_t IssueNeutralPointOrder(jass_t *j) {
     return jass_pushboolean(j, 0);
 }
 uint32_t IssueNeutralPointOrderById(jass_t *j) {
-    //handle_t forWhichPlayer = jass_checkhandle(j, 1, "player");
-    //handle_t neutralStructure = jass_checkhandle(j, 2, "unit");
-    //int32_t unitId = jass_checkinteger(j, 3);
-    //float x = jass_checknumber(j, 4);
-    //float y = jass_checknumber(j, 5);
-    return jass_pushboolean(j, 0);
+    edict_t *unit = jass_checkhandle(j, 2, "unit");
+    cstring_t order = JassOwnedOrderName(j, unit);
+    vec2_t point = { jass_checknumber(j, 4), jass_checknumber(j, 5) };
+    return jass_pushboolean(j, order && isfinite(point.x) && isfinite(point.y) &&
+                               unit_issueorder(unit, order, &point));
 }
 uint32_t IssueNeutralTargetOrder(jass_t *j) {
     //handle_t forWhichPlayer = jass_checkhandle(j, 1, "player");
@@ -205,11 +234,16 @@ uint32_t IssueNeutralTargetOrder(jass_t *j) {
     return jass_pushboolean(j, 0);
 }
 uint32_t IssueNeutralTargetOrderById(jass_t *j) {
-    //handle_t forWhichPlayer = jass_checkhandle(j, 1, "player");
-    //handle_t neutralStructure = jass_checkhandle(j, 2, "unit");
-    //int32_t unitId = jass_checkinteger(j, 3);
-    //handle_t target = jass_checkhandle(j, 4, "widget");
-    return jass_pushboolean(j, 0);
+    edict_t *unit = jass_checkhandle(j, 2, "unit");
+    cstring_t order = JassOwnedOrderName(j, unit);
+    edict_t *target = jass_checkhandle(j, 4, "widget");
+    if (!order || !JassOrderWidgetLive(target)) return jass_pushboolean(j, false);
+    if (G_IsItem(target)) {
+        if (strcmp(order, "smart") || !G_CanPickupItem(unit, target)) return jass_pushboolean(j, false);
+    } else if (!(target->s.flags & EF_UNIT) || !(target->svflags & SVF_MONSTER) || M_IsDead(target)) {
+        return jass_pushboolean(j, false);
+    }
+    return jass_pushboolean(j, unit_issuetargetorder(unit, order, target));
 }
 uint32_t Player(jass_t *j) {
     int32_t number = jass_checkinteger(j, 1);
@@ -217,7 +251,7 @@ uint32_t Player(jass_t *j) {
     return jass_pushlighthandle(j, player, "player");
 }
 uint32_t GetLocalPlayer(jass_t *j) {
-    return jass_pushlighthandle(j, (mapPlayer_t *)currentplayer, "player");
+    return jass_pushlighthandle(j, currentplayer ? currentplayer : G_SingleViewer(), "player");
 }
 uint32_t IsPlayerAlly(jass_t *j) {
     player_t *whichPlayer = jass_checkhandle(j, 1, "player");
@@ -241,15 +275,14 @@ uint32_t IsPlayerObserver(jass_t *j) {
     return jass_pushboolean(j, 0);
 }
 uint32_t IsVisibleToPlayer(jass_t *j) {
-    //float x = jass_checknumber(j, 1);
-    //float y = jass_checknumber(j, 2);
-    //handle_t whichPlayer = jass_checkhandle(j, 3, "player");
-    return jass_pushboolean(j, 0);
+    vec2_t point = { jass_checknumber(j, 1), jass_checknumber(j, 2) };
+    player_t *viewer = jass_checkhandle(j, 3, "player");
+    return jass_pushboolean(j, viewer && G_FowPointIsVisible(PLAYER_NUM(viewer), &point));
 }
 uint32_t IsLocationVisibleToPlayer(jass_t *j) {
-    //handle_t whichLocation = jass_checkhandle(j, 1, "location");
-    //handle_t whichPlayer = jass_checkhandle(j, 2, "player");
-    return jass_pushboolean(j, 0);
+    vec2_t const *point = jass_checkhandle(j, 1, "location");
+    player_t *viewer = jass_checkhandle(j, 2, "player");
+    return jass_pushboolean(j, viewer && point && G_FowPointIsVisible(PLAYER_NUM(viewer), point));
 }
 uint32_t IsFoggedToPlayer(jass_t *j) {
     //float x = jass_checknumber(j, 1);
@@ -395,7 +428,7 @@ uint32_t GetPlayerAlliance(jass_t *j) {
 }
 uint32_t GetPlayerHandicap(jass_t *j) {
     player_t *player = jass_checkhandle(j, 1, "player");
-    return jass_pushnumber(j, player ? PLAYER_CLIENT(player)->jass.handicap : 100.0f);
+    return jass_pushnumber(j, player ? PLAYER_CLIENT(player)->jass.handicap : 1.0f);
 }
 uint32_t GetPlayerHandicapXP(jass_t *j) {
     player_t *player = jass_checkhandle(j, 1, "player");
@@ -696,7 +729,7 @@ uint32_t DisplayTimedTextToPlayer(jass_t *j) {
                 toPlayer ? (int)PLAYER_NUM(toPlayer) : -1, x, y, duration,
                 message ? message : "", G_LevelString(message) ? G_LevelString(message) : "");
     }
-    UI_ShowText(PLAYER_ENT(toPlayer), &MAKE(vec2_t, x, y), message, duration);
+    UI_ShowTimedPlayerText(PLAYER_ENT(toPlayer), &MAKE(vec2_t, x, y), message, duration);
     return 0;
 }
 uint32_t DisplayTimedTextFromPlayer(jass_t *j) {

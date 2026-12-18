@@ -70,6 +70,8 @@ typedef struct {
     bool (*TimerCoroutineValid)(handle_t timer, uint32_t generation);
     void (*VariableChanged)(cstring_t name, float before, float after);
     jassFunctionTrace_t FunctionTrace;
+    /* Optional single-viewer context; NULL preserves per-player fanout. */
+    struct playerState_s *(*SingleViewer)(void);
 } jassHost_t;
 
 /* VM lifecycle */
@@ -112,6 +114,11 @@ bool   jass_checkboolean(jass_t *j, int index);
 cstring_t jass_checkstring(jass_t *j, int index);
 handle_t jass_checkhandle(jass_t *j, int index, cstring_t type);
 /* Mark a VM-owned, correctly typed handle unusable across all aliases. */
+/* Hashtable entries borrow host-managed handles, but must participate in
+ * the VM reference count for owned handles such as temporary locations. */
+handle_t jass_retainownedhandle(jass_t *j, int index);
+void jass_releaseownedhandle(handle_t ref, handle_t value);
+uint32_t jass_pushownedalias(jass_t *j, handle_t ref, handle_t value, cstring_t type);
 void jass_invalidateownedhandle(jass_t *j, int index, cstring_t type);
 uint32_t  jass_pushnull(jass_t *j);
 uint32_t  jass_pushnullhandle(jass_t *j, cstring_t type);

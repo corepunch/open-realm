@@ -14,6 +14,18 @@
 #define ID_PERMANENT_IMMOLATION MAKEFOURCC('A','N','p','i')
 #define ID_PIG_IMMOLATION MAKEFOURCC('A','p','i','g')
 
+static bool immolation_passive_code(uint32_t alias) {
+    uint32_t const code = G_AbilityCode(alias);
+    return alias == ID_PERMANENT_IMMOLATION || alias == ID_PIG_IMMOLATION ||
+           code == ID_PERMANENT_IMMOLATION || code == ID_PIG_IMMOLATION;
+}
+
+/* Zero is the suspended deadline, not a due pulse at clock rollover. */
+static uint32_t immolation_passive_next(uint32_t from) {
+    uint32_t const next = from + IMMOLATION_TICK_MS;
+    return next ? next : 1u;
+}
+
 /* Passive permanent immolation is enabled by owning the ability: no click,
  * upkeep mana, or toggled stance. The same saveable BEim status provides a
  * one-second deadline without introducing a new edict field. */
@@ -41,24 +53,28 @@ static bool immolation_update_passive(edict_t *ent) {
         };
         status = unit_applystatus(ent, &app);
         if (!status) return true;
-        status->next_tick = G_Time() + IMMOLATION_TICK_MS;
     }
     /* A custom map may change ability rank while the passive is running. */
     status->data = passive.alias;
     status->source_ability = passive.alias;
     status->rank = passive.level;
     row = G_AbilityLevel(passive.alias, passive.level);
-    if (!status->next_tick) status->next_tick = G_Time() + IMMOLATION_TICK_MS;
+    if (!status->next_tick) status->next_tick = immolation_passive_next(G_Time());
     while ((int32_t)(G_Time() - status->next_tick) >= 0) {
         float const damage = MAX(0.0f, row->data[0].number);
         float const area = MAX(0.0f, row->area);
         /* Advance before damage: target deaths may dispatch status callbacks. */
-        status->next_tick += IMMOLATION_TICK_MS;
+        status->next_tick = immolation_passive_next(status->next_tick);
         if (damage <= 0.0f || area <= 0.0f) continue;
         FILTER_EDICTS(target, target != ent && S_SpellIsAliveTarget(target) &&
                       S_SpellIsEnemy(ent, target) && G_UnitTargetType(target) == TARG_GROUND &&
-                      Vector2_distance(&target->s.origin2, &ent->s.origin2) <= area)
-            S_SpellDamage(target, ent, (int)damage);
+                      Vector2_distance(&target->s.origin2, &ent->s.origin2) <= area) {
+            S_SpellDamageReal(target, ent, damage);
+            /* A damage trigger can kill the emitter or remove its passive
+             * mid-pulse. Do not hit another target or loop on a reset slot. */
+            if (!ent->inuse || M_IsDead(ent) || unit_findstatus(ent, ID_IMMOLATION_STATUS) != status ||
+                !status->next_tick || status->data != passive.alias) return true;
+        }
     }
     return true;
 }
@@ -140,7 +156,7 @@ static void item_immolation_update(edict_t *unit, edict_t const *excluded, bool 
         FILTER_EDICTS(target, target != unit && S_SpellIsAliveTarget(target) &&
                       S_SpellAllowsAreaTarget(code, unit, target) &&
                       Vector2_distance(&target->s.origin2, &unit->s.origin2) <= area)
-            S_SpellDamage(target, unit, (int)damage);
+            S_SpellDamageReal(target, unit, damage);
     }
 }
 
@@ -170,6 +186,17 @@ BZ_ABILITY_PROC(CAbilityItemImmolation) {
 BZ_ABILITY_PROC(CAbilityImmolation) {
     heroabilitystatus_t *status;
     uint32_t code;
+    if ((msg == A_STATUS_DEATH || msg == A_DISABLE) && call && call->item &&
+        immolation_passive_code(call->item->code)) {
+        status = msg == A_STATUS_DEATH ? call->status.slot : unit_findstatus(ent, ID_IMMOLATION_STATUS);
+        if (status && status->code == ID_IMMOLATION_STATUS && status->data == call->item->code) {
+            /* A corpse may receive no updates before revival. Keep the grant,
+             * but arm a fresh second on the next eligible update. */
+            if (msg == A_STATUS_DEATH) status->next_tick = 0;
+            else unit_removestatus(ent, status, STATUS_REMOVE_SCRIPT);
+        }
+        return true;
+    }
     if (msg == A_TOGGLE_ON)
         return ent && unit_findstatus(ent, ID_IMMOLATION_STATUS) != NULL;
     if (msg == A_UPDATE) {
@@ -177,6 +204,12 @@ BZ_ABILITY_PROC(CAbilityImmolation) {
         if (!ent || !ent->unit_state) return true;
         status = unit_findstatus(ent, ID_IMMOLATION_STATUS);
         if (!status || !status->level || !status->data) return true;
+        /* BEim is shared. An inactive passive (including a retained save
+         * slot) is not the mana-draining toggle, even with no live owner. */
+        if (immolation_passive_code(status->data)) {
+            status->next_tick = 0;
+            return true;
+        }
         if (!status->next_tick) status->next_tick = G_Time() + (IMMOLATION_TICK_MS + IMMOLATION_MANA_RATE - 1) / IMMOLATION_MANA_RATE;
         while (status->level && status->next_tick && G_Time() >= status->next_tick) {
             abilityLevel_t const *row;
@@ -192,7 +225,7 @@ BZ_ABILITY_PROC(CAbilityImmolation) {
                 FILTER_EDICTS(target, target != ent && S_SpellIsAliveTarget(target) &&
                               S_SpellIsEnemy(ent, target) && G_UnitTargetType(target) == TARG_GROUND &&
                               Vector2_distance(&target->s.origin2, &ent->s.origin2) <= area) {
-                    S_SpellDamage(target, ent, (int)damage);
+                    S_SpellDamageReal(target, ent, damage);
                 }
             }
             /* Damage timing must not depend on DataB. The old variable step
@@ -358,6 +391,38 @@ BZ_ABILITY_PROC(CAbilityDarkRitual) {
  * Untip="Right-click to activate auto-casting."
  * Unubertip="Right-click to deactivate auto-casting."
  */
+static cstring_t frost_armor_buff(uint32_t code, uint32_t level) {
+    cstring_t buff = S_SpellBuffId(code, level);
+#if BZ_COMPAT_WORKAROUNDS
+    /* RoC AbilityData omits BuffID; the stock Frost Armor status is BUfa. */
+    if (!buff && (G_AbilityCode(code) == MAKEFOURCC('A','U','f','a') ||
+                  G_AbilityCode(code) == MAKEFOURCC('A','U','f','u') ||
+                  G_AbilityCode(code) == MAKEFOURCC('A','C','f','u')))
+        buff = "BUfa";
+#endif
+    return buff;
+}
+
+/* Like Barkskin, consider every eligible friendly unit in authored range.
+ * An automatic cast skips existing shields; a manual cast can refresh one. */
+static bool frost_armor_acquire(edict_t *caster, uint32_t code) {
+    uint32_t const level = S_SpellLevel(caster, code);
+    status_application_t const app = { .buff = frost_armor_buff(code, level), .level = level };
+    float const range = S_SpellRange(code, level);
+    float nearest = FLT_MAX;
+    edict_t *best = NULL;
+    if (!app.buff || !S_SpellCanActivate(caster, code, level, false)) return false;
+    FILTER_EDICTS(target, S_SpellIsAliveTarget(target) && S_SpellIsFriend(caster, target)) {
+        float const distance = Vector2_distance(&caster->s.origin2, &target->s.origin2);
+        if (distance >= nearest || (range > 0.0f && distance > range)) continue;
+        if (!S_SpellAllowsTarget(code, caster, target) ||
+            unit_status_checkapplication(target, &app) != WC3_STATUS_APPLY_FREE_SLOT) continue;
+        best = target;
+        nearest = distance;
+    }
+    return best && S_CastUnitTargetSpell(caster, code, best);
+}
+
 static void AbilityFrostArmor_Execute(edict_t *caster, spellTarget_t st, abilityitem_t const *spell);
 BZ_ABILITY_PROC(CAbilityFrostArmor) {
     if (msg == A_MELEE_ATTACKED) {
@@ -375,19 +440,26 @@ BZ_ABILITY_PROC(CAbilityFrostArmor) {
         AbilityFrostArmor_Execute(ent, target, call ? call->item : NULL);
         return true;
     }
+    if (call && call->item && call->item->ability && (call->item->ability->flags & AB_AUTOCAST)) {
+        uint32_t const code = call->item->code;
+        if (msg == A_AUTOCAST_ACQUIRE) return frost_armor_acquire(ent, code);
+        if (msg == A_VALIDATE) {
+            edict_t *target = call->target ? call->target->entity : NULL;
+            uint32_t const level = S_SpellLevel(ent, code);
+            wc3_status_apply_check_t const room = unit_status_checkapplication(target, &(status_application_t){
+                .buff = frost_armor_buff(code, level), .level = level
+            });
+            return (room == WC3_STATUS_APPLY_FREE_SLOT || room == WC3_STATUS_APPLY_REUSE) &&
+                   S_SpellIsAliveTarget(target) && S_SpellAllowsTarget(code, ent, target);
+        }
+        return CAbilityModalSpell(ent, msg, call);
+    }
     return CAbilitySimpleSpell(ent, msg, call);
 }
 static void AbilityFrostArmor_Execute(edict_t *caster, spellTarget_t st, abilityitem_t const *spell) {
     edict_t *target = st.entity;
     uint32_t level = S_SpellLevel(caster, spell->code);
-    cstring_t buff = S_SpellBuffId(spell->code, level);
-#if BZ_COMPAT_WORKAROUNDS
-    /* RoC AbilityData omits BuffID; the stock Frost Armor status is BUfa. */
-    if ((!buff || strlen(buff) < 4) && (G_AbilityCode(spell->code) == MAKEFOURCC('A','U','f','a') ||
-                  G_AbilityCode(spell->code) == MAKEFOURCC('A','U','f','u') ||
-                  G_AbilityCode(spell->code) == MAKEFOURCC('A','C','f','u')))
-        buff = "BUfa";
-#endif
+    cstring_t buff = frost_armor_buff(spell->code, level);
 
     if (!target || !buff || strlen(buff) < 4) {
         fprintf(stderr, "WC3: %.4s has no authored BuffID\n", (cstring_t)&spell->code);

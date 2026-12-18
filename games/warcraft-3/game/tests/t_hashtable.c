@@ -261,6 +261,102 @@ TEST(wc3_api, hashtable_save_load_stale_unit_becomes_null) {
     remove(path);
 }
 
+/* A game timer can outlive a corpse. Loading the saved widget after its edict
+ * slot is recycled must never redirect that timer to the replacement. */
+TEST(wc3_api, hashtable_reused_unit_slot_cannot_remove_the_replacement) {
+    edict_t *slot = NULL;
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  hashtable ht = null\n"
+        "endglobals\n"
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\n"
+        "  set ht = InitHashtable()\n"
+        "  call SaveInteger(ht, 11, 22, 123)\n"
+        "  call SaveUnitHandle(ht, 11, 22, u)\n"
+        "  call SaveWidgetHandle(ht, 11, 23, u)\n"
+        "  call KillUnit(u)\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 11, 22) == u, \"corpse still belongs to the same lifetime\")\n"
+        "endfunction\n"
+        "function expire takes nothing returns nothing\n"
+        "  call RemoveUnit(LoadUnitHandle(ht, 11, 22))\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        "  call BJassAssert(HaveSavedHandle(ht, 11, 22), \"key retained\")\n"
+        "  call BJassAssert(LoadInteger(ht, 11, 22) == 123, \"other type retained\")\n"
+        "  call BJassAssert(LoadWidgetHandle(ht, 11, 23) == null, \"stale widget\")\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 11, 22) == null, \"stale unit\")\n"
+        "endfunction\n"));
+    FOR_LOOP(i, globals.num_edicts)
+        if (g_edicts[i].inuse && g_edicts[i].class_id == MAKEFOURCC('h','f','o','o')) slot = &g_edicts[i];
+    T_NOT_NULL(slot);
+    if (!slot) return;
+    G_FreeEdict(slot);
+    level.time += 2000;
+    edict_t *next = SP_SpawnAtLocation(MAKEFOURCC('h','p','e','a'), 0, &MAKE(vec2_t, 64, 64));
+    T_ASSERT(slot == next);
+    if (slot != next) return;
+    jass_callbyname(level.vm, "verify", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    jass_callbyname(level.vm, "expire", false);
+    T_ASSERT(!G_IsDeferredFree(next));
+    G_RunDeferredFrees();
+    T_ASSERT(next->inuse && next->class_id == MAKEFOURCC('h','p','e','a'));
+}
+
+TEST(wc3_api, hashtable_reused_unit_save_round_trip_keeps_only_the_new_handle) {
+    cstring_t path = Test_TempPath("wc3-hashtable-reused-slot.bin");
+    edict_t *slot = NULL;
+    remove(path);
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  hashtable ht = null\n"
+        "endglobals\n"
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\n"
+        "  set ht = InitHashtable()\n"
+        "  call SaveUnitHandle(ht, 1, 1, u)\n"
+        "  call SaveUnitHandle(ht, 1, 2, u)\n"
+        "endfunction\n"
+        "function replace takes nothing returns nothing\n"
+        "  local unit v = CreateUnit(Player(0), 'hfoo', 64., 64., 0.)\n"
+        "  call SaveUnitHandle(ht, 1, 2, v)\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        "  call BJassAssert(HaveSavedHandle(ht, 1, 1), \"null handle slot must persist\")\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 1, 2) != null, \"overwritten handle missing\")\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 1, 1) == null, \"stale handle serialized as replacement\")\n"
+        "endfunction\n"
+        "function retired takes nothing returns nothing\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 1, 2) == null, \"restored handle now stale\")\n"
+        "endfunction\n"));
+    FOR_LOOP(i, globals.num_edicts)
+        if (g_edicts[i].inuse && g_edicts[i].class_id == MAKEFOURCC('h','f','o','o')) slot = &g_edicts[i];
+    T_NOT_NULL(slot);
+    if (!slot) return;
+    uint32_t const index = (uint32_t)(slot - g_edicts);
+    G_FreeEdict(slot);
+    level.time += 2000;
+    jass_callbyname(level.vm, "replace", false);
+    T_ASSERT(slot->inuse && slot->class_id == MAKEFOURCC('h','f','o','o'));
+    /* Do not read the stale handle before saving; the writer must reject it independently. */
+    T_ASSERT(WriteGame(path));
+    G_FreeEdict(slot);
+    level.time += 2000;
+    T_ASSERT(G_Spawn() == slot);
+    T_ASSERT(ReadGame(path));
+    slot = &g_edicts[index];
+    T_ASSERT(slot->inuse && slot->class_id == MAKEFOURCC('h','f','o','o'));
+    jass_callbyname(level.vm, "verify", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    G_FreeEdict(slot);
+    level.time += 2000;
+    T_ASSERT(G_Spawn() == slot);
+    jass_callbyname(level.vm, "retired", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    remove(path);
+}
+
 TEST(wc3_api, hashtable_save_load_gethandleid_stable_slot) {
     cstring_t path = Test_TempPath("wc3-hashtable-handleid-save-test.bin");
     remove(path);
@@ -285,4 +381,235 @@ TEST(wc3_api, hashtable_save_load_gethandleid_stable_slot) {
     remove(path);
 }
 
+
+/* A retained location may outlive the temporary expression passed to Save.
+ * Loads must remain aliases, not copies, including on removal. */
+TEST(wc3_jungle, table_owns_temporary_locations_and_releases_aliases) {
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local hashtable h = InitHashtable()\n"
+        "  local location alias = null\n"
+        "  call SaveLocationHandle(h, 3, 1, Location(127.,341.))\n"
+        "  call SaveLocationHandle(h, 3, 2, Location(-32.,-99.))\n"
+        "  set alias = LoadLocationHandle(h, 3, 1)\n"
+        "  call BJassAssert(GetLocationX(alias) == 127., \"temporary survives after Save\")\n"
+        "  call MoveLocation(alias, 80., 15.)\n"
+        "  call BJassAssert(GetLocationX(LoadLocationHandle(h,3,1)) == 80., \"alias updates stored location\")\n"
+        "  call SaveLocationHandle(h, 4, 1, alias)\n"
+        "  call RemoveSavedHandle(h,3,1)\n"
+        "  call BJassAssert(GetLocationY(LoadLocationHandle(h,4,1)) == 15., \"another key owns its reference\")\n"
+        "  call RemoveLocation(alias)\n"
+        "  call BJassAssert(LoadLocationHandle(h,4,1) == null, \"removed alias is invalid\")\n"
+        "  call SaveLocationHandle(h, 4, 1, Location(91., 2.))\n"
+        "  set alias = LoadLocationHandle(h, 4, 1)\n"
+        "  call FlushChildHashtable(h, 4)\n"
+        "  call BJassAssert(GetLocationX(alias) == 91., \"loaded variable outlives flush\")\n"
+        "  call FlushParentHashtable(h)\n"
+        "  call RemoveLocation(alias)\n"
+        "endfunction\n"));
+}
+
+TEST(wc3_jungle, periodic_timer_retains_subframe_remainder) {
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer firings = 0\n"
+        "  timer clock = null\n"
+        "endglobals\n"
+        "function Pulse takes nothing returns nothing\n"
+        "  set firings = firings + 1\n"
+        "endfunction\n"
+        "function Measure takes nothing returns nothing\n"
+        "  call BJassAssert(firings == 10, \"1500ms of 150ms intervals\")\n"
+        "  call DestroyTimer(clock)\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set clock = CreateTimer()\n"
+        "  call TimerStart(clock, 0.15, true, function Pulse)\n"
+        "endfunction\n"));
+    for (unsigned ms = 0; ms < 1500; ms += FRAMETIME) {
+        G_RunTimers();
+        jass_runevents(level.vm);
+    }
+    jass_callbyname(level.vm, "Measure", true);
+    jass_runevents(level.vm);
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+
+TEST(wc3_jungle, subframe_timer_respects_destroy_during_catchup) {
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer fastCount = 0\n"
+        "endglobals\n"
+        "function Fast takes nothing returns nothing\n"
+        "  set fastCount = fastCount + 1\n"
+        "  if fastCount == 3 then\n"
+        "    call DestroyTimer(GetExpiredTimer())\n"
+        "  endif\n"
+        "endfunction\n"
+        "function VerifyFast takes nothing returns nothing\n"
+        "  call BJassAssert(fastCount == 3, \"destroy cancels remaining expirations\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  call TimerStart(CreateTimer(), 0.02, true, function Fast)\n"
+        "endfunction\n"));
+    G_RunTimers();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "VerifyFast", true);
+    jass_runevents(level.vm);
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+
+/* A destroyed timer can still have a visible handle. Completing multiple
+ * registries' worth of transient work must not alias any surviving owner. */
+TEST(wc3_jungle, destroyed_timer_pressure_keeps_script_aliases_and_live_timers) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  timer old = null\n"
+        "  timer array alias\n"
+        "  timer live = null\n"
+        "  hashtable table = null\n"
+        "  integer previous = 0\n"
+        "  integer fired = 0\n"
+        "endglobals\n"
+        "function Tick takes nothing returns nothing\n"
+        "  set fired = fired + 1\n"
+        "endfunction\n"
+        "function Burst takes nothing returns nothing\n"
+        "  local integer i = 0\n"
+        "  local timer t = null\n"
+        "  loop\n"
+        "    exitwhen i == 128\n"
+        "    set t = CreateTimer()\n"
+        "    call BJassAssert(t != null and t != old and t != live and t != alias[119], \"pinned timer\")\n"
+        "    call BJassAssert(t != LoadTimerHandle(table, 1, 2), \"hashtable timer\")\n"
+        "    call BJassAssert(not HaveSavedBoolean(table, 2, GetHandleId(t)), \"fresh identity\")\n"
+        "    call SaveBoolean(table, 2, GetHandleId(t), true)\n"
+        "    call TimerStart(t, 0.01, false, function Tick)\n"
+        "    call DestroyTimer(t)\n"
+        "    set i = i + 1\n"
+        "  endloop\n"
+        "endfunction\n"
+        "function Check takes nothing returns nothing\n"
+        "  call BJassAssert(previous == GetHandleId(old), \"stable identity\")\n"
+        "  call BJassAssert(fired == 0, \"cancelled callbacks\")\n"
+        "  call BJassAssert(TimerGetRemaining(live) > 1.0, \"paused timer intact\")\n"
+        "  call ResumeTimer(live)\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local timer t = CreateTimer()\n"
+        "  set table = InitHashtable()\n"
+        "  call SaveTimerHandle(table, 1, 2, t)\n"
+        "  call DestroyTimer(t)\n"
+        "  set old = CreateTimer()\n"
+        "  set previous = GetHandleId(old)\n"
+        "  call DestroyTimer(old)\n"
+        "  set alias[119] = CreateTimer()\n"
+        "  call DestroyTimer(alias[119])\n"
+        "  set live = CreateTimer()\n"
+        "  call TimerStart(live, 2.0, false, function Tick)\n"
+        "  call PauseTimer(live)\n"
+        "endfunction\n"));
+    FOR_LOOP(i, (2 * MAX_TIMERS / 128) + 1) {
+        jass_callbyname(level.vm, "Burst", true);
+        jass_runevents(level.vm);
+        if (jass_rterror_pending(level.vm)) {
+            fprintf(stderr, "timer burst %u: %s\n", (unsigned)i, jass_rterror_message(level.vm));
+            break;
+        }
+        G_RunTimers();
+        jass_runevents(level.vm);
+    }
+    if (!jass_rterror_pending(level.vm)) {
+        jass_callbyname(level.vm, "Check", true);
+        jass_runevents(level.vm);
+    }
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+/* Sleep can leave the only reference in a parent frame. Neither that timer
+ * nor a timer owned by a dialog/event can be handed out under pressure. */
+TEST(wc3_jungle, collection_preserves_locals_dialogs_and_expiration_events) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  boolean resumed = false\n"
+        "  timerdialog d = null\n"
+        "  trigger tr = null\n"
+        "endglobals\n"
+        "function YieldOnce takes nothing returns nothing\n"
+        "  call TriggerSleepAction(0.0)\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local timer held = CreateTimer()\n"
+        "  local integer key = GetHandleId(held)\n"
+        "  local timer tmp = CreateTimer()\n"
+        "  call DestroyTimer(held)\n"
+        "  set d = CreateTimerDialog(tmp)\n"
+        "  call DestroyTimer(tmp)\n"
+        "  set tr = CreateTrigger()\n"
+        "  set tmp = CreateTimer()\n"
+        "  call TriggerRegisterTimerExpireEvent(tr,tmp)\n"
+        "  call DestroyTimer(tmp)\n"
+        "  set tmp = null\n"
+        "  call YieldOnce()\n"
+        "  call BJassAssert(key == GetHandleId(held), \"local aliased\")\n"
+        "  set resumed = true\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        "  call BJassAssert(resumed, \"not resumed\")\n"
+        "endfunction\n"));
+    /* Full Blizzard.j preallocates its own timers during global init. */
+    uint32_t const reserved = level.num_timers;
+    T_ASSERT(reserved >= 3u && reserved < MAX_TIMERS);
+    while (level.num_timers < MAX_TIMERS) G_TimerDestroy(G_AllocJassTimer());
+    G_RunTimers();
+    T_EQ(level.free_timer_count, MAX_TIMERS - reserved);
+    gtimer_t *fresh = G_AllocJassTimer();
+    T_ASSERT(fresh && fresh >= &level.timers[reserved]);
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "verify", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+
+TEST(wc3_jungle, recycled_timer_keeps_id_and_remaining_time_across_load) {
+    cstring_t path = Test_TempPath("wc3-recycled-timer.bin");
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  timer t = null\n"
+        "  integer key = 0\n"
+        "  hashtable ht = null\n"
+        "endglobals\n"
+        "function main takes nothing returns nothing\n"
+        "  set ht = InitHashtable()\n"
+        "endfunction\n"
+        "function start takes nothing returns nothing\n"
+        "  set t = CreateTimer()\n"
+        "  set key = GetHandleId(t)\n"
+        "  call SaveTimerHandle(ht, key, 1, t)\n"
+        "  call TimerStart(t, 3., false, null)\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        "  call BJassAssert(key == GetHandleId(t), \"lifetime lost\")\n"
+        "  call BJassAssert(t == LoadTimerHandle(ht,key,1), \"handle drift\")\n"
+        "  call BJassAssert(TimerGetRemaining(t) == 3., \"timer not restored\")\n"
+        "endfunction\n"));
+    uint32_t const slot = level.num_timers;
+    while (level.num_timers < MAX_TIMERS / 2) G_TimerDestroy(G_AllocJassTimer());
+    G_RunTimers();
+    jass_callbyname(level.vm, "start", false);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    T_EQ(level.timers[slot].lifetime, 1u);
+    T_ASSERT(WriteGame(path));
+    G_TimerDestroy(&level.timers[slot]);
+    level.timers[slot].lifetime++;
+    T_ASSERT(ReadGame(path));
+    T_EQ(level.free_timer_count, 0u);
+    jass_callbyname(level.vm, "verify", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    G_RunTimers();
+    T_EQ(level.free_timer_count, MAX_TIMERS / 2 - slot - 1);
+    T_ASSERT(level.timers[slot].running);
+    remove(path);
+}
 #endif /* BZ_TESTS */

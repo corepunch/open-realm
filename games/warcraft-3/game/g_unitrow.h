@@ -280,6 +280,7 @@ typedef struct {
     abilityDataValue_t data[9];
     uint32_t unitID;
     cstring_t buffID, efctID;
+    cstring_t dataAList; /* Aspb uses the full comma-separated list, not a single FOURCC. */
 } abilityLevel_t;
 
 typedef struct {

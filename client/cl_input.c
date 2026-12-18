@@ -11,7 +11,7 @@
 mouseEvent_t mouse;
 static keyCode_t mouse_button_keys[8];
 static struct {
-    bool active;
+    bool active, sent;
     vec3_t anchor;
 } camera_drag;
 
@@ -35,7 +35,7 @@ static void CL_GamepadDispatchPointer(uint32_t type, uint8_t button, int x, int 
 
 static struct {
     uint32_t buttons, sent, last_ms;
-    bool select, look, focus, touch_pointer;
+    bool select, look, focus, touch_pointer, touch_release;
     vec2_t down, travel;
     uint32_t last_select_entity, last_select_ms;
     SDL_Cursor *arrow, *cross, *hand;
@@ -1511,6 +1511,7 @@ static void CL_BeginPan(float x, float y) {
         camera_drag.active = false;
         return;
     }
+    camera_drag.sent = false;
     camera_drag.active = CL_TracePan(x, y, &camera_drag.anchor);
 }
 
@@ -1533,6 +1534,7 @@ static void CL_UpdatePan(float x, float y) {
     position.x = cl.viewDef.camerastate[0].origin.x + camera_drag.anchor.x - point.x;
     position.y = cl.viewDef.camerastate[0].origin.y + camera_drag.anchor.y - point.y;
     CL_SetCameraPosition(position);
+    camera_drag.sent = true;
 }
 
 static void CL_EndPan(void) {
@@ -1600,11 +1602,16 @@ static void CL_FlushPinch(void) {
 static struct {
     SDL_TouchID device;
     SDL_FingerID id[2];
+    bool pan_blocked;
     vec2_t pos[2], start_pos[2], pinch_reference[2];
     vec2_t pan_origin, tap_midpoint;
     float pinch_start_span, pinch_last_span;
     uint32_t count, first_down_ms;
+    uint32_t pressed_unit, pressed_generation, pressed_class;
+    uint16_t pressed_model;
+    uint8_t pressed_owner;
     bool gesture, panning, pinching, tap_candidate, first_moved, pointer_down, pointer_on_ui;
+    bool pan_moved[2], awaiting_partner;
     uint32_t mouse_buttons;
 } touch_pan;
 
@@ -1612,6 +1619,16 @@ static bool CL_TouchIsDirect(SDL_TouchID touch) {
     return SDL_GetTouchDeviceType(touch) == SDL_TOUCH_DEVICE_DIRECT;
 }
 static bool (*touch_is_direct)(SDL_TouchID) = CL_TouchIsDirect;
+
+/* Discard the entire outstanding XY gesture, including a midpoint already
+ * waiting for the second finger. Never replay its old anchor on unlock.
+ * Zoom, explicit targeting and stationary taps retain their own policies. */
+void CL_YieldManualFocus(void) {
+    CL_EndMinimapDrag();
+    CL_EndPan();
+    pan_motion.pending = touch_pan.panning = false;
+    if (touch_pan.gesture) touch_pan.pan_blocked = true;
+}
 
 static vec2_t CL_TouchPanCenter(void) {
     return (vec2_t){ (touch_pan.pos[0].x + touch_pan.pos[1].x) * 0.5f,
@@ -1708,8 +1725,9 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
             if (!touch_pan.count) {
                 touch_pan.device = finger->touchId;
                 touch_pan.first_down_ms = finger->timestamp;
+                touch_pan.pressed_unit = 0;
                 touch_pan.gesture = touch_pan.panning = touch_pan.pinching = touch_pan.tap_candidate = false;
-                touch_pan.first_moved = false;
+                touch_pan.first_moved = touch_pan.pan_blocked = false;
                 touch_pan.pointer_on_ui = CL_MenuActive() ||
                     CL_MouseOverGameplayUIAt((int)pos.x, (int)pos.y);
             }
@@ -1728,9 +1746,12 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
                 /* Never turn a prior single-finger drag into a right click. */
                 bool first_dragged = CL_TouchMovedBeyondSlop(touch_pan.start_pos[0],
                                                             touch_pan.pos[0], win);
+                /* The second contact also owns its HUD hit. Still cancel
+                 * the first press and permit a pan, never a midpoint click. */
                 touch_pan.tap_candidate = !touch_pan.gesture && !touch_pan.first_moved &&
-                                          !first_dragged;
+                                          !first_dragged && !CL_MouseOverGameplayUIAt((int)pos.x, (int)pos.y);
                 touch_pan.gesture = true;
+                touch_pan.pan_moved[0] = touch_pan.pan_moved[1] = touch_pan.awaiting_partner = false;
                 touch_pan.pan_origin = touch_pan.tap_midpoint = CL_TouchPanCenter();
                 touch_pan.pinch_start_span = touch_pan.pinch_last_span = CL_TouchSpan();
                 touch_pan.pinching = false;
@@ -1738,6 +1759,7 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
                 touch_pan.pinch_reference[1] = touch_pan.pos[1];
                 touch_pan.start_pos[0] = touch_pan.pos[0];
                 touch_pan.start_pos[1] = touch_pan.pos[1];
+                if (CL_LocalTouchFocusFixed()) touch_pan.pan_blocked = true;
                 input.select = false;
                 cl.selection.in_progress = false;
                 CL_EndMinimapDrag();
@@ -1756,10 +1778,11 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
             vec2_t previous = touch_pan.pos[slot];
             touch_pan.pos[slot] = pos;
             if (touch_pan.gesture && touch_pan.count == 2) {
+                touch_pan.pan_moved[slot] = true;
                 CL_TouchUpdatePinch(win);
                 if (CL_TouchMovedBeyondSlop(touch_pan.start_pos[slot], pos, win)) {
                     touch_pan.tap_candidate = false;
-                    if (!touch_pan.panning) {
+                    if (!touch_pan.panning && !touch_pan.pan_blocked) {
                         /* Anchor to the original midpoint so crossing the tap
                          * threshold does not discard the first part of a drag. */
                         CL_BeginPan(touch_pan.pan_origin.x, touch_pan.pan_origin.y);
@@ -1768,7 +1791,15 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
                 }
                 if (touch_pan.panning) {
                     vec2_t center = CL_TouchPanCenter();
-                    CL_QueuePan(center.x, center.y);
+                    /* The first motion can queue a tentative pan before
+                     * the other finger confirms a centered pinch. Do not
+                     * publish a manual focus for zoom alone. An established
+                     * pan can still return all the way to its origin. */
+                    if (touch_pan.pinching && !camera_drag.sent &&
+                        !CL_TouchMovedBeyondSlop(touch_pan.pan_origin, center, win))
+                        pan_motion.pending = false;
+                    else
+                        CL_QueuePan(center.x, center.y);
                 }
             } else if (touch_pan.gesture) {
                 /* A finger can still travel after its partner has lifted. */
@@ -1815,6 +1846,9 @@ static uint32_t CL_TouchFingerEvent(SDL_TouchFingerEvent const *finger, SDL_Even
                 touch_pan.pointer_on_ui = false;
             }
             if (release) {
+                /* A long press still resolves entirely at release. */
+                if ((uint32_t)(finger->timestamp - touch_pan.first_down_ms) > TOUCH_TWO_FINGER_TAP_MS)
+                    touch_pan.pressed_unit = 0;
                 touch_pan.pointer_down = false;
                 pointer[0] = (SDL_Event){ .button = { .type = SDL_MOUSEBUTTONUP,
                     .timestamp = finger->timestamp, .which = SDL_TOUCH_MOUSEID,
@@ -2072,7 +2106,7 @@ static void CL_ScrollFrame(void) {
     vec2_t edge = CL_MouseScroll();
     dx += edge.x; dy += edge.y;
 
-    if (dx == 0.0f && dy == 0.0f) {
+    if ((dx == 0.0f && dy == 0.0f) || CL_LocalTouchFocusFixed()) {
         cl.camera_prediction.scrolling = false;
         return;
     }
@@ -2297,7 +2331,12 @@ static void CL_InputEvents(int (*poll_event)(SDL_Event *)) {
                     mouse.origin.x = event.button.x;
                     mouse.origin.y = event.button.y;
                     if (mousevt && cls.key_dest != key_console) {
+                        /* Unlike the persistent hover source, this identifies only the
+                         * translated left release during its synchronous key binding. */
+                        input.touch_release = translated_touch && mousevt == K_MOUSE1 &&
+                            !touch_pan.gesture && Cvar_Integer("cl_touch_orders", 0);
                         CL_InputKeyEvent(mousevt, CL_BindMods(SDL_GetModState()), false, event.button.timestamp);
+                        input.touch_release = false;
                         mouse_button_keys[event.button.button] = 0;
                     }
                 }
@@ -2453,7 +2492,16 @@ static void CL_InputEvents(int (*poll_event)(SDL_Event *)) {
         }
         } /* translated pointer edges */
     }
-    CL_FlushPan();
+    /* SDL can deliver the two halves of a centered pinch in adjacent
+     * polls. FOCUS irreversibly detaches hero tracking, even if the next
+     * midpoint returns to the origin. Let the other finger catch up for
+     * one poll before the first FOCUS. Same-poll pairs, an established
+     * drag and the final lift still flush immediately. */
+    touch_pan.awaiting_partner = pan_motion.pending && touch_pan.panning &&
+        !camera_drag.sent && !touch_pan.awaiting_partner &&
+        touch_pan.pan_moved[0] != touch_pan.pan_moved[1];
+    touch_pan.pan_moved[0] = touch_pan.pan_moved[1] = false;
+    if (!touch_pan.awaiting_partner) CL_FlushPan();
     CL_FlushPinch();
     if (hover_update_pending) CL_UpdateHover((float)hover_motion.x, (float)hover_motion.y);
     CL_InputFrame();
@@ -2585,6 +2633,68 @@ static void CL_SendSameTypeSelection(uint32_t anchor) {
     cl.selection.entity_nums[0] = anchor;
 }
 
+/* A moving hostile can leave the exact pressed pixel between SDL polls.
+ * Require both a hoverable snapshot and its still-rendered incarnation.
+ * Never widen the ray, search nearby actors, or substitute a class match. */
+static renderEntity_t const *CL_TouchUnitModel(uint32_t number, uint32_t required) {
+    if (!CL_CanHoverableEntity(number) || !cl.viewDef.entities) return NULL;
+    centity_t const *cent = &cl.ents[number];
+    entityState_t const *state = &cent->current;
+    if (!cent->presentation_generation || state->number != number ||
+        (state->flags & (EF_UNIT | required | EF_BUILDING)) != (EF_UNIT | required) ||
+        (state->renderfx & RF_HIDDEN)) return NULL;
+    FOR_LOOP(i, cl.viewDef.num_entities) {
+        renderEntity_t const *e = &cl.viewDef.entities[i];
+        if (e->number == number && e->model && e->generation == cent->presentation_generation &&
+            e->owner == state->player && !(e->flags & (RF_HIDDEN | RF_NOT_SELECTABLE)))
+            return e;
+    }
+    return NULL;
+}
+
+static centity_t const *CL_TouchVisibleHostile(uint32_t number) {
+    return CL_TouchUnitModel(number, EF_HOSTILE) ? &cl.ents[number] : NULL;
+}
+
+static renderEntity_t const *CL_TouchOverlapModel(uint32_t number, bool self) {
+    renderEntity_t const *e = CL_TouchUnitModel(number, self ? 0 : EF_HOSTILE | EF_HOVER_HEALTH);
+    if (!e || !e->health || !(e->flags & RF_UNIT) || (e->flags & RF_BUILDING) ||
+        (e->tint_valid && !e->tint.a)) return NULL;
+    centity_t const *cent = &cl.ents[number];
+    if ((cent->tint_valid && !cent->tint.a) || !cent->current.class_id) return NULL;
+    if (self)
+        return e->owner == cl.playerstate.number && (e->flags & RF_SELECTED) &&
+            (cent->current.renderfx & RF_SELECTED) ? e : NULL;
+    return e->owner != cl.playerstate.number && (e->flags & RF_HOSTILE) &&
+        !(e->flags & (RF_ALLIED | RF_NEUTRAL | RF_SELECTED)) &&
+        !(cent->current.flags & (EF_ALLIED | EF_NEUTRAL)) ? e : NULL;
+}
+
+/* Query the same pixel once more, omitting only the selected local actor.
+ * Test the nearest remaining model AFTER the pick: trees, allies and items
+ * must still occlude. Neither the render frame nor the original tap changes. */
+static uint32_t CL_TouchOverlap(uint32_t first, float x, float y) {
+    viewDef_t view = cl.viewDef;
+    if (cls.netchan.remote_address.type != NA_LOOPBACK || view.player != cl.playerstate.number ||
+        !view.entities || view.num_entities < 2 || view.num_entities > MAX_CLIENT_ENTITIES) return 0;
+    renderEntity_t const *self = CL_TouchOverlapModel(first, true);
+    if (!self) return 0;
+    /* Scripted selection can precede the local selection cache update. */
+    FOR_LOOP(i, view.num_entities) {
+        renderEntity_t const *e = &view.entities[i];
+        if (e != self && e->number && (e->flags & RF_SELECTED)) return 0;
+    }
+    size_t const bytes = view.num_entities * sizeof(*view.entities);
+    view.entities = malloc(bytes);
+    if (!view.entities) return 0;
+    memcpy(view.entities, cl.viewDef.entities, bytes);
+    view.entities[self - cl.viewDef.entities].flags |= RF_NOT_SELECTABLE;
+    uint32_t other = 0;
+    bool const hit = re.TraceEntity(&view, x, y, &other);
+    free(view.entities);
+    return hit && other != first && CL_TouchOverlapModel(other, false) ? other : 0;
+}
+
 void IN_SelectDown(void) {
     if (CL_GamepadKeyCommand(SDL_CONTROLLER_BUTTON_A, true)) return;
     input.select = false;
@@ -2612,6 +2722,22 @@ void IN_SelectDown(void) {
     cl.selection.rect.w = 0;
     cl.selection.rect.h = 0;
 
+    if (input.touch_pointer && touch_pan.pointer_down && Cvar_Integer("cl_touch_orders", 0) &&
+        !(SDL_GetModState() & (KMOD_SHIFT | KMOD_CTRL)) && cl.viewDef.num_entities &&
+        !cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] &&
+        !(cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT)) {
+        uint32_t number;
+        if (re.TraceEntity(&cl.viewDef, input.down.x, input.down.y, &number)) {
+            centity_t const *cent = CL_TouchVisibleHostile(number);
+            if (cent) {
+                touch_pan.pressed_unit = number;
+                touch_pan.pressed_generation = cent->presentation_generation;
+                touch_pan.pressed_owner = cent->current.player;
+                touch_pan.pressed_class = cent->current.class_id;
+                touch_pan.pressed_model = cent->current.model;
+            }
+        }
+    }
     if (CL_MouseOverGameplayUI()) {
         cl.selection.in_progress = false;
     }
@@ -2642,11 +2768,26 @@ void IN_SelectUp(void) {
     cl.selection.in_progress = false;
     uint32_t entnum;
     vec3_t point;
-    if (fabs(r.w)+fabs(r.h) < 10) {
-        SDL_Keymod const mods = SDL_GetModState();
-        bool const queue = (mods & (KMOD_LSHIFT | KMOD_RSHIFT)) != 0;
-        bool const location_target =
-            (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT) != 0;
+    SDL_Keymod const mods = SDL_GetModState();
+    bool const queue = (mods & (KMOD_LSHIFT | KMOD_RSHIFT)) != 0;
+    bool const location_target =
+        (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT) != 0;
+    bool const direct = input.touch_release && !queue && !(mods & KMOD_CTRL);
+    bool const armed = cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] || location_target;
+    bool click = fabs(r.w) + fabs(r.h) < 10;
+    if (direct) {
+        /* Use one radial touch tolerance for motion and release. SDL may
+         * coalesce the last motion into UP. A drag that returns to its
+         * origin, or a box while aiming, must not acquire a world target. */
+        bool const far = CL_TouchMovedBeyondSlop(input.down, mouse.origin, re.GetWindowSize());
+        if (CL_MouseOverGameplayUI() || far != touch_pan.first_moved || (far && (armed || click))) {
+            CL_ResetSelectClickChain();
+            return;
+        }
+        click = !far;
+    }
+    if (click) {
+        bool const touch = direct && !armed;
         if (location_target) {
             if (re.TraceLocation(&cl.viewDef, r.x, r.y, &point)) {
                 CL_ResetSelectClickChain();
@@ -2658,7 +2799,44 @@ void IN_SelectUp(void) {
             }
             return;
         }
-        if (re.TraceEntity(&cl.viewDef, r.x, r.y, &entnum)) {
+        bool hit = re.TraceEntity(&cl.viewDef, r.x, r.y, &entnum);
+        if (touch && touch_pan.pressed_unit && (!hit || entnum == touch_pan.pressed_unit)) {
+            /* A different visible hit keeps ordinary release precedence.
+             * A removed/reused press must not turn into a ground order. */
+            centity_t const *cent = CL_TouchVisibleHostile(touch_pan.pressed_unit);
+            if (!cent || cent->presentation_generation != touch_pan.pressed_generation ||
+                cent->current.player != touch_pan.pressed_owner ||
+                cent->current.class_id != touch_pan.pressed_class ||
+                cent->current.model != touch_pan.pressed_model) {
+                CL_ResetSelectClickChain();
+                return;
+            }
+            entnum = touch_pan.pressed_unit;
+            hit = true;
+        }
+        if (hit) {
+            if (direct) {
+                /* A retry of an armed target is not a desktop double-click
+                 * either. Do not replace the caster in the local cache. */
+                CL_ResetSelectClickChain();
+                MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
+                /* A preceding command-card press may still be in flight.
+                 * Carry the actual cursor point, not the hit entity's origin. */
+                if (touch && re.TraceLocation(&cl.viewDef, r.x, r.y, &point) &&
+                    isfinite(point.x) && isfinite(point.y)) {
+                    /* The server may already be aiming a command at the first
+                     * model. Only append a hint; never retarget that command. */
+                    uint32_t const other = CL_TouchOverlap(entnum, r.x, r.y);
+                    if (other)
+                        SZ_Printf(&cls.netchan.message, "select %u touch %d %d over %u", entnum,
+                                  (int)point.x, (int)point.y, other);
+                    else
+                        SZ_Printf(&cls.netchan.message, "select %d touch %d %d", entnum,
+                                  (int)point.x, (int)point.y);
+                } else
+                    SZ_Printf(&cls.netchan.message, touch ? "select %d touch" : "select %d", entnum);
+                return;
+            }
             bool const same_type_enabled = Cvar_Integer("cl_same_type_select", 0) != 0;
             bool const ctrl_same_type = same_type_enabled && !queue &&
                 (mods & (KMOD_LCTRL | KMOD_RCTRL));
@@ -2687,8 +2865,8 @@ void IN_SelectUp(void) {
         } else if (re.TraceLocation(&cl.viewDef, r.x, r.y, &point)){
             CL_ResetSelectClickChain();
             MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
-            SZ_Printf(&cls.netchan.message, queue ? "point %d %d queue" : "point %d %d",
-                      (int)point.x, (int)point.y);
+            SZ_Printf(&cls.netchan.message, touch ? "point %d %d touch" :
+                      queue ? "point %d %d queue" : "point %d %d", (int)point.x, (int)point.y);
         } else {
             CL_ResetSelectClickChain();
         }
@@ -2869,6 +3047,7 @@ void CL_InitInput(void) {
 #endif
     Cvar_Get("zoom_speed", "1.0", CVAR_ARCHIVE);
     Cvar_Get("cl_touch_pinch_sensitivity", "0.3", CVAR_ARCHIVE);
+    Cvar_Get("cl_touch_orders", "0", 0);
     CL_ControlGroupsInit();
     CL_RegisterCameraControls();
     {
@@ -2914,6 +3093,7 @@ void CL_InitInput(void) {
 
 #ifdef BZ_TESTS
 #include "shared/test.h"
+#include "common/ui_canvas.h"
 void CL_ParseLayout(sizeBuf_t *msg);
 TEST(client_input, gamepad_bulk_selection_contains_only_nonbuilding_units) {
     entityState_t unit = { .flags = EF_UNIT };
@@ -4155,6 +4335,380 @@ static void CL_TestPushFinger(uint32_t type, SDL_FingerID id, float x, float y, 
     T_EQ(SDL_PushEvent(&event), 1);
 }
 
+static SDL_Event const *touch_order_events;
+static int CL_TestTouchOrderPoll(SDL_Event *event) {
+    if (!touch_order_events->type) return 0;
+    *event = *touch_order_events++;
+    return 1;
+}
+
+static bool CL_TestTouchOrderPick(viewDef_t const *view, float x, float y, uint32_t *number) {
+    (void)view; (void)y;
+    *number = 7;
+    return x > 500;
+}
+
+static void CL_TestTouchOrderRead(SDL_Event const *events, char *command) {
+    touch_order_events = events;
+    CL_InputEvents(CL_TestTouchOrderPoll);
+    touch_order_events = NULL;
+    command[0] = 0;
+    if (cls.netchan.message.cursize) {
+        T_EQ(MSG_ReadByte(&cls.netchan.message), clc_stringcmd);
+        MSG_ReadString(&cls.netchan.message, command);
+        T_EQ(cls.netchan.message.readcount, cls.netchan.message.cursize);
+    }
+    cls.netchan.message.cursize = cls.netchan.message.readcount = 0;
+}
+
+/* Feed the regular SDL polling boundary. The synthetic mouse pair is a backend
+ * duplicate, not a second input. Each completed tap must emit at most one command. */
+static void CL_TestTouchOrderTap(float x, bool physical, char *command) {
+    SDL_Event events[] = {
+        { .tfinger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 1, .x = x, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERUP, .touchId = 1, .fingerId = 1, .x = x, .y = .5f } },
+        { .button = { .type = SDL_MOUSEBUTTONDOWN, .which = SDL_TOUCH_MOUSEID,
+                      .button = SDL_BUTTON_LEFT, .x = 256, .y = 384 } },
+        { .button = { .type = SDL_MOUSEBUTTONUP, .which = SDL_TOUCH_MOUSEID,
+                      .button = SDL_BUTTON_LEFT, .x = 256, .y = 384 } },
+        { 0 }
+    };
+    if (physical) events[2].button.which = events[3].button.which = 0;
+    CL_TestTouchOrderRead(events + (physical ? 2 : 0), command);
+}
+
+/* Exercise the direct SDL path at the same 1024x768 size as the tap fixture.
+ * A six-by-five drift remains inside both the touch and click radii. */
+static void CL_TestTouchOrderMotion(int start, int dx, int dy, bool detour, bool motion,
+                                    char *command) {
+    SDL_Event events[5] = { 0 };
+    uint32_t n = 0;
+    SDL_TouchFingerEvent finger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 1,
+        .x = start / 1024.0f, .y = .5f };
+    events[n++].tfinger = finger;
+    finger.type = SDL_FINGERMOTION;
+    if (detour) {
+        finger.x += .125f;
+        events[n++].tfinger = finger;
+    }
+    finger.x = (start + dx) / 1024.0f;
+    finger.y = (384 + dy) / 768.0f;
+    if (motion) events[n++].tfinger = finger;
+    finger.type = SDL_FINGERUP;
+    events[n++].tfinger = finger;
+    CL_TestTouchOrderRead(events, command);
+}
+
+static void CL_TestTouchOrderTravelAndRetarget(void) {
+    int const old_same = Cvar_Integer("cl_same_type_select", 0);
+    int const old_cursor = Cvar_Integer("cl_context_cursor", 0);
+    rect_t const old_rect = same_type_rect;
+    char cmd[128];
+    Cvar_Set("cl_same_type_select", "1");
+    Cvar_Set("cl_context_cursor", "0");
+    re.EntitiesInRect = CL_TestEntitiesInRect;
+    cl.selection.entity_nums[0] = 42;
+    cl.selection.num_selected = 1;
+
+    CL_TestTouchOrderMotion(256, 6, 5, false, true, cmd);
+    T_STREQ(cmd, "point 256 384 touch");
+    CL_TestTouchOrderMotion(768, 6, 5, false, true, cmd);
+    T_STREQ(cmd, "select 7 touch 768 384");
+    re.TraceLocation = CL_TestNoLocation;
+    CL_TestTouchOrderTap(.75f, false, cmd);
+    T_STREQ(cmd, "select 7 touch"); /* no fabricated ground */
+    re.TraceLocation = CL_TestScreenGround;
+    CL_TestTouchOrderMotion(256, 0, 0, true, true, cmd);
+    T_STREQ(cmd, ""); /* out and back is not a tap */
+
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = 1;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+    CL_TestTouchOrderMotion(768, 6, 5, false, true, cmd);
+    T_STREQ(cmd, "point 768 384"); /* explicit point still wins over a hit */
+    CL_TestTouchOrderMotion(768, 0, 0, true, true, cmd);
+    T_STREQ(cmd, "");
+    CL_TestTouchOrderMotion(768, 64, 0, false, false, cmd);
+    T_STREQ(cmd, ""); /* release may be the only motion sample */
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = 0;
+    CL_TestTouchOrderMotion(768, 84, 48, false, true, cmd);
+    T_STREQ(cmd, ""); /* the first rectangle member is not a spell target */
+    CL_TestTouchOrderTap(.75f, false, cmd);
+    T_STREQ(cmd, "select 7");
+    CL_TestTouchOrderTap(.75f, false, cmd);
+    T_STREQ(cmd, "select 7"); /* rapid retry is not desktop same-type select */
+    T_EQ(cl.selection.entity_nums[0], 42);
+    T_EQ(cl.selection.num_selected, 1);
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = 0;
+    CL_TestTouchOrderMotion(256, 84, 48, false, true, cmd);
+    T_STREQ(cmd, "select 7 8 9"); /* preserve a deliberate ordinary marquee */
+
+    re.EntitiesInRect = CL_TestNoEntitiesInRect;
+    same_type_rect = old_rect;
+    Cvar_SetValue("cl_same_type_select", old_same);
+    Cvar_SetValue("cl_context_cursor", old_cursor);
+}
+
+/* Drive real DOWN / UP on separate input polls. The renderer fixture has a
+ * narrow screen-space hit, so leaving the original pixel exposes only ground. */
+static bool CL_TestTouchMovingTrace(viewDef_t const *view, float x, float y, uint32_t *number) {
+    FOR_LOOP(i, view->num_entities) {
+        renderEntity_t const *e = &view->entities[i];
+        if (e->model && !(e->flags & (RF_HIDDEN | RF_NOT_SELECTABLE)) &&
+            e->origin.x == x && e->origin.y == y) {
+            *number = e->number;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void CL_TestTouchMovingTarget(void) {
+    enum { MOVE, COVER, GONE, REUSED, HIDDEN, DEAD, OWNER, ALLY, POINT, SPELL, HOLD, CASES };
+    cstring_t const expected[CASES] = {
+        "select 7 touch 768 384", "select 8 touch 768 384", "", "", "", "", "", "",
+        "point 768 384", "point 768 384", "point 768 384 touch"
+    };
+    SDL_Event events[2] = { 0 };
+    char command[128];
+    centity_t const old_unit = cl.ents[7];
+    re.TraceEntity = CL_TestTouchMovingTrace;
+    FOR_LOOP(i, CASES) {
+        renderEntity_t actors[2] = {
+            { .number = 7, .model = (model_t const *)&cl, .generation = 12, .owner = 3,
+              .flags = RF_HOSTILE | RF_UNIT, .origin = { 768, 384, 0 } },
+            { .number = 8, .model = (model_t const *)&cl, .generation = 1, .owner = 2,
+              .flags = RF_UNIT, .origin = { 768, 384, 0 } }
+        };
+        cl.viewDef.entities = actors;
+        cl.viewDef.num_entities = 1;
+        cl.ents[7] = (centity_t){ .presentation_generation = 12, .current = {
+            .number = 7, .model = 1, .class_id = 11, .player = 3,
+            .flags = EF_UNIT | EF_HOSTILE | EF_HOVER_HEALTH, .stats[ENT_HEALTH] = 128 } };
+        cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = 0;
+        cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = i == SPELL;
+        events[0].tfinger = (SDL_TouchFingerEvent){ .touchId = 1, .fingerId = 1, .type = SDL_FINGERDOWN,
+            .x = .75f, .y = .5f, .timestamp = 1000 };
+        CL_TestTouchOrderRead(events, command);
+        T_STREQ(command, "");
+        actors[0].origin.x += 24;
+        switch (i) {
+        case COVER: cl.viewDef.num_entities = 2; break;
+        case GONE: cl.viewDef.num_entities = 0; break;
+        case REUSED: actors[0].generation = ++cl.ents[7].presentation_generation; break;
+        case HIDDEN: actors[0].flags |= RF_HIDDEN; break;
+        case DEAD: cl.ents[7].current.stats[ENT_HEALTH] = 0; break;
+        case OWNER: actors[0].owner = ++cl.ents[7].current.player; break;
+        case ALLY: cl.ents[7].current.flags &= ~EF_HOSTILE; break;
+        case POINT: cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT; break;
+        }
+        events[0].tfinger.type = SDL_FINGERUP;
+        events[0].tfinger.timestamp = i == HOLD ? 1600 : 1080;
+        CL_TestTouchOrderRead(events, command);
+        if (strcmp(command, expected[i])) fprintf(stderr, "moving touch case %u got '%s'\n", (unsigned)i, command);
+        T_STREQ(command, expected[i]);
+    }
+    cl.viewDef.entities = NULL;
+    cl.viewDef.num_entities = 0;
+    cl.ents[7] = old_unit;
+    re.TraceEntity = CL_TestTouchOrderPick;
+}
+
+/* Ordered, pixel-sized model hits. Only the selected actor may be omitted
+ * from a second trace: a closer tree, ally or other prop must still win. */
+TEST(client_input, touch_overlap_only_behind_local_selection) {
+    struct client_state *old_cl = MemAlloc(sizeof(cl));
+    struct client_static old_cls = cls;
+    refExport_t old_re = re;
+    __typeof__(input) old_input = input;
+    __typeof__(touch_pan) old_touch = touch_pan;
+    mouseEvent_t old_mouse = mouse;
+    SDL_Keymod old_mod = SDL_GetModState();
+    bool (*old_direct)(SDL_TouchID) = touch_is_direct;
+    int const old_orders = Cvar_Integer("cl_touch_orders", 0);
+    int const old_limit = Cvar_Integer("cl_selection_limit", 64);
+    bool const add_down = !Cmd_Exists("+select"), add_up = !Cmd_Exists("-select");
+    uint8_t data[512];
+    UINAME binding;
+    enum { HIT, TREE, FRIEND, BUILDING, INVULNERABLE, DEAD, HIDDEN, TRANSPARENT, REUSED,
+           OFF_RAY, OTHER_OWNER, UNSELECTED, NO_RING, MULTIPLE, STALE_CACHE, REMOTE, NO_XY, SPELL, POINT, CASES };
+
+    memcpy(old_cl, &cl, sizeof(cl));
+    strlcpy(binding, Key_GetBinding(K_MOUSE1, 0), sizeof(binding));
+    if (add_down) Cmd_AddCommand("+select", IN_SelectDown);
+    if (add_up) Cmd_AddCommand("-select", IN_SelectUp);
+    Key_SetBinding(K_MOUSE1, 0, "+select");
+    SDL_SetModState(KMOD_NONE);
+    Cvar_Set("cl_selection_limit", "24");
+    Cvar_Set("cl_touch_orders", "1");
+    memset(&cl, 0, sizeof(cl));
+    input = (__typeof__(input)){ .focus = true };
+    memset(&touch_pan, 0, sizeof(touch_pan)); touch_is_direct = CL_TestTouchDirect;
+    cls.state = ca_active; cls.key_dest = key_game;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    cl.viewDef.player = cl.playerstate.number = 1;
+    cl.viewDef.viewport = (rect_t){ .w = 1, .h = 1 };
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceMinimap = CL_TestNoMinimap;
+    re.TraceEntity = CL_TestTouchMovingTrace;
+    re.EntitiesInRect = CL_TestNoEntitiesInRect;
+    re.CameraUsesTerrainHeight = CL_TestCameraUsesTerrainHeight;
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_ClearLayoutLayer(i);
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+
+    FOR_LOOP(i, CASES) {
+        char cmd[128];
+        cstring_t expected = "select 7 touch 768 384";
+        renderEntity_t actors[3];
+        FOR_LOOP(k, 3) {
+            actors[k] = (renderEntity_t){ .number = 7 + k, .model = (model_t const *)&cl,
+                .origin = { 768, 384, 0 }, .generation = 12, .owner = k ? 3 : 1, .health = 128,
+                .flags = RF_UNIT | (k ? RF_HOSTILE : RF_SELECTED) };
+            cl.ents[7+k] = (centity_t){ .presentation_generation = 12, .current = {
+                .number = 7 + k, .model = 1, .class_id = 31 + k, .player = k ? 3 : 1,
+                .renderfx = k ? 0 : RF_SELECTED, .stats[ENT_HEALTH] = 128,
+                .flags = EF_UNIT | EF_HOVER_HEALTH | (k ? EF_HOSTILE : 0) } };
+        }
+        cl.viewDef.entities = actors;
+        cl.viewDef.num_entities = i == HIDDEN || i == OFF_RAY ? 2 : 3;
+        cl.selection.num_selected = i == STALE_CACHE ? 0 : 1;
+        cl.selection.entity_nums[0] = 7;
+        cl.selection.entity_nums[1] = 42;
+        cls.netchan.remote_address.type = i == REMOTE ? NA_IP : NA_LOOPBACK;
+        cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = i == SPELL;
+        cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = i == POINT ? CURSOR_INPUT_LOCATION_POINT : 0;
+        re.TraceLocation = i == NO_XY ? CL_TestNoLocation : CL_TestScreenGround;
+        switch (i) {
+        case STALE_CACHE: cl.selection.entity_nums[0] = 42; /* fall through */
+        case HIT: expected = "select 7 touch 768 384 over 8"; break;
+        case TREE: actors[1].flags = RF_FOW_BLOCKER; cl.ents[8].current.flags = EF_FOW_BLOCKER; break;
+        case FRIEND: actors[1].flags = RF_UNIT; cl.ents[8].current.flags &= ~EF_HOSTILE; break;
+        case BUILDING: cl.ents[8].current.flags |= EF_BUILDING; break;
+        case INVULNERABLE: cl.ents[8].current.flags &= ~EF_HOVER_HEALTH; cl.ents[8].current.name = 1; break;
+        case DEAD: cl.ents[8].current.stats[ENT_HEALTH] = 0; break;
+        case HIDDEN: actors[1].flags |= RF_HIDDEN; break;
+        case TRANSPARENT: actors[1].tint_valid = true; break; /* zero alpha */
+        case REUSED: cl.ents[8].presentation_generation++; break;
+        case OFF_RAY: actors[1].origin.x++; break;
+        case OTHER_OWNER: actors[0].owner = cl.ents[7].current.player = 2; break;
+        case UNSELECTED: cl.ents[7].current.renderfx &= ~RF_SELECTED; break;
+        case NO_RING: actors[0].flags &= ~RF_SELECTED; break;
+        case MULTIPLE:
+            actors[2].owner = cl.ents[9].current.player = 1;
+            actors[2].flags = RF_UNIT | RF_SELECTED;
+            cl.ents[9].current.renderfx = RF_SELECTED;
+            cl.ents[9].current.flags = EF_UNIT | EF_HOVER_HEALTH;
+            break;
+        case NO_XY: expected = "select 7 touch"; break;
+        case SPELL: expected = "select 7"; break;
+        case POINT: expected = "point 768 384"; break;
+        }
+        renderEntity_t before[3];
+        memcpy(before, actors, sizeof(before));
+        CL_TestTouchOrderTap(.75f, false, cmd);
+        if (strcmp(cmd, expected)) fprintf(stderr, "overlap case %u got '%s'\n", (unsigned)i, cmd);
+        T_STREQ(cmd, expected);
+        T_ASSERT(cl.viewDef.entities == actors && !memcmp(actors, before, sizeof(before)));
+        T_EQ(cl.selection.entity_nums[0], i == STALE_CACHE ? 42 : 7);
+    }
+
+    cl = *old_cl; MemFree(old_cl); cls = old_cls; re = old_re; input = old_input; mouse = old_mouse;
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_SetLayoutLayer(i, cl.layout[i]);
+    touch_is_direct = old_direct; touch_pan = old_touch;
+    Key_SetBinding(K_MOUSE1, 0, binding);
+    if (add_down) Cmd_RemoveCommand("+select");
+    if (add_up) Cmd_RemoveCommand("-select");
+    SDL_SetModState(old_mod);
+    Cvar_SetValue("cl_touch_orders", old_orders);
+    Cvar_SetValue("cl_selection_limit", old_limit);
+}
+
+TEST(client_input, touch_order_routes_only_direct_world_taps_not_hud_or_mouse) {
+    struct client_state *old_cl = MemAlloc(sizeof(cl));
+    struct client_static old_cls = cls;
+    refExport_t old_re = re;
+    __typeof__(input) old_input = input;
+    __typeof__(touch_pan) old_touch = touch_pan;
+    mouseEvent_t old_mouse = mouse;
+    SDL_Keymod old_mod = SDL_GetModState();
+    bool (*old_direct)(SDL_TouchID) = touch_is_direct;
+    int old_orders = Cvar_Integer("cl_touch_orders", 0);
+    int old_limit = Cvar_Integer("cl_selection_limit", 64);
+    bool add_down = !Cmd_Exists("+select"), add_up = !Cmd_Exists("-select");
+    UINAME binding;
+    char ground[128], entity[128], repeat[128], mouse_click[128], disabled[128], skill[128], hud[128];
+    uint8_t data[512], packet[512];
+    sizeBuf_t msg;
+    uiFrame_t empty = { 0 }, frame = { .number = 1, .flags.type = FT_TEXTURE,
+        .size = { UI_BASE_WIDTH, UI_BASE_HEIGHT }, .tooltip = "HUD" };
+
+    memcpy(old_cl, &cl, sizeof(cl));
+    strlcpy(binding, Key_GetBinding(K_MOUSE1, 0), sizeof(binding));
+    if (add_down) Cmd_AddCommand("+select", IN_SelectDown);
+    if (add_up) Cmd_AddCommand("-select", IN_SelectUp);
+    Key_SetBinding(K_MOUSE1, 0, "+select");
+    SDL_SetModState(KMOD_NONE);
+    Cvar_Set("cl_selection_limit", "24");
+    Cvar_Set("cl_touch_orders", "1");
+    memset(&cl, 0, sizeof(cl));
+    input = (__typeof__(input)){ .focus = true };
+    memset(&touch_pan, 0, sizeof(touch_pan)); touch_is_direct = CL_TestTouchDirect;
+    cls.state = ca_active; cls.key_dest = key_game;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    cl.selection.num_selected = 1;
+    cl.selection.entity_nums[0] = 42;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceMinimap = CL_TestNoMinimap;
+    re.TraceEntity = CL_TestTouchOrderPick;
+    re.TraceLocation = CL_TestScreenGround;
+    /* Before touch ordering, a repeated entity tap enters the ordinary
+     * double-click selection path. Supply its complete renderer contract. */
+    re.EntitiesInRect = CL_TestNoEntitiesInRect;
+    re.CameraUsesTerrainHeight = CL_TestCameraUsesTerrainHeight;
+    cl.viewDef.viewport = (rect_t){ .w = 1, .h = 1 };
+    cl.ents[7].current.class_id = 0x11111111u;
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_ClearLayoutLayer(i);
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+    CL_TestTouchOrderTap(.25f, false, ground);
+    CL_TestTouchOrderTap(.75f, false, entity);
+    CL_TestTouchOrderTap(.75f, false, repeat);
+    uint32_t const selected = cl.selection.entity_nums[0];
+    CL_TestTouchOrderTap(.25f, true, mouse_click);
+    Cvar_Set("cl_touch_orders", "0");
+    CL_TestTouchOrderTap(.25f, false, disabled);
+    Cvar_Set("cl_touch_orders", "1");
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+    CL_TestTouchOrderTap(.75f, false, skill);
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = 0;
+    CL_TestTouchOrderTravelAndRetarget();
+    CL_TestTouchMovingTarget();
+    SZ_Init(&msg, packet, sizeof(packet));
+    MSG_WriteByte(&msg, LAYER_CONSOLE);
+    MSG_WriteDeltaUIFrame(&msg, &empty, &frame, true); MSG_WriteByte(&msg, 0);
+    MSG_WriteLong(&msg, 0); MSG_WriteShort(&msg, 0);
+    CL_ParseLayout(&msg);
+    CL_TestTouchOrderTap(.25f, false, hud);
+
+    MemFree(cl.layout[LAYER_CONSOLE]);
+    cl = *old_cl; MemFree(old_cl); cls = old_cls; re = old_re; input = old_input; mouse = old_mouse;
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_SetLayoutLayer(i, cl.layout[i]);
+    touch_is_direct = old_direct; touch_pan = old_touch;
+    Key_SetBinding(K_MOUSE1, 0, binding);
+    if (add_down) Cmd_RemoveCommand("+select");
+    if (add_up) Cmd_RemoveCommand("-select");
+    SDL_SetModState(old_mod);
+    Cvar_SetValue("cl_touch_orders", old_orders);
+    Cvar_SetValue("cl_selection_limit", old_limit);
+
+    T_STREQ(ground, "point 256 384 touch");
+    T_STREQ(entity, "select 7 touch 768 384");
+    T_STREQ(repeat, "select 7 touch 768 384");
+    T_EQ(selected, 42); /* only the server knows when a tap changes selection */
+    T_STREQ(mouse_click, "point 256 384");
+    T_STREQ(disabled, "point 256 384");
+    T_STREQ(skill, "point 768 384");
+    T_STREQ(hud, "");
+}
+
 TEST(client_input, two_finger_tap_sends_right_click) {
     struct client_state *old_cl = MemAlloc(sizeof(cl));
     struct client_static old_cls = cls;
@@ -4272,6 +4826,39 @@ TEST(client_input, two_finger_tap_sends_right_click) {
     T_EQ(cls.netchan.message.cursize, 0);
     T_ASSERT(!touch_pan.count);
 
+    uiCanvas_t const previous_canvas = CL_TestSwapCanvas(UI_ResolveCanvas(CL_TestWindowSize(), UI_CANVAS_STRETCH));
+    /* A world contact plus a second contact starting on the HUD must
+     * neither complete a left selection nor send Smart at the world midpoint. */
+    uint8_t packet[512];
+    sizeBuf_t msg;
+    uiFrame_t empty = { 0 }, frame = { .number = 1, .flags.type = FT_TEXTURE,
+        .size = { UI_BASE_WIDTH * .25f, UI_BASE_HEIGHT }, .tooltip = "HUD" };
+    SZ_Init(&msg, packet, sizeof(packet));
+    MSG_WriteByte(&msg, LAYER_CONSOLE);
+    MSG_WriteDeltaUIFrame(&msg, &empty, &frame, true); MSG_WriteByte(&msg, 0);
+    MSG_WriteLong(&msg, 0); MSG_WriteShort(&msg, 0);
+    CL_ParseLayout(&msg);
+    T_FEQ(SCR_ScreenToUI(512, 384).x, UI_BASE_WIDTH * .5f, .00001f);
+    T_FEQ(SCR_ScreenToUI(512, 384).y, UI_BASE_HEIGHT * .5f, .00001f);
+    T_ASSERT(SCR_LayoutHitTest(128, 384));
+    T_ASSERT(!SCR_LayoutHitTest(512, 384) && !SCR_LayoutHitTest(896, 384));
+    for (int reverse = 0; reverse <= 1; reverse++) {
+        SZ_Init(&cls.netchan.message, data, sizeof(data));
+        CL_TestPushFinger(SDL_FINGERDOWN, 14, .875f, .5f, 7000);
+        CL_TestPushFinger(SDL_FINGERDOWN, 15, .125f, .5f, 7010);
+        CL_TestPushFinger(SDL_FINGERUP, reverse ? 15 : 14, reverse ? .125f : .875f, .5f, 7020);
+        CL_TestPushFinger(SDL_FINGERUP, reverse ? 14 : 15, reverse ? .875f : .125f, .5f, 7030);
+        CL_Input();
+        fprintf(stderr, "HUDTOUCH reverse=%d at128=%d at512=%d at896=%d output=%u\n",
+                reverse, SCR_LayoutHitTest(128, 384), SCR_LayoutHitTest(512, 384),
+                SCR_LayoutHitTest(896, 384), (unsigned)cls.netchan.message.cursize);
+        T_EQ(cls.netchan.message.cursize, 0);
+        T_ASSERT(!touch_pan.count && !input.select && !smart_click_active);
+    }
+    MemFree(cl.layout[LAYER_CONSOLE]);
+    SCR_ClearLayoutLayer(LAYER_CONSOLE);
+    CL_TestSwapCanvas(previous_canvas);
+
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
     SDL_SetEventFilter(had_event_filter ? old_event_filter : NULL,
                        had_event_filter ? old_event_filter_data : NULL);
@@ -4300,6 +4887,7 @@ TEST(client_input, two_finger_pinch_zoom_respects_camera_policy) {
     __typeof__(pinch_motion) old_pinch = pinch_motion;
     __typeof__(pan_motion) old_pan = pan_motion;
     __typeof__(camera_drag) old_drag = camera_drag;
+    bool const old_unready_reset = gamepad_unready_reset;
     mouseEvent_t old_mouse = mouse;
     bool (*old_direct)(SDL_TouchID) = touch_is_direct;
     SDL_EventFilter old_event_filter = NULL;
@@ -4340,7 +4928,10 @@ TEST(client_input, two_finger_pinch_zoom_respects_camera_policy) {
     Cvar_Set("camera_max_distance", "3000");
     Cvar_Set("wc3_camera_default_distance", "1650");
     Cvar_Set("wc3_camera_max_distance", "3000");
-    FOR_LOOP(j, 2) cl.viewDef.camerastate[j].distance = 2000;
+    FOR_LOOP(j, 2) {
+        cl.viewDef.camerastate[j].distance = 2000;
+        cl.viewDef.camerastate[j].origin = (vec3_t){ 500, 400, 0 };
+    }
     SZ_Init(&cls.netchan.message, data, sizeof(data));
 
     CL_TestPushFinger(SDL_FINGERDOWN, 1, .35f, .5f, 1000);
@@ -4378,6 +4969,114 @@ TEST(client_input, two_finger_pinch_zoom_respects_camera_policy) {
     CL_Input();
     T_ASSERT(!touch_pan.count && !touch_pan.pointer_down && !touch_pan.gesture);
     T_ASSERT(!pinch_motion.pending && !camera_drag.active);
+    /* Three centered zooms must send only VIEW. Even a zero-distance
+     * FOCUS is a manual camera override to a following server. */
+    inputCmd_t cmd = { 0 };
+    sizeBuf_t *out = &cls.netchan.message;
+    T_ASSERT(!cl.camera_prediction.active);
+    FOR_LOOP(i, 3) {
+        T_EQ(MSG_ReadByte(out), clc_input);
+        T_ASSERT(MSG_ReadInput(out, &cmd));
+        T_EQ(cmd.action, BZ_INPUT_VIEW);
+    }
+    T_EQ(out->readcount, out->cursize);
+
+    /* Pinch with a genuine +64 px midpoint drag, both lifts coalesced in
+     * the same poll: do not suppress the pan, duplicate it or emit Smart. */
+    SZ_Init(out, data, sizeof(data));
+    CL_TestPushFinger(SDL_FINGERDOWN, 3, .375f, .5f, 2000);
+    CL_TestPushFinger(SDL_FINGERDOWN, 4, .625f, .5f, 2010);
+    CL_TestPushFinger(SDL_FINGERMOTION, 3, .3125f, .5f, 2020);
+    CL_TestPushFinger(SDL_FINGERMOTION, 4, .8125f, .5f, 2021);
+    CL_TestPushFinger(SDL_FINGERUP, 3, .3125f, .5f, 2030);
+    CL_TestPushFinger(SDL_FINGERUP, 4, .8125f, .5f, 2031);
+    CL_Input();
+    T_EQ(MSG_ReadByte(out), clc_input);
+    T_ASSERT(MSG_ReadInput(out, &cmd));
+    T_EQ(cmd.action, BZ_INPUT_FOCUS);
+    vec2_t const expected = CL_ClampCameraPosition((vec2_t){ 436, 400 });
+    T_FEQ(cmd.focus.x, expected.x, .01f);
+    T_FEQ(cmd.focus.y, expected.y, .01f);
+    T_EQ(MSG_ReadByte(out), clc_input);
+    T_ASSERT(MSG_ReadInput(out, &cmd));
+    T_EQ(cmd.action, BZ_INPUT_VIEW);
+    T_FEQ(cl.viewDef.camerastate[0].distance, 1500, .1f);
+    T_EQ(out->readcount, out->cursize);
+    T_ASSERT(!touch_pan.count && !touch_pan.gesture && !camera_drag.active);
+
+    /* The same centered pinch may straddle two event polls, in either
+     * finger order. An early FOCUS cannot be undone by a later VIEW: it
+     * would detach the following camera even if XY ended up unchanged.
+     * Exercise the next pair as well, after pinching is already true. */
+    FOR_LOOP(reverse, 2) {
+        SZ_Init(out, data, sizeof(data));
+        FOR_LOOP(j, 2) {
+            cl.viewDef.camerastate[j].distance = 2000;
+            cl.viewDef.camerastate[j].origin = (vec3_t){ 500, 400, 0 };
+        }
+        cl.camera_prediction.active = false;
+        uint32_t const t = 3000 + reverse * 100;
+        CL_TestPushFinger(SDL_FINGERDOWN, 5, .375f, .5f, t);
+        CL_TestPushFinger(SDL_FINGERDOWN, 6, .625f, .5f, t + 1);
+        CL_Input();
+        FOR_LOOP(step, 2) {
+            float const x = step ? .25f : .3125f;
+            CL_TestPushFinger(SDL_FINGERMOTION, reverse ? 6 : 5,
+                              reverse ? 1.0f - x : x, .5f, t + 10 + step * 20);
+            CL_Input();
+            T_EQ(out->readcount, out->cursize);
+            T_ASSERT(!cl.camera_prediction.active);
+            CL_TestPushFinger(SDL_FINGERMOTION, reverse ? 5 : 6,
+                              reverse ? x : 1.0f - x, .5f, t + 11 + step * 20);
+            CL_Input();
+            T_ASSERT(touch_pan.pinching && !touch_pan.tap_candidate);
+            T_EQ(MSG_ReadByte(out), clc_input);
+            T_ASSERT(MSG_ReadInput(out, &cmd));
+            T_EQ(cmd.action, BZ_INPUT_VIEW);
+            T_EQ(out->readcount, out->cursize);
+            T_ASSERT(!cl.camera_prediction.active);
+            T_FEQ(cl.viewDef.camerastate[0].distance, step ? 1250.0f : 2000.0f * 2 / 3, .1f);
+        }
+        CL_TestPushFinger(SDL_FINGERUP, reverse ? 5 : 6, reverse ? .25f : .75f, .5f, t + 60);
+        CL_TestPushFinger(SDL_FINGERUP, reverse ? 6 : 5, reverse ? .75f : .25f, .5f, t + 61);
+        CL_Input();
+        T_EQ(out->readcount, out->cursize);
+        T_ASSERT(!touch_pan.count && !camera_drag.active && !pan_motion.pending);
+    }
+
+    /* One stationary contact must not suppress a real pan. With no partner
+     * motion, publish it by the following poll or at the first lift. Once
+     * panning, further movement must not be throttled by the pinch check. */
+    FOR_LOOP(lift, 2) {
+        SZ_Init(out, data, sizeof(data));
+        FOR_LOOP(j, 2) cl.viewDef.camerastate[j].origin = (vec3_t){ 500, 400, 0 };
+        cl.camera_prediction.active = false;
+        uint32_t const t = 4000 + lift * 100;
+        CL_TestPushFinger(SDL_FINGERDOWN, 7, .375f, .5f, t);
+        CL_TestPushFinger(SDL_FINGERDOWN, 8, .625f, .5f, t + 1);
+        CL_TestPushFinger(SDL_FINGERMOTION, 8, .75f, .5f, t + 10);
+        CL_Input();
+        if (lift) CL_TestPushFinger(SDL_FINGERUP, 7, .375f, .5f, t + 11);
+        CL_Input();
+        T_EQ(MSG_ReadByte(out), clc_input);
+        T_ASSERT(MSG_ReadInput(out, &cmd));
+        T_EQ(cmd.action, BZ_INPUT_FOCUS);
+        T_FEQ(cmd.focus.x, expected.x, .01f);
+        T_EQ(out->readcount, out->cursize);
+        if (!lift) {
+            CL_TestPushFinger(SDL_FINGERMOTION, 8, .8125f, .5f, t + 20);
+            CL_Input();
+            T_EQ(MSG_ReadByte(out), clc_input);
+            T_ASSERT(MSG_ReadInput(out, &cmd));
+            T_EQ(cmd.action, BZ_INPUT_FOCUS);
+            T_EQ(out->readcount, out->cursize);
+            CL_TestPushFinger(SDL_FINGERUP, 7, .375f, .5f, t + 21);
+        }
+        CL_TestPushFinger(SDL_FINGERUP, 8, lift ? .75f : .8125f, .5f, t + 30);
+        CL_Input();
+        T_EQ(out->readcount, out->cursize);
+        T_ASSERT(!touch_pan.count && !camera_drag.active && !pan_motion.pending);
+    }
 
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
@@ -4390,6 +5089,7 @@ TEST(client_input, two_finger_pinch_zoom_respects_camera_policy) {
     Cvar_SetValue("wc3_camera_max_distance", old_max);
     input = old_input; touch_pan = old_touch; pinch_motion = old_pinch;
     pan_motion = old_pan; camera_drag = old_drag; touch_is_direct = old_direct;
+    gamepad_unready_reset = old_unready_reset;
     Key_SetBinding(K_MOUSE1, 0, old_mouse1_binding);
     Key_SetBinding(K_MOUSE2, 0, old_mouse2_binding);
     mouse = old_mouse; re = old_re; cls = old_cls;
@@ -4408,6 +5108,7 @@ TEST(client_input, two_finger_translation_does_not_zoom_and_focus_cancels_pinch)
     __typeof__(pinch_motion) old_pinch = pinch_motion;
     __typeof__(pan_motion) old_pan = pan_motion;
     __typeof__(camera_drag) old_drag = camera_drag;
+    bool const old_unready_reset = gamepad_unready_reset;
     mouseEvent_t old_mouse = mouse;
     bool (*old_direct)(SDL_TouchID) = touch_is_direct;
     SDL_EventFilter old_event_filter = NULL;
@@ -4492,6 +5193,7 @@ TEST(client_input, two_finger_translation_does_not_zoom_and_focus_cancels_pinch)
                        had_event_filter ? old_event_filter_data : NULL);
     input = old_input; touch_pan = old_touch; pinch_motion = old_pinch;
     pan_motion = old_pan; camera_drag = old_drag; touch_is_direct = old_direct;
+    gamepad_unready_reset = old_unready_reset;
     Key_SetBinding(K_MOUSE1, 0, old_mouse1_binding);
     Key_SetBinding(K_MOUSE2, 0, old_mouse2_binding);
     mouse = old_mouse; re = old_re; cls = old_cls;
@@ -4597,14 +5299,218 @@ TEST(client_input, pan_uses_configured_surface) {
 #endif
 
 #ifdef BZ_TESTS
+/* Exercise the actual player delta and a full touch poll, including a drag
+ * that ends before the next render. An origin of (0,0) alone is not a lock. */
+static void CL_TestFocusSample(float x, float y, uint16_t flags) {
+    uint8_t data[1024];
+    sizeBuf_t msg;
+    player_t next = cl.playerstate;
+    next.client_ui_state = CLIENT_UI_GAME;
+    next.number = 1;
+    next.vieworigin = (vec3_t){ x, y, 0 };
+    next.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = flags;
+    next.distance = 1650;
+    SZ_Init(&msg, data, sizeof(data));
+    MSG_WriteByte(&msg, svc_playerinfo);
+    MSG_WriteDeltaPlayerState(&msg, &cl.playerstate, &next);
+    CL_ParseServerMessage(&msg);
+    T_EQ(msg.readcount, msg.cursize);
+    T_EQ(cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS], flags);
+}
+
+static void CL_TestFocusDrag(void) {
+    SDL_Event const events[] = {
+        { .tfinger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 1, .x = .5f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 2, .x = .75f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 1, .x = .375f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 2, .x = .625f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERUP, .touchId = 1, .fingerId = 1, .x = .375f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERUP, .touchId = 1, .fingerId = 2, .x = .625f, .y = .5f } },
+        { 0 }
+    };
+    touch_order_events = events;
+    CL_InputEvents(CL_TestTouchOrderPoll);
+    touch_order_events = NULL;
+    T_ASSERT(!touch_pan.count && !camera_drag.active);
+}
+
+static void CL_TestFocusXY(float x, float y) {
+    FOR_LOOP(i, 2) {
+        T_FEQ(cl.viewDef.camerastate[i].origin.x, x, 0.001f);
+        T_FEQ(cl.viewDef.camerastate[i].origin.y, y, 0.001f);
+    }
+}
+
+/* A drag can outlive a script lock. Motion from its old anchor must
+ * not become the first manual pan after the camera returns to a Hero. */
+static void CL_TestFocusHeldThroughUnlock(uint16_t fixed, bool began_free) {
+    SDL_Event const down[] = {
+        { .tfinger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 1, .x = .5f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERDOWN, .touchId = 1, .fingerId = 2, .x = .75f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 1, .x = .375f, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 2, .x = .625f, .y = .5f } },
+        { 0 }
+    };
+    /* One pixel of jitter immediately after unlock, then lift. */
+    SDL_Event const release[] = {
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 1, .x = 383.f/1024, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERMOTION, .touchId = 1, .fingerId = 2, .x = 639.f/1024, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERUP, .touchId = 1, .fingerId = 1, .x = 383.f/1024, .y = .5f } },
+        { .tfinger = { .type = SDL_FINGERUP, .touchId = 1, .fingerId = 2, .x = 639.f/1024, .y = .5f } },
+        { 0 }
+    };
+    inputCmd_t focus = { 0 };
+    cl.time += BZ_INPUT_MAX_MSEC + 1; /* separate the two independent gestures */
+    CL_TestFocusSample(0, 0, began_free ? 0 : fixed);
+    touch_order_events = down;
+    CL_InputEvents(CL_TestTouchOrderPoll);
+    touch_order_events = NULL;
+    T_EQ(touch_pan.count, 2);
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), began_free ? 1 : 0);
+    if (began_free) {
+        T_FEQ(focus.focus.x, 128, 0.001f);
+        CL_TestFocusSample(0, 0, fixed);
+    }
+    CL_TestFocusXY(0, 0);
+    CL_TestFocusSample(228, 75, 0);
+    uint32_t const before = cls.netchan.message.cursize;
+    touch_order_events = release;
+    CL_InputEvents(CL_TestTouchOrderPoll);
+    touch_order_events = NULL;
+    T_EQ(cls.netchan.message.cursize, before);
+    T_ASSERT(!touch_pan.count && !camera_drag.active && !cl.camera_prediction.active);
+    T_FEQ(cl.viewDef.camerastate[0].origin.x, 228, 0.001f);
+    T_FEQ(cl.viewDef.camerastate[0].origin.y, 75, 0.001f);
+    cls.netchan.message.readcount = cls.netchan.message.cursize;
+}
+
+TEST(client_input, touch_fixed_focus_delta_and_manual_pan) {
+    uint16_t const fixed = 1u << 2;
+    uint8_t data[512];
+    inputCmd_t focus = { 0 };
+    struct client_state *saved = MemAlloc(sizeof(cl));
+    struct client_static old_cls = cls;
+    refExport_t old_re = re;
+    __typeof__(input) old_input = input;
+    __typeof__(touch_pan) old_touch = touch_pan;
+    __typeof__(camera_drag) old_drag = camera_drag;
+    __typeof__(pinch_motion) old_pinch = pinch_motion;
+    __typeof__(pan_motion) old_pan = pan_motion;
+    mouseEvent_t old_mouse = mouse;
+    bool (*old_direct)(SDL_TouchID) = touch_is_direct;
+    int const old_orders = Cvar_Integer("cl_touch_orders", 0);
+    UINAME old_left, old_right;
+    memcpy(saved, &cl, sizeof(cl));
+    strlcpy(old_left, Key_GetBinding(K_MOUSE1, 0), sizeof(old_left));
+    strlcpy(old_right, Key_GetBinding(K_MOUSE2, 0), sizeof(old_right));
+    Key_SetBinding(K_MOUSE1, 0, ""); Key_SetBinding(K_MOUSE2, 0, "");
+    CL_TestWorldBounds(true);
+    memset(&cl, 0, sizeof(cl));
+    input = (__typeof__(input)){ .focus = true };
+    memset(&touch_pan, 0, sizeof(touch_pan));
+    camera_drag.active = pinch_motion.pending = pan_motion.pending = false;
+    touch_is_direct = CL_TestTouchDirect;
+    cls.state = ca_active; cls.key_dest = key_game;
+    cls.netchan.remote_address.type = NA_LOOPBACK;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.CameraUsesTerrainHeight = CL_TestCameraUsesTerrainHeight;
+    re.TraceLocation = re.TraceCameraPlane = CL_TestScreenGround;
+    re.TraceMinimap = CL_TestNoMinimap;
+    re.TraceEntity = CL_TestSelectEntity;
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_ClearLayoutLayer(i);
+    Cvar_Set("cl_touch_orders", "1");
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+
+    CL_TestFocusSample(0, 0, 0);
+    CL_TestFocusDrag();
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), 1);
+    T_FEQ(focus.focus.x, 128, 0.001f);
+    T_FEQ(focus.focus.y, 0, 0.001f);
+    CL_TestFocusXY(128, 0);
+    cl.time += 50;
+    CL_TestFocusSample(0, 0, 0); /* ordinary in-flight focus: do not pull back */
+    T_ASSERT(cl.camera_prediction.active);
+    CL_TestFocusXY(128, 0);
+
+    cl.time += 50;
+    CL_TestFocusSample(0, 0, fixed); /* same XY, changed policy only */
+    T_ASSERT(!cl.camera_prediction.active && !cl.camera_prediction.scrolling);
+    CL_TestFocusXY(0, 0);
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+    CL_TestFocusDrag();
+    T_EQ(cls.netchan.message.cursize, 0);
+    CL_TestFocusXY(0, 0);
+    CL_TestFocusSample(100, 75, fixed | CURSOR_INPUT_LOCATION_POINT);
+    CL_TestFocusXY(100, 75);
+    re.TraceMinimap = CL_TestMinimap;
+    T_ASSERT(CL_TryMinimapClick(10, 20));
+    CL_EndMinimapDrag();
+    T_EQ(cls.netchan.message.cursize, 0);
+    CL_TestFocusXY(100, 75);
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+    CL_TestFocusSample(100, 75, fixed | CURSOR_INPUT_MINIMAP_POINT);
+    T_ASSERT(CL_TryMinimapClick(10, 20));
+    char command[128] = { 0 };
+    T_EQ(MSG_ReadByte(&cls.netchan.message), clc_stringcmd);
+    MSG_ReadString(&cls.netchan.message, command);
+    T_STREQ(command, "point 300 400");
+    T_EQ(cls.netchan.message.readcount, cls.netchan.message.cursize);
+
+    SZ_Init(&cls.netchan.message, data, sizeof(data));
+    CL_TestFocusSample(100, 75, 0);
+    CL_TestFocusDrag();
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), 1);
+    T_FEQ(focus.focus.x, 228, 0.001f);
+    T_FEQ(focus.focus.y, 75, 0.001f);
+    CL_TestFocusXY(228, 75);
+    CL_TestFocusSample(100, 75, 0);
+    CL_TestFocusXY(228, 75);
+    CL_TestFocusSample(228, 75, 0);
+    T_ASSERT(!cl.camera_prediction.active);
+    CL_TestFocusXY(228, 75);
+
+    CL_TestFocusHeldThroughUnlock(fixed, false);
+    CL_TestFocusHeldThroughUnlock(fixed, true);
+    CL_TestFocusDrag(); /* a new gesture is admitted immediately */
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), 1);
+    T_FEQ(focus.focus.x, 356, 0.001f);
+    CL_TestFocusSample(356, 75, 0);
+    T_ASSERT(!cl.camera_prediction.active);
+    CL_TestFocusXY(356, 75);
+
+    /* Neither a remote snapshot nor a disabled local mode owns the camera. */
+    cls.netchan.remote_address.type = NA_IP;
+    CL_TestFocusSample(228, 75, fixed);
+    CL_SetCameraPosition((vec2_t){ 183, 41 });
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), 1);
+    CL_TestFocusXY(183, 41);
+    cls.netchan.remote_address.type = NA_LOOPBACK;
+    Cvar_Set("cl_touch_orders", "0");
+    CL_SetCameraPosition((vec2_t){ 180, 42 });
+    T_EQ(CL_TestCountFocus(&cls.netchan.message, &focus), 1);
+    CL_TestFocusXY(180, 42);
+
+    Cvar_SetValue("cl_touch_orders", old_orders);
+    Key_SetBinding(K_MOUSE1, 0, old_left);
+    Key_SetBinding(K_MOUSE2, 0, old_right);
+    input = old_input; touch_pan = old_touch; camera_drag = old_drag;
+    pan_motion = old_pan; pinch_motion = old_pinch; touch_is_direct = old_direct;
+    mouse = old_mouse; re = old_re; cls = old_cls;
+    cl = *saved; MemFree(saved);
+    FOR_LOOP(i, MAX_LAYOUT_LAYERS) SCR_SetLayoutLayer(i, cl.layout[i]);
+    CL_TestWorldBounds(false);
+}
+
 /* Losing gameplay ownership sends a release once and terminates every held control. */
 TEST(client_input, modal_releases_movement_and_drags) {
     uint8_t data[64];
     sizeBuf_t old_msg = cls.netchan.message;
     int old_state = cls.state, old_dest = cls.key_dest;
+    bool const old_unready_reset = gamepad_unready_reset;
     inputCmd_t cmd;
     SZ_Init(&cls.netchan.message, data, sizeof(data));
     cls.state = ca_active; cls.key_dest = key_menu;
+    gamepad_unready_reset = false;
     input.buttons = input.sent = BZ_MOVE_FORWARD;
     input.select = input.look = camera_drag.active = smart_click_active = true;
     cl.selection.in_progress = true; cam_west = true;
@@ -4616,6 +5522,7 @@ TEST(client_input, modal_releases_movement_and_drags) {
     T_ASSERT(!cl.selection.in_progress);
     uint32_t size = cls.netchan.message.cursize;
     CL_InputFrame(); T_EQ(cls.netchan.message.cursize, size);
+    gamepad_unready_reset = old_unready_reset;
     cls.netchan.message = old_msg; cls.state = old_state; cls.key_dest = old_dest;
 }
 #endif

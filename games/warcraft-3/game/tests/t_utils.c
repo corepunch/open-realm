@@ -203,6 +203,7 @@ static void reset_test_state(void) {
         game.clients[i].ps.stats[PLAYERSTATE_FOOD_CAP_CEILING] = 100;
         game.clients[i].ps.stats[PLAYERSTATE_GOLD_UPKEEP_RATE] = 100;
         game.clients[i].ps.stats[PLAYERSTATE_LUMBER_UPKEEP_RATE] = 100;
+        game.clients[i].jass.handicap = 1.0f;
         game.clients[i].jass.handicap_xp = 1.0f;
         g_edicts[i].client = &game.clients[i];
     }
@@ -252,6 +253,7 @@ static bool run_test_jass_impl(cstring_t src, cstring_t expected) {
         .natives          = jass_funcs,
         .rawcodes         = jass_rawcodes,
         .GetPlayerByNumber = G_GetPlayerByNumber,
+        .SingleViewer = G_SingleViewer,
         .TimerCoroutineValid = G_TimerCoroutineValid,
         .RuntimeError     = ignore_jass_error,
         .SaveHandle       = G_SaveJassHandle,

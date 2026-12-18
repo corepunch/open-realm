@@ -132,7 +132,11 @@ MATH_FUNC(AbilityId, class_id, string, integer);
 MATH_FUNC(UnitId2String, GetClassName, integer, string);
 MATH_FUNC(AbilityId2String, GetClassName, integer, string);
 MATH_FUNC(S2I, atoi, string, integer);
-MATH_FUNC(S2R, atoi, string, number);
+uint32_t S2R(jass_t *j) {
+    cstring_t text = jass_checkstring(j, 1);
+    float value = text ? strtof(text, NULL) : 0.0f;
+    return jass_pushnumber(j, isfinite(value) ? value : 0.0f);
+}
 
 uint32_t I2S(jass_t *j) {
     int32_t i = jass_checkinteger(j, 1);
@@ -781,7 +785,7 @@ uint32_t GetEventUnitState(jass_t *j) {
     return jass_pushnullhandle(j, "unitstate");
 }
 uint32_t GetEventDamage(jass_t *j) {
-    return jass_pushnumber(j, (float)jass_getcontext(j)->eventValue);
+    return jass_pushnumber(j, jass_getcontext(j)->eventDamage);
 }
 uint32_t GetEventDamageSource(jass_t *j) {
     return jass_pushlighthandle(j, jass_getcontext(j)->source, "unit");
@@ -840,7 +844,7 @@ uint32_t SetWidgetLife(jass_t *j) {
     if (whichWidget) {
         bool const was_dead = M_IsDead(whichWidget);
         float const oldLife = whichWidget->health.value;
-        G_SetHealth(whichWidget, newLife);
+        G_SetScriptHealth(whichWidget, newLife);
         /* Match SetUnitState(UNIT_STATE_LIFE): setting a live widget's life
          * to zero must run its death lifecycle, not leave a zero-life entity
          * without death events or cleanup. */
@@ -1410,10 +1414,47 @@ uint32_t PlaceRandomItem(jass_t *j) {
     item = SP_SpawnAtLocation(selected, 0, &MAKE(vec2_t, x, y));
     return item ? jass_pushlighthandle(j, item, "item") : jass_pushnullhandle(j, "item");
 }
+
+/* Use active map/edition tables, not a list of retail rawcodes. Some custom
+ * SLKs omit the editor-only hostilePal field but still specify race=creeps.
+ * As for item pools, consume one random value per successful choice. */
+static bool JassCreepCandidate(uint32_t id, int32_t requested, char terrain) {
+    if (!id) return false;
+    UnitBalance_t const *b = G_UnitBalance(id);
+    if (b->level <= 0 || (requested != -1 && b->level != requested) ||
+        b->maxHealth <= 0 || G_BalanceIsHero(b) ||
+        G_UnitIsBuilding(id)) return false;
+    UnitData_t const *data = G_UnitData(id);
+    UnitUI_t const *ui = G_UnitUI(id);
+    if ((!data->race || strcasecmp(data->race, "creeps")) && !ui->hostilePal) return false;
+    if (!ui->modelFile || !*ui->modelFile || !strcmp(ui->modelFile, "_") ||
+        ui->campaign || ui->hiddenInEditor) return false;
+    cstring_t tiles = b->tilesets && *b->tilesets ? b->tilesets : ui->tilesets;
+    return !terrain || !tiles || !*tiles || strchr(tiles, '*') || strchr(tiles, terrain);
+}
+
 uint32_t ChooseRandomCreep(jass_t *j) {
-    //int32_t level = jass_checkinteger(j, 1);
+    int32_t const requested = jass_checkinteger(j, 1);
+    mapInfo_t const *info = level.mapinfo;
+    char const terrain = info ? info->mainGroundType : 0;
+    uint32_t const total = g_UnitBalanceCount + (info && info->userCreatedUnits ? info->num_userCreatedUnits : 0);
+    uint32_t count = 0, pick = 0;
+    if (requested <= 0 && requested != -1) return jass_pushinteger(j, 0);
+    FOR_LOOP(pass, 2) {
+        FOR_LOOP(i, total) {
+            uint32_t id = i < g_UnitBalanceCount ? g_UnitBalance[i].id :
+                info->userCreatedUnits[i - g_UnitBalanceCount].newUnitID;
+            if (!JassCreepCandidate(id, requested, terrain)) continue;
+            if (!pass) count++;
+            else if (pick) pick--;
+            else return jass_pushinteger(j, (int32_t)id);
+        }
+        if (!count) break;
+        if (!pass) pick = (uint32_t)rand() % count;
+    }
     return jass_pushinteger(j, 0);
 }
+
 uint32_t ChooseRandomNPBuilding(jass_t *j) {
     return jass_pushinteger(j, 0);
 }
@@ -1658,11 +1699,11 @@ uint32_t SetFalseTimeOfDay(jass_t *j) {
     return 0;
 }
 uint32_t SetTimeOfDayScale(jass_t *j) {
-    //float r = jass_checknumber(j, 1);
+    G_SetTimeOfDayScale(jass_checknumber(j, 1));
     return 0;
 }
 uint32_t GetTimeOfDayScale(jass_t *j) {
-    return jass_pushnumber(j, 0);
+    return jass_pushnumber(j, G_GetTimeOfDayScale());
 }
 uint32_t ShowInterface(jass_t *j) {
     bool flag = jass_checkboolean(j, 1);
@@ -1734,7 +1775,14 @@ uint32_t PingMinimapEx(jass_t *j) {
     return 0;
 }
 uint32_t SetAltMinimapIcon(jass_t *j) {
-    //cstring_t iconPath = jass_checkstring(j, 1); /* TODO: minimap icon override not yet implemented */
+    cstring_t const path = jass_checkstring(j, 1);
+    if (!path || !*path || strlen(path) >= MAX_PATHLEN) return 0;
+    FOR_LOOP(i, game.max_clients) {
+        gameClient_t *client = &game.clients[i];
+        if (currentplayer && currentplayer != &client->ps) continue;
+        strlcpy(client->alt_minimap_icon, path, sizeof(client->alt_minimap_icon));
+        G_BindAltMinimapIcon(client);
+    }
     return 0;
 }
 uint32_t EnableOcclusion(jass_t *j) {

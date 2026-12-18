@@ -1882,6 +1882,81 @@ TEST(wc3_building, researched_attack_damage_effect_tracks_level_delta) {
     building_restore_upgrade_data(old, rows);
 }
 
+/* Apply Attack Upgrade Bonus (ratt) uses the unit's dmgUp1/dmgUp2, not the
+ * upgrade's base/mod cells. Keep an independent flat ratx grant installed. */
+TEST(wc3_building, researched_attack_upgrade_amount_is_per_weapon) {
+    static char const slk[] =
+        "ID;PWXL;N;E\nB;X8;Y3;D0\n"
+        "C;X1;Y1;K\"upgradeid\"\nC;X2;K\"maxlevel\"\nC;X3;K\"effect1\"\n"
+        "C;X4;K\"base1\"\nC;X5;K\"mod1\"\nC;X6;K\"effect2\"\n"
+        "C;X7;K\"base2\"\nC;X8;K\"mod2\"\n"
+        "C;X1;Y2;K\"Rt01\"\nC;X2;K3\nC;X3;K\"rarm\"\n"
+        "C;X6;K\"ratt\"\nC;X7;K5\nC;X8;K5\n"
+        "C;X1;Y3;K\"Rt02\"\nC;X2;K3\nC;X3;K\"ratx\"\nC;X4;K2\nC;X5;K1\nE\n";
+    static UnitBalance_t const balance = { .upgrades = "Rt01,Rt02", .armorPerUpgrade = 2.0f };
+    static UnitBalance_t const unrelated = { .upgrades = "Rt02" };
+    static UnitWeapons_t const weapons = {
+        .attacksEnabled = 3, .attack1.damageUpgradeAmount = 3, .attack2.damageUpgradeAmount = 11
+    };
+    static UnitWeapons_t const secondary = { .attacksEnabled = 3, .attack2.damageUpgradeAmount = 11 };
+    gameClient_t *client = &game.clients[0];
+    uint32_t const upgrade = MAKEFOURCC('R','t','0','1'), flat = MAKEFOURCC('R','t','0','2');
+    slkTestData_t *rows = parse_slk_string(slk);
+    slkTestData_t *old = G_SetSLKRows("UpgradeData", rows);
+    edict_t *unit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0, 0);
+    edict_t *other = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 32, 0);
+    edict_t *future;
+
+    memset(client->tech, 0, sizeof(client->tech));
+    unit->s.player = other->s.player = client->ps.number;
+    unit->data.UnitBalance = &balance;
+    other->data.UnitBalance = &unrelated;
+    unit->data.UnitWeapons = other->data.UnitWeapons = &weapons;
+    unit->unit_state->attack1.numberOfDice = other->unit_state->attack1.numberOfDice = 1;
+    unit->unit_state->attack2.numberOfDice = 1;
+    unit->unit_state->attack1.damageBase = other->unit_state->attack1.damageBase = 20;
+    unit->unit_state->attack2.damageBase = 12;
+    G_SetPlayerTechResearched(client, flat, 1);
+    G_AddPlayerTechResearched(client, upgrade, 1);
+    T_EQ(unit->unit_state->attack1.damageBase, 25);
+    T_EQ(unit->unit_state->attack2.damageBase, 25);
+    T_EQ(other->unit_state->attack1.damageBase, 22);
+    G_SetPlayerTechResearched(client, upgrade, 3);
+    G_SetPlayerTechResearched(client, upgrade, 3);
+    T_EQ(unit->unit_state->attack1.damageBase, 31);
+    T_EQ(unit->unit_state->attack2.damageBase, 47);
+    T_EQ(unit->unit_state->attack1.numberOfDice, 1);
+    T_EQ(unit->unit_state->attack2.numberOfDice, 1);
+    T_FEQ(unit->unit_state->attack1.permanentDamageBonus, 11.0f, 0.001f);
+    T_FEQ(unit->unit_state->attack2.permanentDamageBonus, 35.0f, 0.001f);
+    T_FEQ(unit->unit_state->armor_value, 6.0f, 0.001f);
+
+    /* With no dmgUp1 cell, the nonzero effect2 base/mod must not introduce
+     * a bonus on attack 1, even for a unit created after the research. */
+    future = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
+    future->s.player = client->ps.number;
+    future->data.UnitBalance = &balance;
+    future->data.UnitWeapons = &secondary;
+    future->unit_state->attack1.numberOfDice = future->unit_state->attack2.numberOfDice = 1;
+    future->unit_state->attack1.damageBase = 44;
+    future->unit_state->attack2.damageBase = 12;
+    G_ApplyPlayerUpgradesToUnit(future);
+    T_EQ(future->unit_state->attack1.damageBase, 46);
+    T_EQ(future->unit_state->attack2.damageBase, 47);
+    G_AddPlayerTechResearched(client, upgrade, -2);
+    T_EQ(future->unit_state->attack1.damageBase, 46);
+    T_EQ(future->unit_state->attack2.damageBase, 25);
+    G_SetPlayerTechResearched(client, upgrade, 0);
+    T_EQ(unit->unit_state->attack1.damageBase, 22);
+    T_EQ(unit->unit_state->attack2.damageBase, 14);
+    G_SetPlayerTechResearched(client, flat, 0);
+    T_EQ(future->unit_state->attack1.damageBase, 44);
+    T_EQ(future->unit_state->attack2.damageBase, 12);
+    T_FEQ(unit->unit_state->attack1.permanentDamageBonus, 0.0f, 0.001f);
+    T_FEQ(unit->unit_state->attack2.permanentDamageBonus, 0.0f, 0.001f);
+    building_restore_upgrade_data(old, rows);
+}
+
 TEST(wc3_building, researched_attack_range_effect_updates_existing_and_future_units) {
     gameClient_t *client = &game.clients[0];
     edict_t *unit = alloc_test_unit(MAKEFOURCC('h','r','i','f'), 0, 0);
@@ -2191,6 +2266,94 @@ TEST(wc3_building, nightelf_ranged_research_queue_completes_both_upgrade_effects
     G_SetPlayerTechResearched(owner, marksmanship, 0);
     G_SetSLKRows("UpgradeData", old);
     free_slk_rows(rows);
+}
+
+/* A mixed upgrade can name the percent effect in any slot. The second
+ * fixture uses distinct base/mod values to catch accidental per-level bases. */
+static char const building_percent_life_slk[] =
+    "ID;PWXL;N;E\nB;X6;Y3;D0\n"
+    "C;X1;Y1;K\"upgradeid\"\nC;X2;K\"maxlevel\"\nC;X3;K\"effect3\"\n"
+    "C;X4;K\"base3\"\nC;X5;K\"mod3\"\nC;X6;K\"used\"\n"
+    "C;X1;Y2;K\"Rhp1\"\nC;X2;K3\nC;X3;K\"rhpo\"\nC;X4;K0.25\nC;X5;K0.25\nC;X6;K1\n"
+    "C;X1;Y3;K\"Rhp2\"\nC;X2;K3\nC;X3;K\"rhpo\"\nC;X4;K0.125\nC;X5;K0.25\nC;X6;K1\nE\n";
+
+TEST(wc3_building, researched_hit_points_percent_uses_type_hp_and_rounds_life) {
+    static UnitBalance_t const balance = { .upgrades = "Rhp1", .baseHealth = 325, .maxHealth = 325 };
+    static UnitBalance_t const half = { .upgrades = "Rhp1", .baseHealth = 210, .maxHealth = 210 };
+    uint32_t const id = MAKEFOURCC('R','h','p','1');
+    setup_test_world();
+    gameClient_t *owner = &game.clients[0];
+    slkTestData_t *rows = parse_slk_string(building_percent_life_slk);
+    slkTestData_t *old = G_SetSLKRows("UpgradeData", rows);
+    edict_t *unit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0, 0);
+    edict_t *hurt = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 32, 0);
+    edict_t *future;
+    unit->s.player = hurt->s.player = owner->ps.number;
+    unit->data.UnitBalance = &balance;
+    hurt->data.UnitBalance = &half;
+    unit->health.value = unit->health.max_value = 325;
+    hurt->health.value = hurt->health.max_value = 210;
+    G_ApplyPermanentMaxHealthBonus(unit, 560);
+    G_ApplyPermanentMaxHealthBonus(hurt, 60);
+    G_SetHealth(hurt, 135);
+    T_FEQ(owner->jass.handicap, 1.0f, 0.001f);
+    G_AddPlayerTechResearched(owner, id, 1);
+    T_FEQ(unit->health.max_value, 966, 0.001f); /* 885 + round(325 / 4), not 885 + round(885 / 4) */
+    T_FEQ(unit->health.value, 966, 0.001f);
+    T_FEQ(unit->unit_state->permanent_health_bonus, 641, 0.001f);
+    T_FEQ(hurt->health.max_value, 323, 0.001f); /* 270 + 53 */
+    T_FEQ(hurt->health.value, 162, 0.001f);     /* old ratio 1/2, not +53 */
+    G_SetPlayerTechResearched(owner, id, 1);
+    T_FEQ(hurt->health.max_value, 323, 0.001f);
+
+    future = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
+    future->s.player = owner->ps.number;
+    future->data.UnitBalance = &balance;
+    future->health.value = future->health.max_value = 325;
+    G_ApplyPlayerUpgradesToUnit(future);
+    T_FEQ(future->health.max_value, 406, 0.001f);
+    T_FEQ(future->health.value, 406, 0.001f);
+    G_SetHealth(future, 0);
+    G_SetHealth(unit, 1);
+    G_SetPlayerTechResearched(owner, id, 0);
+    T_FEQ(future->health.max_value, 325, 0.001f);
+    T_FEQ(future->health.value, 0, 0.001f);
+    T_FEQ(unit->health.max_value, 885, 0.001f);
+    T_FEQ(unit->health.value, 1, 0.001f);
+    T_FEQ(hurt->health.max_value, 271, 0.001f); /* floor(-52.5 + 0.5) = -52 */
+    T_FEQ(hurt->health.value, 136, 0.001f);
+    building_restore_upgrade_data(old, rows);
+}
+
+TEST(wc3_building, researched_hit_points_percent_scales_hp_before_level_delta) {
+    static UnitBalance_t const balance = { .upgrades = "Rhp2", .baseHealth = 211, .maxHealth = 211 };
+    static UnitBalance_t const excluded = { .upgrades = "", .baseHealth = 211, .maxHealth = 211 };
+    uint32_t const id = MAKEFOURCC('R','h','p','2');
+    setup_test_world();
+    gameClient_t *owner = &game.clients[0];
+    slkTestData_t *rows = parse_slk_string(building_percent_life_slk);
+    slkTestData_t *old = G_SetSLKRows("UpgradeData", rows);
+    edict_t *unit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0, 0);
+    edict_t *other = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 32, 0);
+    unit->s.player = other->s.player = owner->ps.number;
+    unit->data.UnitBalance = &balance;
+    other->data.UnitBalance = &excluded;
+    unit->health.value = unit->health.max_value = 211;
+    other->health.value = other->health.max_value = 211;
+    owner->jass.handicap = 0.5f;
+    owner->jass.handicap_xp = 3.0f;
+    G_ApplyTemporaryMaxHealthBonus(unit, 100);
+    G_SetPlayerTechResearched(owner, id, 1);
+    T_FEQ(unit->health.max_value, 324, 0.001f); /* 311 + round(106 * .125) */
+    G_AddPlayerTechResearched(owner, id, 1);
+    T_FEQ(unit->health.max_value, 351, 0.001f); /* +round(106 * .25) */
+    T_FEQ(unit->unit_state->temporary_health_bonus, 100, 0.001f);
+    T_FEQ(unit->unit_state->permanent_health_bonus, 40, 0.001f);
+    T_FEQ(other->health.max_value, 211, 0.001f);
+    G_SetPlayerTechResearched(owner, id, 0);
+    T_FEQ(unit->health.max_value, 311, 0.001f);
+    owner->jass.handicap = owner->jass.handicap_xp = 1.0f;
+    building_restore_upgrade_data(old, rows);
 }
 
 TEST(wc3_building, researched_hit_points_effect_preserves_health_ratio) {

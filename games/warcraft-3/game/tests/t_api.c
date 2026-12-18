@@ -315,6 +315,134 @@ TEST(wc3_api, unit_state_natives_map_life_and_mana_fields) {
     }
 }
 
+/* Timers run before the entity status sweep. A native read at the boundary
+ * must not keep an expired marker alive just because its slot is occupied. */
+TEST(wc3_jungle, timer_reads_only_unexpired_statuses_before_entity_sweep) {
+    reset_entities();
+    setup_test_world();
+    level.time = 1000;
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit watch = null\n"
+        "  integer prior = -1\n"
+        "  integer direct = -1\n"
+        "  integer permanent = -1\n"
+        "endglobals\n"
+        "function ObserveExpiry takes nothing returns nothing\n"
+        "  set prior = GetUnitAbilityLevel(watch, 'BG01')\n"
+        "  set direct = GetUnitAbilityLevel(watch, 'BG02')\n"
+        "  set permanent = GetUnitAbilityLevel(watch, 'BG03')\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set watch = CreateUnit(Player(0), 'hfoo', 64., 64., 0.)\n"
+        "  call TimerStart(CreateTimer(), 3., false, function ObserveExpiry)\n"
+        "endfunction\n"
+        "function CheckActive takes nothing returns nothing\n"
+        "  call BJassAssert(GetUnitAbilityLevel(watch, 'BG01') == 2, \"live status lost\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(watch, 'BG02') == 3, \"second status lost\")\n"
+        "  call BJassAssert(prior == -1, \"early callback\")\n"
+        "endfunction\n"
+        "function CheckExpiry takes nothing returns nothing\n"
+        "  call BJassAssert(prior == 0, \"read a timed-out status before sweep\")\n"
+        "  call BJassAssert(direct == 0, \"deadline equality must expire\")\n"
+        "  call BJassAssert(permanent == 1, \"permanent flag lost\")\n"
+        "endfunction\n"));
+    edict_t *unit = find_test_unit(FS_SLKKey("hfoo"));
+    T_NOT_NULL(unit);
+    if (!unit) return;
+    T_ASSERT(unit_applystatus(unit, &(status_application_t){ .buff="BG01", .level=2, .duration=2.999f }));
+    T_ASSERT(unit_applystatus(unit, &(status_application_t){ .buff="BG02", .level=3, .duration=3.0f }));
+    T_ASSERT(unit_addstatus(unit, "BG03", 1));
+    for (unsigned ms = FRAMETIME; ms <= 3000; ms += FRAMETIME) {
+        level.time = 1000 + ms;
+        G_RunTimers();
+        G_RunEvents();
+        jass_runevents(level.vm);
+        if (ms == 3000) break;
+        unit_updatestatuses(unit);
+        if (ms == 3000 - FRAMETIME) {
+            jass_callbyname(level.vm, "CheckActive", false);
+            T_ASSERT(!jass_rterror_pending(level.vm));
+        }
+    }
+    T_NOT_NULL(unit_findstatus(unit, FS_SLKKey("BG01")));
+    T_NOT_NULL(unit_findstatus(unit, FS_SLKKey("BG02")));
+    T_EQ(G_UnitStatusLevel(unit, FS_SLKKey("BG01")), 0);
+    T_EQ(G_UnitStatusLevel(unit, FS_SLKKey("BG02")), 0);
+    jass_callbyname(level.vm, "CheckExpiry", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    unit_updatestatuses(unit);
+    T_ASSERT(!unit_findstatus(unit, FS_SLKKey("BG01")));
+    T_EQ(G_UnitStatusLevel(unit, FS_SLKKey("BG03")), 1);
+}
+
+TEST(wc3_jungle, script_life_sum_respects_current_unit_limit_and_fraction) {
+    reset_entities();
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(0), 'Hpal', 64., 64., 0.)\n"
+        "  local integer i = 0\n"
+        "  call SetUnitState(u, ConvertUnitState(1), 200.)\n"
+        "  call SetUnitState(u, ConvertUnitState(0), 198.25)\n"
+        "  call SetUnitState(u, ConvertUnitState(0), GetUnitState(u,ConvertUnitState(0)) + .5)\n"
+        "  call BJassAssert(GetWidgetLife(u) == 198.75, \"sub-cap fractional healing\")\n"
+        "  loop\n"
+        "    exitwhen i >= 16\n"
+        "    call SetUnitState(u, ConvertUnitState(0), GetUnitState(u, ConvertUnitState(0)) + 7.5)\n"
+        "    set i = i+1\n"
+        "  endloop\n"
+        "  call BJassAssert(GetUnitState(u,ConvertUnitState(1)) == 200., \"max not altered\")\n"
+        "  call BJassAssert(GetUnitState(u,ConvertUnitState(0)) == 200., \"life stacked beyond unit cap\")\n"
+        "  call SetUnitState(u, ConvertUnitState(1), 260.)\n"
+        "  call SetUnitState(u, ConvertUnitState(0), 267.)\n"
+        "  call BJassAssert(GetWidgetLife(u) == 260., \"use changed cap\")\n"
+        "  call SetUnitState(u, ConvertUnitState(0), GetWidgetLife(u) - 5.5)\n"
+        "  call BJassAssert(GetWidgetLife(u) == 254.5, \"loss starts at real cap\")\n"
+        "endfunction\n"));
+}
+
+TEST(wc3_jungle, script_life_sum_widget_alias_does_not_publish_false_threshold) {
+    reset_entities();
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer above = 0\n"
+        "  integer full = 0\n"
+        "endglobals\n"
+        "function Above takes nothing returns nothing\n"
+        "  set above = above + 1\n"
+        "endfunction\n"
+        "function Full takes nothing returns nothing\n"
+        "  set full = full + 1\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(0), 'hfoo', 64., 64., 0.)\n"
+        "  local trigger bad = CreateTrigger()\n"
+        "  local trigger good = CreateTrigger()\n"
+        "  call SetUnitState(u, ConvertUnitState(1), 100.)\n"
+        "  call SetWidgetLife(u, 97.)\n"
+        "  call TriggerRegisterUnitStateEvent(bad,u,ConvertUnitState(0),ConvertLimitOp(4),100.)\n"
+        "  call TriggerAddAction(bad,function Above)\n"
+        "  call TriggerRegisterUnitStateEvent(good,u,ConvertUnitState(0),ConvertLimitOp(3),100.)\n"
+        "  call TriggerAddAction(good,function Full)\n"
+        "  call SetWidgetLife(u, GetWidgetLife(u) + 12.)\n"
+        "  call SetUnitState(u,ConvertUnitState(0),GetWidgetLife(u) + .25)\n"
+        "endfunction\n"
+        "function verify_life_events takes nothing returns nothing\n"
+        "  call BJassAssert(above == 0, \"event above real max\")\n"
+        "  call BJassAssert(full == 1, \"wrong number of crossings\")\n"
+        "endfunction\n"));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "verify_life_events", false);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    edict_t *target = NULL;
+    FILTER_EDICTS(ent, ent->inuse && ent->class_id == FS_SLKKey("hfoo")) target = ent;
+    T_NOT_NULL(target);
+    if (target) T_FEQ(target->health.value, 100.0f, 0.001f);
+}
+
 TEST(wc3_api, unit_life_state_event_fires_when_health_crosses_limit) {
     edict_t *unit = NULL;
     event_t *registration = NULL;
@@ -1386,6 +1514,109 @@ TEST(wc3_api, unit_type_ground_uses_authored_foot_movement) {
     }
 }
 
+TEST(wc3_api, unit_type_attackers_use_enabled_profiles_and_script_additions) {
+    static UnitWeapons_t const forms[] = {
+        { .attacksEnabled = 0 }, { .attacksEnabled = 1 },
+        { .attacksEnabled = 2 }, { .attacksEnabled = 3 }
+    };
+    reset_entities();
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit subject = null\n"
+        "endglobals\n"
+        "function classify takes nothing returns nothing\n"
+        "  local integer flags = 0\n"
+        "  if IsUnitType(subject, ConvertUnitType(7)) then\n"
+        "    set flags = flags + 1\n"
+        "  endif\n"
+        "  if IsUnitType(subject, ConvertUnitType(8)) then\n"
+        "    set flags = flags + 2\n"
+        "  endif\n"
+        "  call SetUnitUserData(subject, flags)\n"
+        "endfunction\n"
+        "function addedType takes nothing returns nothing\n"
+        "  call UnitAddType(subject, ConvertUnitType(8))\n"
+        "  call BJassAssert(IsUnitType(subject, ConvertUnitType(8)), \"script adds ranged\")\n"
+        "  call UnitRemoveType(subject, ConvertUnitType(8))\n"
+        "  call BJassAssert(not IsUnitType(subject, ConvertUnitType(8)), \"script bit cleared\")\n"
+        "  call UnitRemoveType(subject, ConvertUnitType(7))\n"
+        "  call BJassAssert(IsUnitType(subject, ConvertUnitType(7)), \"native melee remains\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  call BJassAssert(not IsUnitType(null, ConvertUnitType(7)), \"no unit\")\n"
+        "  set subject = CreateUnit(Player(0), 'Hpal', 0, 0, 0)\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(FS_SLKKey("Hpal"));
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    T_ASSERT(G_UnitIsHero(hero));
+    hero->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_SPELLS, .weapon = WPN_NORMAL, .range = 120);
+    hero->unit_state->attack2 = MAKE(unitAttack_t, .type = ATK_HERO, .weapon = WPN_MISSILE, .range = 500);
+    FOR_LOOP(i, sizeof(forms) / sizeof(forms[0])) {
+        hero->data.UnitWeapons = forms + i;
+        hero->user_data = -1;
+        jass_callbyname(level.vm, "classify", false);
+        T_EQ(hero->user_data, (int32_t)i);
+    }
+    hero->unit_state->attack1.type = ATK_NONE;
+    hero->unit_state->attack2.weapon = WPN_NONE;
+    jass_callbyname(level.vm, "classify", false);
+    T_EQ(hero->user_data, 0);
+    hero->data.UnitWeapons = forms + 1;
+    hero->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_PIERCE, .weapon = WPN_INSTANT, .range = 450);
+    jass_callbyname(level.vm, "classify", false);
+    T_EQ(hero->user_data, 2);
+    hero->unit_state->attack1.range = 128;
+    jass_callbyname(level.vm, "classify", false);
+    T_EQ(hero->user_data, 1);
+    jass_callbyname(level.vm, "addedType", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    T_EQ(hero->script_unit_types, 0u);
+    T_ASSERT(G_UnitIsHero(hero));
+}
+
+TEST(wc3_api, unit_type_attackers_gate_book_aura_and_refresh_on_form_change) {
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y3;X8\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs1\"\n"
+        "C;Y1;X4;K\"Area1\"\nC;Y1;X5;K\"DataA1\"\nC;Y1;X6;K\"BuffID1\"\n"
+        "C;Y1;X7;K\"levels\"\nC;Y1;X8;K\"DataC1\"\n"
+        "C;Y2;X1;K\"XT01\"\nC;Y2;X2;K\"AEar\"\nC;Y2;X3;K\"air,ground,friend,self,vuln,invu\"\n"
+        "C;Y2;X4;K900\nC;Y2;X5;K0.05\nC;Y2;X6;K\"BEar\"\nC;Y2;X7;K1\nC;Y2;X8;K1\n"
+        "C;Y3;X1;K\"XT02\"\nC;Y3;X2;K\"Aspb\"\nC;Y3;X5;K\"XT01\"\nC;Y3;X7;K1\nE\n";
+    static UnitWeapons_t const primary = { .attacksEnabled = 1 };
+    static UnitWeapons_t const secondary = { .attacksEnabled = 2 };
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities();
+    setup_test_world();
+    edict_t *source = alloc_test_unit(FS_SLKKey("hrif"), 0, 0);
+    edict_t *ally = alloc_test_unit(FS_SLKKey("hfoo"), 204, 0);
+    edict_t *victim = alloc_test_unit(FS_SLKKey("hfoo"), 264, 0);
+    source->s.player = ally->s.player = 0;
+    victim->s.player = 1;
+    victim->unit_state->armor_value = 0.0f;
+    source->targtype = ally->targtype = victim->targtype = TARG_GROUND;
+    ally->data.UnitWeapons = &primary;
+    ally->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_SPELLS, .weapon = WPN_NORMAL, .range = 120);
+    ally->unit_state->attack2 = MAKE(unitAttack_t, .type = ATK_HERO, .weapon = WPN_MISSILE, .range = 500);
+    T_ASSERT(G_ActorAddSkill(source, FS_SLKKey("XT02")));
+    T_EQ(G_UnitAbilityLevel(source, FS_SLKKey("XT01")), 1u);
+    T_FEQ(S_TrueshotAttackBonus(ally), 0.0f, 0.001f);
+    T_EQ(S_HeroAuraBuffLevel(ally, FS_SLKKey("BEar")), 0u);
+    float const before = victim->health.value;
+    S_ResolveAttackHit(ally, victim, 100);
+    T_FEQ(before - victim->health.value, 100.0f, 0.001f);
+    ally->data.UnitWeapons = &secondary;
+    T_FEQ(S_TrueshotAttackBonus(ally), 0.05f, 0.001f);
+    T_EQ(S_HeroAuraBuffLevel(ally, FS_SLKKey("BEar")), 1u);
+    ally->data.UnitWeapons = &primary;
+    T_FEQ(S_TrueshotAttackBonus(ally), 0.0f, 0.001f);
+    T_EQ(S_HeroAuraBuffLevel(ally, FS_SLKKey("BEar")), 0u);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
 TEST(wc3_api, ability_cooldown_natives_share_unit_cooldown_state) {
     T_ASSERT(run_test_jass(
         "function main takes nothing returns nothing\n"
@@ -2360,6 +2591,88 @@ TEST(wc3_api, camera_bounds_clamp_user_and_scripted_targets) {
     currentplayer = NULL;
 }
 
+
+/* Cover the input endpoint used by both the minimap and a touch pan, not
+ * just the native's stored rectangle. Check the published frame each time. */
+TEST(wc3_api, camera_bounds_point_lock_survives_focus_and_releases_on_restore) {
+    gameClient_t *gc = game.clients;
+    mapInfo_t *mapinfo = (mapInfo_t *)level.mapinfo;
+    float const initial[] = { -440, -225, 410, 375, -440, 375, 410, -225 };
+    inputCmd_t focus = { .action = BZ_INPUT_FOCUS, .focus = { 304, -184 } };
+    cstring_t file = Test_TempPath("wc3-camera-point.bin");
+    player_t *previous = currentplayer;
+
+    memcpy(mapinfo->cameraBounds.bounds, initial, sizeof(initial));
+    G_SetCameraBounds(mapinfo->cameraBounds.bounds);
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 304, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, -184, 0.001f);
+
+    currentplayer = &gc->ps;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call PanCameraToTimed(-123.0, 95.0, 2.0)\n"
+        "  call SetCameraBounds(0., 0., 0., 0., 0., 0., 0., 0.)\n"
+        "endfunction\n"));
+    currentplayer = previous;
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 0, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 0, 0.001f);
+    T_FEQ(gc->camera.pan.destination.x, 0, 0.001f);
+    T_FEQ(gc->camera.pan.destination.y, 0, 0.001f);
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 0, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 0, 0.001f);
+    T_ASSERT(WriteGame(file));
+    G_SetCameraBounds(initial);
+    T_ASSERT(ReadGame(file));
+    remove(file);
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 0, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 0, 0.001f);
+    T_ASSERT(!memcmp(mapinfo->cameraBounds.bounds, initial, sizeof(initial)));
+
+    G_SetCameraBounds(mapinfo->cameraBounds.bounds);
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 304, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, -184, 0.001f);
+}
+
+TEST(wc3_api, camera_bounds_lock_only_degenerate_axes_and_keep_unset_free) {
+    gameClient_t *gc = game.clients;
+    inputCmd_t focus = { .action = BZ_INPUT_FOCUS, .focus = { 87, -23 } };
+    player_t *previous = currentplayer;
+
+    /* A world with neither map metadata nor an authored target is unrestricted. */
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 87, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, -23, 0.001f);
+    currentplayer = &gc->ps;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetCameraBounds(0., -48., 0., 66., 0., 66., 0., -48.)\n"
+        "  call PanCameraToTimed(192., 41., 0.)\n"
+        "endfunction\n"));
+    currentplayer = previous;
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 0, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 41, 0.001f);
+    G_SetCameraBounds((float[]){ -40, 12, 65, 12, -40, 12, 65, 12 });
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 65, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 12, 0.001f);
+    G_SetCameraBounds((float[]){ 11, 51, 11, 51, 11, 51, 11, 51 });
+    globals.ClientInput(g_edicts, &focus);
+    G_RunClients();
+    T_FEQ(gc->ps.vieworigin.x, 11, 0.001f);
+    T_FEQ(gc->ps.vieworigin.y, 51, 0.001f);
+}
 
 TEST(wc3_api, camera_angle_interpolation_uses_shortest_periodic_arc) {
     gameClient_t *gc = &game.clients[0];
@@ -3563,6 +3876,148 @@ TEST(wc3_api, direct_local_player_text_call_reaches_each_player_once) {
     T_NULL(currentplayer);
 }
 
+/* Multiple JASS calls can constitute one on-screen announcement. There is one
+ * presentation write per client, but the history is deliberately per call. */
+TEST(wc3_api, timed_batch_preserves_order_and_history) {
+    gameClient_t *gc = &game.clients[0];
+    level.time = 100;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 3600., \"gone\")\n"
+        "  call ClearTextMessages()\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 3600., \"|cffff0000结果|r\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 3600., \"one|R\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 3600., \"two|R\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 3600., \"three|R\")\n"
+        "endfunction\n"));
+    T_EQ(gc->message_log.count, 5);
+    T_STREQ(gc->message_log.entries[0], "gone");
+    T_STREQ(gc->message_log.entries[1], "|cffff0000结果|r");
+    T_STREQ(gc->message_log.entries[2], "one|R");
+    T_STREQ(gc->message_log.entries[3], "two|R");
+    T_STREQ(gc->message_log.entries[4], "three|R");
+    T_EQ(gc->message.end_time, 3600100);
+    T_STREQ(gc->message.text, "|cffff0000结果|r\none|R\ntwo|R\nthree|R");
+}
+
+TEST(wc3_api, timed_batch_local_players_are_independent) {
+    currentplayer = NULL;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 5, \"start\")\n"
+        "  call DisplayTimedTextToPlayer(Player(1), 0, 0, 5, \"private\")\n"
+        "  call DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 5, \"end\")\n"
+        "endfunction\n"));
+    T_STREQ(game.clients[0].message.text, "start\nend");
+    T_STREQ(game.clients[1].message.text, "start\nprivate\nend");
+    T_EQ(game.clients[0].message_log.count, 2);
+    T_EQ(game.clients[1].message_log.count, 3);
+    T_NULL(currentplayer);
+}
+
+TEST(wc3_api, timed_batch_clear_position_and_deadline_separate) {
+    gameClient_t *gc = &game.clients[0];
+    level.time = 100;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 4, \"gone\")\n"
+        "  call ClearTextMessages()\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 4, \"old pos\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0.1, 0, 4, \"old Y\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0.1, 0.2, 4, \"old time\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0.1, 0.2, 5, \"kept\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "kept");
+    T_EQ(gc->message.end_time, 5100);
+    T_FEQ(gc->message.position.x, 0.1f, 0.001f);
+    T_FEQ(gc->message.position.y, 0.2f, 0.001f);
+    T_EQ(gc->message_log.count, 5);
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call ClearTextMessages()\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0.1, 0.2, 5, \"next\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "next");
+}
+
+TEST(wc3_api, timed_batch_new_tick_equal_deadline_replaces) {
+    gameClient_t *gc = &game.clients[0];
+    level.time = 100;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 5, \"one\")\n"
+        "endfunction\n"));
+    ++level.framenum;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 5, \"two\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "two");
+    level.time = 1100;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 4, \"three\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "three");
+    T_EQ(gc->message.end_time, 5100);
+}
+
+TEST(wc3_api, timed_batch_keeps_transient_and_auto_separate) {
+    gameClient_t *gc = &game.clients[0];
+    edict_t ent = { .client = gc };
+    vec2_t pos = {0};
+    level.time = 100;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 6, \"first\")\n"
+        "endfunction\n"));
+    UI_ShowTransientText(&ent, &pos, "private", 6.0f);
+    T_STREQ(gc->message.text, "private");
+    T_EQ(gc->message_log.count, 1);
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 6, \"second\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "second");
+    UI_ShowText(&ent, &pos, "123456", -1.0f);
+    T_EQ(gc->message.end_time, 6100);
+    T_STREQ(gc->message.text, "123456");
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 6, \"last\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "last");
+    T_EQ(gc->message_log.count, 4);
+}
+
+TEST(wc3_api, timed_batch_prevents_color_bleed) {
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 7, \"|cffff0000red\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 7, \"plain\")\n"
+        "endfunction\n"));
+    T_STREQ(game.clients[0].message.text, "|cffff0000red|r\nplain");
+    T_STREQ(game.clients[0].message_log.entries[0], "|cffff0000red");
+    T_STREQ(game.clients[0].message_log.entries[1], "plain");
+}
+
+TEST(wc3_api, timed_batch_only_joins_whole_lines) {
+    gameClient_t *gc = &game.clients[0];
+    char source[4096] = "function main takes nothing returns nothing\n";
+    cstring_t line = "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 7, \"123456789012345678901234567890123456789012345678901234567890123\")\n";
+    for (int i = 0; i < 16; ++i) strcat(source, line);
+    strcat(source, "endfunction\n");
+    T_ASSERT(run_test_jass(source));
+    T_EQ(strlen(gc->message.text), 1023);
+    T_EQ(gc->message_log.count, 16);
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0, 0, 7, \"|cff00ff00末行|r\")\n"
+        "endfunction\n"));
+    T_STREQ(gc->message.text, "|cff00ff00末行|r");
+    T_STREQ(gc->message_log.entries[16], "|cff00ff00末行|r");
+}
+
 TEST(wc3_api, display_text_converts_escaped_newline) {
     gameClient_t *gc = &game.clients[0];
 
@@ -4701,6 +5156,26 @@ TEST(wc3_api, command_error_key_resolves_commandstrings_and_race_variant) {
     game_test_media.SoundIndex = old_soundindex;
     game_test_media.SoundIndexAlias = old_sound_alias;
     G_SetClientConnected(ent, false);
+}
+
+/* A corpse can finish decaying in G_RunEntities on the same frame a
+ * death callback called RemoveUnit. Neither release may happen twice. */
+TEST(wc3_jungle, decay_cancels_pending_tail_and_preserves_other_removals) {
+    G_ResetDeferredFrees();
+    reset_entities();
+    edict_t *first = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 0, 0);
+    edict_t *last = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 128, 0);
+    G_DeferFreeEdict(first);
+    G_DeferFreeEdict(last);
+    T_ASSERT(G_IsDeferredFree(last));
+    G_FreeEdict(last);
+    T_ASSERT(!G_IsDeferredFree(last));
+    T_ASSERT(!last->inuse);
+    T_ASSERT(G_IsDeferredFree(first));
+    G_RunDeferredFrees();
+    T_ASSERT(!first->inuse);
+    T_ASSERT(!G_IsDeferredFree(first));
+    G_RunDeferredFrees();
 }
 
 TEST(wc3_api, removeunit_hides_before_deferred_edict_release) {
@@ -9659,6 +10134,108 @@ TEST(wc3_api, unit_user_data_survives_set_get) {
         "endfunction\n"));
 }
 
+/* Test the two script calls independently of the default skin and model. */
+static int test_alt_icon_index(cstring_t path) {
+    if (!strcmp(path, "first.blp")) return 313;
+    if (!strcmp(path, "second.blp")) return 514;
+    if (!strcmp(path, "outofbounds.blp")) return MAX_IMAGES;
+    return 0;
+}
+
+TEST(wc3_api, alt_minimap_icon_tracks_image_replacement_and_local_scope) {
+    int (*saved_image)(cstring_t) = game_test_media.ImageIndex;
+    player_t *const saved_player = currentplayer;
+    game_test_media.ImageIndex = test_alt_icon_index;
+    currentplayer = NULL;
+    bool const set = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"first.blp\")\n"
+        "endfunction\n");
+    uint16_t const first = game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    uint16_t const other = game.clients[1].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    currentplayer = test_player(1);
+    bool const swap = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"second.blp\")\n"
+        "endfunction\n");
+    uint16_t const local = game.clients[1].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    uint16_t const untouched = game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    bool const invalid = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"outofbounds.blp\")\n"
+        "endfunction\n");
+    uint16_t const absent = game.clients[1].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    currentplayer = NULL;
+    bool const blank = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"\")\n"
+        "endfunction\n");
+    uint16_t const retained = game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    bool const clear = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"missing.blp\")\n"
+        "endfunction\n");
+    currentplayer = saved_player;
+    game_test_media.ImageIndex = saved_image;
+    T_ASSERT(set && swap && invalid && blank && clear);
+    T_EQ(retained, 313);
+    T_EQ(first, 313); T_EQ(other, 313);
+    T_EQ(local, 514); T_EQ(untouched, 313);
+    T_EQ(absent, 0); T_EQ(game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE], 0);
+}
+
+TEST(wc3_api, alt_minimap_icon_requires_live_opted_in_contact) {
+    UnitUI_t ui = { .neutralBuildingMinimapIcon = true };
+    entityState_t state = { .number = 7, .model = 11, .image = 83, .flags = EF_BUILDING };
+    edict_t ent = { .svflags = SVF_MONSTER, .s = { .player = 3 }, .data = { .UnitUI = &ui } };
+    ent.health.value = 100.0f;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+    G_SetUnitFlag(&ent, UNIT_FLAG_USES_ALT_ICON, true);
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], UI_PLAYERSTAT_GAME_IMAGE);
+    T_EQ(wc3_minimap_contact_get(state.effect_flags), WC3_MINIMAP_CONTACT_NEUTRAL_BUILDING);
+    T_EQ(state.image, 83);
+    T_EQ(ent.s.stats[ENT_GAME_IMAGE_STAT], 0);
+    state.renderfx = RF_HIDDEN;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+    state.renderfx = 0;
+    ui.hideOnMinimap = true;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+    ui.hideOnMinimap = false;
+    ent.health.value = 0.0f;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+    ent.health.value = 1.0f;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], UI_PLAYERSTAT_GAME_IMAGE);
+    G_SetUnitFlag(&ent, UNIT_FLAG_USES_ALT_ICON, false);
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+    T_EQ(wc3_minimap_contact_get(state.effect_flags), WC3_MINIMAP_CONTACT_NEUTRAL_BUILDING);
+}
+
+TEST(wc3_api, alt_minimap_icon_does_not_replace_special_contacts) {
+    UnitBalance_t hero = { .strength = 1 };
+    entityState_t state = { .number = 7, .model = 11 };
+    edict_t ent = { .svflags = SVF_MONSTER, .s = { .player = 3 } };
+    ent.health.value = 100.0f;
+    G_SetUnitFlag(&ent, UNIT_FLAG_USES_ALT_ICON, true);
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(wc3_minimap_contact_get(state.effect_flags), WC3_MINIMAP_CONTACT_UNIT);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], UI_PLAYERSTAT_GAME_IMAGE);
+    state.flags |= EF_BUILDING;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(wc3_minimap_contact_get(state.effect_flags), WC3_MINIMAP_CONTACT_BUILDING);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], UI_PLAYERSTAT_GAME_IMAGE);
+    ent.data.UnitBalance = &hero;
+    globals.CustomizeEntity(3, &ent, &state);
+    T_EQ(wc3_minimap_contact_get(state.effect_flags), WC3_MINIMAP_CONTACT_HERO);
+    T_EQ(state.stats[ENT_GAME_IMAGE_STAT], 0);
+}
+
 /* Issue #418: UnitSetUsesAltIcon must persist the flag on the unit. */
 TEST(wc3_api, unit_set_uses_alt_icon_persists) {
     edict_t *unit = NULL;
@@ -10974,4 +11551,1312 @@ TEST(wc3_api, removed_location_global_survives_save_as_null) {
     remove(filename);
 }
 
+
+TEST(wc3_jungle, single_viewer_local_branch_does_not_run_for_computers) {
+    game.clients[1].ps.number = 0;
+    game.clients[0].ps.number = 1;
+    G_SetClientConnected(g_edicts, true);
+    bool ok = run_test_jass(
+        "globals\n"
+        "  integer matched = 0\n"
+        "  integer calls = 0\n"
+        "endglobals\n"
+        "function CountLocal takes player p returns nothing\n"
+        "  if p == Player(1) then\n"
+        "    set matched = matched + 1\n"
+        "  endif\n"
+        "  set calls = calls + 1\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local real scale = 0.\n"
+        "  if GetLocalPlayer() == Player(2) then\n"
+        "    set scale = 2.\n"
+        "  endif\n"
+        "  call BJassAssert(scale == 0., \"other player's overlay remained hidden\")\n"
+        "  if GetLocalPlayer() == Player(1) then\n"
+        "    set scale = 2.\n"
+        "  endif\n"
+        "  call BJassAssert(scale == 2., \"viewer is the mapped player, not the client index\")\n"
+        "  call CountLocal(GetLocalPlayer())\n"
+        "  call BJassAssert(calls == 1 and matched == 1, \"local call runs only once\")\n"
+        "endfunction\n");
+    G_SetClientConnected(g_edicts, false);
+    game.clients[1].ps.number = 1;
+    game.clients[0].ps.number = 0;
+    T_ASSERT(ok);
+}
+
+TEST(wc3_jungle, zero_base_attributes_do_not_erase_an_authored_hero) {
+    UnitBalance_t b = { .id = MAKEFOURCC('H','t','s','t'), .primaryAttribute = "STR" };
+    edict_t ent = { .class_id = b.id, .data.UnitBalance = &b };
+    T_ASSERT(G_UnitIsHero(&ent));
+    b.primaryAttribute = "_";
+    T_ASSERT(!G_UnitIsHero(&ent));
+    b.primaryAttribute = "AGI";
+    b.id = ent.class_id = MAKEFOURCC('h','t','s','t');
+    T_ASSERT(!G_UnitIsHero(&ent));
+    b.agility = 5;
+    T_ASSERT(G_UnitIsHero(&ent));
+}
+
+
+TEST(wc3_jungle, trigger_counters_are_per_dispatch_not_per_callback) {
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  trigger t = null\n"
+        "  integer seen = 0\n"
+        "  integer checked = 0\n"
+        "endglobals\n"
+        "function CheckCount takes nothing returns boolean\n"
+        "  set checked = GetTriggerEvalCount(GetTriggeringTrigger())\n"
+        "  return false\n"
+        "endfunction\n"
+        "function CheckDispatch takes nothing returns nothing\n"
+        "  set seen = seen + GetTriggerExecCount(GetTriggeringTrigger())\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set t = CreateTrigger()\n"
+        "  call TriggerAddCondition(t, Condition(function CheckCount))\n"
+        "  call TriggerAddAction(t, function CheckDispatch)\n"
+        "  call TriggerAddAction(t, function CheckDispatch)\n"
+        "  call BJassAssert(GetTriggerExecCount(t) == 0 and GetTriggerEvalCount(t) == 0, \"fresh trigger\")\n"
+        "  call BJassAssert(TriggerEvaluate(t) == false, \"false condition\")\n"
+        "  call BJassAssert(checked == 1 and GetTriggerExecCount(t) == 0, \"evaluation counted before callback\")\n"
+        "  call TriggerExecute(t)\n"
+        "  call TriggerExecute(t)\n"
+        "  call BJassAssert(GetTriggerExecCount(t) == 2 and GetTriggerEvalCount(t) == 1, \"explicit execute skips evaluation\")\n"
+        "  call BJassAssert(seen == 6, \"both actions saw the same execution number\")\n"
+        "  call ResetTrigger(t)\n"
+        "  call BJassAssert(GetTriggerExecCount(t) == 0 and GetTriggerEvalCount(t) == 0, \"reset counts\")\n"
+        "  call TriggerExecute(t)\n"
+        "  call BJassAssert(seen == 8, \"reset keeps actions\")\n"
+        "endfunction\n"));
+}
+
+/* Run one ordinary command, then its queued unit callbacks. The previous
+ * callback must finish before the next event overwrites order context. */
+static bool run_owned_order_step(cstring_t function) {
+    jass_callbyname(level.vm, function, true);
+    jass_runevents(level.vm);
+    G_RunEvents();
+    jass_runevents(level.vm);
+    if (!jass_rterror_pending(level.vm)) return true;
+    fprintf(stderr, "owned order %s: %s\n", function, jass_rterror_message(level.vm));
+    return false;
+}
+
+/* Rejecting imitation of a non-ally is not rejection of a valid patrol point.
+ * Check the JASS boundary, not just the resulting movement state. */
+TEST(wc3_jungle, patrol_target_hostile_point_once_and_not_follow) {
+    unitOrder_t active = {0};
+    vec2_t issued;
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  unit other\n"
+        "  integer points = 0\n"
+        "  integer targets = 0\n"
+        "  real x\n"
+        "  real y\n"
+        "endglobals\n"
+        "function OnPoint takes nothing returns nothing\n"
+        "  call BJassAssert(GetTriggerUnit() == hero and GetIssuedOrderId() == 851990, \"patrol event\")\n"
+        "  call BJassAssert(GetOrderPointX() == x and GetOrderPointY() == y, \"target snapshot\")\n"
+        "  call BJassAssert(GetOrderTargetUnit() == null, \"not a unit order\")\n"
+        "  set points = points + 1\n"
+        "endfunction\n"
+        "function OnTarget takes nothing returns nothing\n"
+        "  set targets = targets + 1\n"
+        "endfunction\n"
+        "function Send takes nothing returns nothing\n"
+        "  call BJassAssert(IsUnitEnemy(other, Player(1)) and IsUnitAlly(hero, Player(2)), \"direction\")\n"
+        "  set x = GetUnitX(other)\n"
+        "  set y = GetUnitY(other)\n"
+        "  call BJassAssert(IssueTargetOrderById(hero, 851990, other), \"hostile patrol point\")\n"
+        "  call SetUnitX(other, x + 128.0)\n"
+        "endfunction\n"
+        "function Verify takes nothing returns nothing\n"
+        "  call BJassAssert(points == 1 and targets == 0, \"single point, no target event\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(hero) == 851990 and GetUnitX(other) != x, \"still patrol\")\n"
+        "endfunction\n"
+        "function PointControl takes nothing returns nothing\n"
+        "  call BJassAssert(IssuePointOrderById(hero, 851990, x, y), \"direct patrol point\")\n"
+        "endfunction\n"
+        "function Restore takes nothing returns nothing\n"
+        "  call BJassAssert(points == 2 and targets == 0, \"one vacant point event\")\n"
+        "  call SetUnitX(other, x)\n"
+        "  call BJassAssert(IssueImmediateOrderById(hero, 851993), \"restore hold\")\n"
+        "endfunction\n"
+        "function VerifyControl takes nothing returns nothing\n"
+        "  call BJassAssert(points == 3 and targets == 0, \"one occupied point event\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(hero) == 851990, \"point patrol\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger p = CreateTrigger()\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  set other = CreateUnit(Player(2), 'hpea', 352, 224, 0)\n"
+        "  call TriggerRegisterUnitEvent(p, hero, ConvertUnitEvent(76))\n"
+        "  call TriggerAddAction(p, function OnPoint)\n"
+        "  call TriggerRegisterUnitEvent(t, hero, ConvertUnitEvent(77))\n"
+        "  call TriggerAddAction(t, function OnTarget)\n"
+        "  call BJassAssert(IssueImmediateOrderById(hero, 851993), \"prior hold\")\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    edict_t *other = find_test_unit(MAKEFOURCC('h','p','e','a'));
+    T_ASSERT(hero && other);
+    if (!hero || !other) return;
+    vec2_t const start = hero->s.origin2, snapshot = other->s.origin2;
+    G_SetPlayerAlliance(test_player(2), test_player(1), ALLIANCE_PASSIVE, true);
+    T_ASSERT(hero->orders->holding_position);
+    /* The issued point is raw. Resolve the private waypoint while the target
+     * still occupies the cell; Send moves it away immediately after issuing. */
+    vec2_t legal = snapshot;
+    T_ASSERT(!G_UnitHasFlag(hero, UNIT_FLAG_NO_PATHING));
+    T_ASSERT(CM_ClosestPathablePointForRadiusFlags(&snapshot, hero->collision,
+                                                   M_UnitStaticPathingFlags(hero), &legal));
+    T_ASSERT(legal.x != snapshot.x || legal.y != snapshot.y);
+    T_ASSERT(run_owned_order_step("Send"));
+    T_ASSERT(run_owned_order_step("Verify"));
+    T_ASSERT(!hero->orders->holding_position);
+    T_NULL(hero->orders->follow_target);
+    T_NULL(G_GetIssuedOrderTarget(hero));
+    T_ASSERT(G_GetIssuedOrderPoint(hero, &issued));
+    T_FEQ(issued.x, snapshot.x, 0.001f);
+    T_FEQ(issued.y, snapshot.y, 0.001f);
+    T_ASSERT(G_GetActiveUnitOrder(hero, &active));
+    T_EQ(active.issuer_player, 1);
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_STREQ(active.order, "patrol");
+    T_FEQ(active.point.x, snapshot.x, 0.001f);
+    T_FEQ(active.point.y, snapshot.y, 0.001f);
+    T_NOT_NULL(hero->orders->patrol_a);
+    T_NOT_NULL(hero->orders->patrol_b);
+    if (!hero->orders->patrol_a || !hero->orders->patrol_b) return;
+    T_ASSERT(hero->goalentity == hero->orders->patrol_b);
+    T_ASSERT(hero->goalentity != other);
+    T_FEQ(hero->orders->patrol_a->s.origin2.x, start.x, 0.001f);
+    T_FEQ(hero->orders->patrol_a->s.origin2.y, start.y, 0.001f);
+    vec2_t const target_b = hero->orders->patrol_b->s.origin2;
+    T_FEQ(target_b.x, legal.x, 0.001f);
+    T_FEQ(target_b.y, legal.y, 0.001f);
+
+    /* Same hero and raw XY, through the ordinary numeric point native.  With
+     * the blocker gone B must be exact; with it back B must match Send. */
+    T_FEQ(other->s.origin2.x, snapshot.x + 128, 0.001f);
+    T_FEQ(other->s.origin2.y, snapshot.y, 0.001f);
+    T_ASSERT(run_owned_order_step("PointControl"));
+    T_NOT_NULL(hero->orders->patrol_b);
+    if (!hero->orders->patrol_b) return;
+    vec2_t const vacant_b = hero->orders->patrol_b->s.origin2;
+    T_FEQ(vacant_b.x, snapshot.x, 0.001f);
+    T_FEQ(vacant_b.y, snapshot.y, 0.001f);
+    T_ASSERT(run_owned_order_step("Restore"));
+    T_ASSERT(hero->orders->holding_position);
+    T_FEQ(hero->s.origin2.x, start.x, 0.001f);
+    T_FEQ(hero->s.origin2.y, start.y, 0.001f);
+    T_FEQ(other->s.origin2.x, snapshot.x, 0.001f);
+    T_FEQ(other->s.origin2.y, snapshot.y, 0.001f);
+    T_ASSERT(run_owned_order_step("PointControl"));
+    T_ASSERT(run_owned_order_step("VerifyControl"));
+    T_NOT_NULL(hero->orders->patrol_b);
+    if (!hero->orders->patrol_b) return;
+    vec2_t const occupied_b = hero->orders->patrol_b->s.origin2;
+    fprintf(stderr, "PATROLPOINT raw=(%g,%g) legal=(%g,%g) targetB=(%g,%g) vacantB=(%g,%g) occupiedB=(%g,%g)\n",
+            snapshot.x, snapshot.y, legal.x, legal.y, target_b.x, target_b.y,
+            vacant_b.x, vacant_b.y, occupied_b.x, occupied_b.y);
+    T_FEQ(occupied_b.x, target_b.x, 0.001f);
+    T_FEQ(occupied_b.y, target_b.y, 0.001f);
+}
+
+/* Until imitation has an owner, do not reinterpret allied targets as points. */
+TEST(wc3_jungle, patrol_target_respects_direction_and_invalid_handles) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  unit other\n"
+        "endglobals\n"
+        "function Check takes nothing returns nothing\n"
+        "  local unit shop = CreateUnit(Player(15), 'hpea', 512, 512, 0)\n"
+        "  call BJassAssert(IsUnitAlly(other, Player(1)) and IsUnitEnemy(hero, Player(2)), \"direction\")\n"
+        "  call BJassAssert(not IssueTargetOrderById(hero, 851990, other), \"no ally point substitute\")\n"
+        "  call BJassAssert(not IssueTargetOrderById(hero, 851990, shop), \"passive alliance\")\n"
+        "  call BJassAssert(not IssueTargetOrderById(hero, 851990, null), \"no null point\")\n"
+        "  call RemoveUnit(other)\n"
+        "  call BJassAssert(not IssueTargetOrderById(hero, 851990, other), \"no stale point\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(hero) == 851993, \"hold survives\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  set other = CreateUnit(Player(2), 'hpea', 352, 224, 0)\n"
+        "  call BJassAssert(IssueImmediateOrderById(hero, 851993), \"prior hold\")\n"
+        "endfunction\n"));
+    G_SetPlayerAlliance(test_player(1), test_player(2), ALLIANCE_PASSIVE, true);
+    T_ASSERT(run_owned_order_step("Check"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    T_ASSERT(hero->orders->holding_position);
+    T_EQ(G_GetIssuedOrderId(hero), 851993);
+    T_NULL(hero->orders->patrol_a);
+    T_NULL(hero->orders->follow_target);
+}
+
+TEST(wc3_jungle, patrol_target_neutral_hostile_not_short_or_invalid_point) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  unit other\n"
+        "endglobals\n"
+        "function Far takes nothing returns nothing\n"
+        "  call SetUnitX(other, GetUnitX(hero) + 100.0)\n"
+        "  call SetUnitY(other, GetUnitY(hero))\n"
+        "  call BJassAssert(IssueTargetOrder(hero, \"patrol\", other), \"patrol at boundary\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  set other = CreateUnit(Player(12), 'hpea', 146, 64, 0)\n"
+        "  call BJassAssert(IsUnitEnemy(other, Player(1)), \"neutral hostile\")\n"
+        "  call IssueTargetOrderById(hero, 851990, other)\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    edict_t *other = find_test_unit(MAKEFOURCC('h','p','e','a'));
+    T_ASSERT(hero && other);
+    if (!hero || !other) return;
+    T_NULL(hero->orders->patrol_a);
+    T_ASSERT(run_owned_order_step("Far"));
+    T_EQ(G_GetIssuedOrderId(hero), 851990);
+    T_NOT_NULL(hero->orders->patrol_b);
+    T_NULL(hero->orders->follow_target);
+    T_ASSERT(unit_issueimmediateorder(hero, "holdposition"));
+    hero->aiflags |= AI_IMMOBILE;
+    T_ASSERT(!unit_issuetargetorder(hero, "patrol", other));
+    T_ASSERT(hero->orders->holding_position);
+    T_EQ(G_GetIssuedOrderId(hero), 851993);
+}
+
+TEST(wc3_jungle, owned_neutral_order_point_replays_saved_id_and_point_once) {
+    unitOrder_t active;
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  integer MC = 0\n"
+        "  integer savedOrder\n"
+        "  real x\n"
+        "  real y\n"
+        "endglobals\n"
+        "function Remember takes nothing returns nothing\n"
+        "  if GetTriggerUnit() == hero and GetIssuedOrderId() == OrderId(\"smart\") then\n"
+        "    set MC = MC + 1\n"
+        "    set savedOrder = GetIssuedOrderId()\n"
+        "    set x = GetOrderPointX()\n"
+        "    set y = GetOrderPointY()\n"
+        "  endif\n"
+        "endfunction\n"
+        "function Replay takes nothing returns nothing\n"
+        "  call BJassAssert(MC == 1 and savedOrder == 851971, \"original order\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(hero) == savedOrder, \"numeric active id\")\n"
+        "  set MC = MC - 1\n"
+        "  call BJassAssert(IssueNeutralPointOrderById(GetOwningPlayer(hero), hero, savedOrder, x, y), \"owner replay\")\n"
+        "endfunction\n"
+        "function Verify takes nothing returns nothing\n"
+        "  call BJassAssert(MC == 1 and GetUnitCurrentOrder(hero) == 851971, \"one fresh callback\")\n"
+        "  call BJassAssert(x == 320.0 and y == 160.0, \"reissued coordinates\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  call TriggerRegisterUnitEvent(t, hero, ConvertUnitEvent(76))\n"
+        "  call TriggerAddAction(t, function Remember)\n"
+        "  call BJassAssert(IssuePointOrderById(hero, 851971, 320, 160), \"initial smart\")\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    G_RunEvents();
+    jass_runevents(level.vm);
+    T_ASSERT(run_owned_order_step("Replay"));
+    T_ASSERT(run_owned_order_step("Verify"));
+    T_ASSERT(G_GetActiveUnitOrder(hero, &active));
+    T_EQ(active.issuer_player, 1);
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_STREQ(active.order, "smart");
+    T_FEQ(active.point.x, 320, 0.001f);
+    T_FEQ(active.point.y, 160, 0.001f);
+    T_NOT_NULL(hero->goalentity);
+    T_NOT_NULL(hero->currentmove);
+}
+
+TEST(wc3_jungle, owned_neutral_order_routes_unit_item_and_immediate) {
+    unitOrder_t active;
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  unit ally\n"
+        "  item book\n"
+        "  integer seen = 0\n"
+        "endglobals\n"
+        "function Remember takes nothing returns nothing\n"
+        "  if GetIssuedOrderId() == 851986 and GetOrderTargetUnit() == ally and GetOrderTargetItem() == null then\n"
+        "    set seen = seen + 1\n"
+        "  elseif GetIssuedOrderId() == 851971 and GetOrderTargetItem() == book and GetOrderTargetUnit() == null then\n"
+        "    set seen = seen + 10\n"
+        "  elseif GetIssuedOrderId() == 851993 then\n"
+        "    set seen = seen + 100\n"
+        "  elseif GetIssuedOrderId() == 851972 then\n"
+        "    set seen = seen + 1000\n"
+        "  endif\n"
+        "endfunction\n"
+        "function Follow takes nothing returns nothing\n"
+        "  call BJassAssert(IssueNeutralTargetOrderById(GetOwningPlayer(hero), hero, OrderId(\"move\"), ally), \"follow\")\n"
+        "endfunction\n"
+        "function Pickup takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 1 and GetUnitCurrentOrder(hero) == 851986, \"unit event\")\n"
+        "  call BJassAssert(IssueNeutralTargetOrderById(Player(1), hero, 851971, book), \"smart item\")\n"
+        "endfunction\n"
+        "function Hold takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 11 and GetUnitCurrentOrder(hero) == 851971, \"item event\")\n"
+        "  call BJassAssert(IssueNeutralImmediateOrderById(Player(1), hero, 851993), \"hold\")\n"
+        "endfunction\n"
+        "function Halt takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 111 and GetUnitCurrentOrder(hero) == 851993, \"hold event\")\n"
+        "  call BJassAssert(IssueNeutralImmediateOrderById(Player(1), hero, 851972), \"stop\")\n"
+        "endfunction\n"
+        "function Verify takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 1111 and GetUnitCurrentOrder(hero) == 0, \"stop clears active order\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  call UnitAddAbility(hero, 'AInv')\n"
+        "  set ally = CreateUnit(Player(1), 'hpea', 340, 270, 0)\n"
+        "  set book = CreateItem('spro', 300, 220)\n"
+        "  call TriggerRegisterUnitEvent(t, hero, ConvertUnitEvent(75))\n"
+        "  call TriggerRegisterUnitEvent(t, hero, ConvertUnitEvent(77))\n"
+        "  call TriggerAddAction(t, function Remember)\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    edict_t *ally = find_test_unit(MAKEFOURCC('h','p','e','a'));
+    edict_t *book = find_test_unit(MAKEFOURCC('s','p','r','o'));
+    T_ASSERT(hero && ally && book);
+    if (!hero || !ally || !book) return;
+    T_ASSERT(run_owned_order_step("Follow"));
+    T_ASSERT(hero->orders->follow_target == ally);
+    T_ASSERT(G_GetIssuedOrderTarget(hero) == ally);
+    T_ASSERT(run_owned_order_step("Pickup"));
+    T_ASSERT(hero->goalentity == book);
+    T_ASSERT(G_GetIssuedOrderTarget(hero) == book);
+    T_ASSERT(G_GetActiveUnitOrder(hero, &active));
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(active.target_number, book->s.number);
+    T_EQ(active.target_spawn_time, book->spawn_time);
+    T_ASSERT(run_owned_order_step("Hold"));
+    T_ASSERT(hero->orders->holding_position);
+    T_ASSERT(run_owned_order_step("Halt"));
+    T_ASSERT(!G_GetActiveUnitOrder(hero, &active));
+    T_ASSERT(run_owned_order_step("Verify"));
+}
+
+TEST(wc3_jungle, owned_neutral_order_rejects_foreign_removed_and_unknown_without_events) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit hero\n"
+        "  unit target\n"
+        "endglobals\n"
+        "function Reject takes nothing returns nothing\n"
+        "  call BJassAssert(not IssueNeutralPointOrderById(Player(2), hero, 851986, 9, 99), \"foreign point\")\n"
+        "  call BJassAssert(not IssueNeutralTargetOrderById(Player(2), hero, 851986, target), \"foreign target\")\n"
+        "  call BJassAssert(not IssueNeutralImmediateOrderById(Player(2), hero, 851972), \"foreign stop\")\n"
+        "  call BJassAssert(not IssueNeutralImmediateOrderById(null, hero, 851972), \"null owner\")\n"
+        "  call BJassAssert(not IssueNeutralImmediateOrderById(Player(1), null, 851972), \"null actor\")\n"
+        "  call BJassAssert(not IssueNeutralTargetOrderById(Player(1), hero, 851971, null), \"null target\")\n"
+        "  call BJassAssert(not IssueNeutralImmediateOrderById(Player(1), hero, 'stop'), \"rawcode is not stop\")\n"
+        "  call BJassAssert(not IssueNeutralPointOrderById(Player(1), hero, 'hbar', 19, 88), \"no construction\")\n"
+        "  call BJassAssert(not IssueNeutralPointOrderById(Player(1), hero, 987654, 19, 88), \"unknown id\")\n"
+        "  call RemoveUnit(target)\n"
+        "  call BJassAssert(not IssueNeutralTargetOrderById(Player(1), hero, 851971, target), \"removed target\")\n"
+        "  call BJassAssert(not IssueNeutralPointOrderById(Player(1), target, 851986, 99, 99), \"removed issuer\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(hero) == 851986, \"prior movement intact\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set hero = CreateUnit(Player(1), 'Hpal', 64, 64, 0)\n"
+        "  set target = CreateUnit(Player(1), 'hpea', 290, 110, 0)\n"
+        "  call BJassAssert(IssuePointOrderById(hero, 851986, 315, 169), \"prior movement\")\n"
+        "endfunction\n"));
+    edict_t *hero = find_test_unit(MAKEFOURCC('H','p','a','l'));
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    G_RunEvents();
+    jass_runevents(level.vm);
+    edict_t *previous = hero->goalentity;
+    uint32_t written = level.events.write;
+    T_ASSERT(run_owned_order_step("Reject"));
+    T_ASSERT(hero->goalentity == previous);
+    T_EQ(level.events.write, written);
+}
+
+TEST(wc3_jungle, owned_neutral_order_never_controls_neutral_units_or_buildings) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit neutral\n"
+        "  unit actor\n"
+        "  unit building\n"
+        "endglobals\n"
+        "function Reject takes nothing returns nothing\n"
+        "  call BJassAssert(GetOwningPlayer(neutral) == Player(12), \"neutral owner\")\n"
+        "  call BJassAssert(not IssueNeutralTargetOrderById(Player(0), neutral, 852600, actor), \"no neutral cast\")\n"
+        "  call BJassAssert(not IssueNeutralTargetOrderById(Player(0), neutral, 851971, actor), \"no neutral smart\")\n"
+        "  call BJassAssert(not IssueNeutralPointOrderById(Player(12), neutral, 851986, 240, 120), \"neutral cannot opt in\")\n"
+        "  call BJassAssert(not IssueNeutralImmediateOrderById(Player(0), building, 851972), \"no structure control\")\n"
+        "  call BJassAssert(GetUnitCurrentOrder(neutral) == 0, \"neutral still idle\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set neutral = CreateUnit(Player(12), 'hfoo', 64, 64, 0)\n"
+        "  set actor = CreateUnit(Player(0), 'Hpal', 240, 200, 0)\n"
+        "  set building = CreateUnit(Player(0), 'hbar', 360, 360, 0)\n"
+        "  call BJassAssert(neutral != null and actor != null and building != null, \"live fixtures\")\n"
+        "endfunction\n"));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    uint32_t written = level.events.write;
+    T_ASSERT(run_owned_order_step("Reject"));
+    T_EQ(level.events.write, written);
+}
+
+TEST(wc3_jungle, item_order_event_exposes_item_not_unit) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer seen = 0\n"
+        "endglobals\n"
+        "function CheckItem takes nothing returns nothing\n"
+        "  if GetOrderTargetItem() != null and GetOrderTargetUnit() == null then\n"
+        "    set seen = GetItemTypeId(GetOrderTargetItem())\n"
+        "  endif\n"
+        "endfunction\n"
+        "function VerifyTarget takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 'spro', \"ordered item kept its identity\")\n"
+        "  call BJassAssert(GetOrderTargetItem() == null, \"no target outside event\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  local unit u = CreateUnit(Player(0), 'hpea', 64, 64, 0)\n"
+        /* The reduced common.j fixture omits EVENT_UNIT_ISSUED_TARGET_ORDER. */
+        "  call TriggerRegisterUnitEvent(t, u, ConvertUnitEvent(77))\n"
+        "  call TriggerAddAction(t, function CheckItem)\n"
+        "endfunction\n"));
+    edict_t *unit = find_test_unit(MAKEFOURCC('h','p','e','a'));
+    edict_t *item = SP_SpawnAtLocation(MAKEFOURCC('s','p','r','o'), 0, &MAKE(vec2_t, 128, 128));
+    T_NOT_NULL(unit);
+    T_ASSERT(item && G_IsItem(item));
+    if (!unit || !G_IsItem(item)) return;
+    G_PublishEventWithSource(unit, EVENT_UNIT_ISSUED_TARGET_ORDER, item);
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "VerifyTarget", true);
+    jass_runevents(level.vm);
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+
+TEST(wc3_jungle, visibility_natives_share_the_game_fog_query) {
+    setup_test_world();
+    T_ASSERT(G_FowPointIsVisible(0, &MAKE(vec2_t, 64, 64)));
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local location p = Location(64,64)\n"
+        "  call BJassAssert(IsVisibleToPlayer(64,64,Player(0)), \"visible coordinate\")\n"
+        "  call BJassAssert(IsLocationVisibleToPlayer(p,Player(0)), \"visible location\")\n"
+        "  call BJassAssert(IsLocationVisibleToPlayer(null,Player(0)) == false, \"null location\")\n"
+        "  call BJassAssert(IsVisibleToPlayer(64,64,null) == false, \"null viewer\")\n"
+        "  call RemoveLocation(p)\n"
+        "endfunction\n"));
+}
+
+
+TEST(wc3_jungle, client_ground_orders_reach_point_triggers_and_keep_formation) {
+    cstring_t right_click[] = { "smartpoint", "320", "160" };
+    vec2_t next = { 420, 200 };
+    unitOrder_t order;
+    setup_test_world();
+    edict_t *controller = G_GetPlayerEntityByNumber(0);
+    T_NOT_NULL(controller);
+    if (!controller || !controller->client) return;
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer smartEvents = 0\n"
+        "  integer moveEvents = 0\n"
+        "endglobals\n"
+        "function ObservePoint takes nothing returns nothing\n"
+        "  if GetIssuedOrderId() == OrderId(\"smart\") and GetOrderPointX() == 320.0 and GetOrderPointY() == 160.0 then\n"
+        "    set smartEvents = smartEvents + 1\n"
+        "  endif\n"
+        "  if GetIssuedOrderId() == OrderId(\"move\") and GetOrderPointX() == 420.0 and GetOrderPointY() == 200.0 then\n"
+        "    set moveEvents = moveEvents + 1\n"
+        "  endif\n"
+        "endfunction\n"
+        "function VerifyPoints takes nothing returns nothing\n"
+        "  call BJassAssert(smartEvents == 2, \"one smart event per unit at clicked coordinates\")\n"
+        "  call BJassAssert(moveEvents == 2, \"one move event per queued unit\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), EVENT_PLAYER_UNIT_ISSUED_POINT_ORDER, null)\n"
+        "  call TriggerAddAction(t, function ObservePoint)\n"
+        "endfunction\n"));
+    edict_t *a = alloc_test_unit(MAKEFOURCC('h','p','e','a'), -32, 0);
+    edict_t *b = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 32, 0);
+    a->s.player = b->s.player = controller->client->ps.number;
+    a->selected = b->selected = 1 << a->s.player;
+    a->collision = b->collision = 16;
+    a->stand = b->stand = unit_stand;
+    unit_stand(a);
+    unit_stand(b);
+    G_ClientCommand(controller, 3, right_click);
+    T_EQ(G_GetIssuedOrderId(a), G_OrderId("smart"));
+    T_EQ(G_GetIssuedOrderId(b), G_OrderId("smart"));
+    T_ASSERT(G_GetActiveUnitOrder(a, &order));
+    T_STREQ(order.order, "smart");
+    T_ASSERT(a->goalentity && b->goalentity && a->goalentity != b->goalentity);
+    if (a->goalentity && b->goalentity) {
+        T_ASSERT(a->goalentity->route->shared_goal &&
+                 a->goalentity->route->shared_goal == b->goalentity->route->shared_goal);
+    }
+    G_RunEvents();
+    jass_runevents(level.vm);
+    controller->client->menu.order_queued = true;
+    T_ASSERT(move_selectlocation(controller, &next));
+    controller->client->menu.order_queued = false;
+    T_EQ(G_UnitQueuedOrderCount(a), 1);
+    T_EQ(G_GetIssuedOrderId(a), G_OrderId("move"));
+    T_ASSERT(G_GetActiveUnitOrder(a, &order));
+    T_STREQ(order.order, "smart");
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "VerifyPoints", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
+
+TEST(wc3_jungle, map_time_scale_freezes_resumes_and_survives_save) {
+    cstring_t path = Test_TempPath("wc3-day-rate.sav");
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function Accelerate takes nothing returns nothing\n"
+        "  call SetTimeOfDayScale(2.0)\n"
+        "  call BJassAssert(GetTimeOfDayScale() == 2.0, \"accelerated\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  call BJassAssert(GetTimeOfDayScale() == 1.0, \"default rate\")\n"
+        "  call SetTimeOfDayScale(0.0)\n"
+        "  call BJassAssert(GetTimeOfDayScale() == 0.0, \"frozen\")\n"
+        "  call SetFloatGameState(GAME_STATE_TIME_OF_DAY, 12.0)\n"
+        "endfunction\n"));
+    G_UpdateTimeOfDay();
+    FOR_LOOP(i, 20) G_UpdateTimeOfDay();
+    T_FEQ(G_GetTimeOfDay(), 12.0f, 0.0001f);
+    T_ASSERT(WriteGame(path));
+    jass_callbyname(level.vm, "Accelerate", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    G_UpdateTimeOfDay();
+    float const increment = game.constants.gameDayHours * (float)FRAMETIME /
+                            (1000.0f * game.constants.gameDayLength);
+    T_FEQ(G_GetTimeOfDay(), 12.0f + 2.0f * increment, 0.0001f);
+    G_SuspendTimeOfDay(true);
+    G_UpdateTimeOfDay();
+    T_FEQ(G_GetTimeOfDay(), 12.0f + 2.0f * increment, 0.0001f);
+    T_ASSERT(ReadGame(path));
+    G_UpdateTimeOfDay();
+    T_FEQ(G_GetTimeOfDay(), 12.0f, 0.0001f);
+    remove(path);
+}
+
+TEST(wc3_jungle, real_chat_input_retains_fraction_and_sign) {
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call BJassAssert(S2R(\"6.75\") == 6.75, \"fractional time of day\")\n"
+        "  call BJassAssert(S2R(\"-.125\") == -0.125, \"signed decimal\")\n"
+        "  call BJassAssert(S2R(\"\") == 0.0, \"empty input\")\n"
+        "endfunction\n"));
+}
+
+TEST(wc3_jungle, fractional_damage_survives_distinct_queued_events_and_save) {
+    cstring_t path = Test_TempPath("wc3-real-damage.sav");
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit src = null\n"
+        "  unit dst = null\n"
+        "  integer hits = 0\n"
+        "  real first = 0.0\n"
+        "  real second = 0.0\n"
+        "  real before = 0.0\n"
+        "endglobals\n"
+        "function ObserveHit takes nothing returns nothing\n"
+        "  call BJassAssert(GetEventDamageSource() == src and GetTriggerUnit() == dst, \"event endpoints\")\n"
+        "  if hits == 0 then\n"
+        "    set first = GetEventDamage()\n"
+        "  else\n"
+        "    set second = GetEventDamage()\n"
+        "  endif\n"
+        "  set hits = hits + 1\n"
+        "endfunction\n"
+        "function VerifyHit takes nothing returns nothing\n"
+        "  call BJassAssert(hits == 2, \"both damage events\")\n"
+        "  call BJassAssert(first == 0.04 and second == 2.25, \"event damage is a real\")\n"
+        "  call BJassAssert(GetUnitState(dst, ConvertUnitState(0)) == before - 0.04 - 2.25, \"health \"+R2S(GetUnitState(dst, ConvertUnitState(0)))+\" expected \"+R2S(before - 0.04 - 2.25)+\" base \"+R2S(before))\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set src = CreateUnit(Player(0), 'hfoo', 128.0, 256.0, 0.0)\n"
+        "  set dst = CreateUnit(Player(1), 'hfoo', 256.0, 256.0, 0.0)\n"
+        "  call SetUnitState(dst, ConvertUnitState(1), 250.0)\n"
+        "  call SetUnitState(dst, ConvertUnitState(0), 200.0)\n"
+        "  set before = GetUnitState(dst, ConvertUnitState(0))\n"
+        "  call BJassAssert(before == 200.0, \"initial life\")\n"
+        "  call TriggerRegisterUnitEvent(t, dst, EVENT_UNIT_DAMAGED)\n"
+        "  call TriggerAddAction(t, function ObserveHit)\n"
+        "endfunction\n"));
+    /* Native, pre-mitigated secondary damage remains queued. Exercise the
+     * actual queue across a save, not the synchronous UnitDamageTarget path. */
+    edict_t *src = NULL, *dst = NULL;
+    FILTER_EDICTS(ent, ent->inuse && ent->class_id == FS_SLKKey("hfoo")) {
+        if (ent->s.player == 0) src = ent;
+        if (ent->s.player == 1) dst = ent;
+    }
+    T_ASSERT(src && dst);
+    if (!src || !dst) return;
+    T_ASSERT(T_DamageReal(dst, src, 0.04f));
+    T_ASSERT(T_DamageReal(dst, src, 2.25f));
+    T_ASSERT(WriteGame(path));
+    T_ASSERT(ReadGame(path));
+    remove(path);
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "VerifyHit", true);
+    jass_runevents(level.vm);
+    if (jass_rterror_pending(level.vm)) fprintf(stderr, "fractional hits: %s\n", jass_rterror_message(level.vm));
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
+
+TEST(wc3_jungle, single_viewer_camera_pan_addresses_mapped_player_not_slot) {
+    player_t *previous = currentplayer;
+    setup_test_world();
+    currentplayer = NULL;
+    level.camera_bounds = (box2_t){ .min = {-999,-999}, .max = {999,999} };
+    game.clients[1].ps.number = 0;
+    game.clients[0].ps.number = 1;
+    game.clients[0].camera.state.position = (vec2_t){0,0};
+    game.clients[1].camera.state.position = (vec2_t){10,20};
+    G_SetClientConnected(g_edicts, true);
+    T_ASSERT(run_test_jass(
+        "function LocalView takes player p, real x, real y returns nothing\n"
+        "  if GetLocalPlayer() == p then\n"
+        "    call PanCameraToTimed(x, y, 0.0)\n"
+        "  endif\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  call LocalView(Player(1), 445.0, -324.0)\n"
+        "  call LocalView(Player(0), 100.0, 123.0)\n"
+        "endfunction\n"));
+    T_FEQ(game.clients[0].camera.state.position.x, 445.0f, 0.001f);
+    T_FEQ(game.clients[0].camera.state.position.y, -324.0f, 0.001f);
+    T_FEQ(game.clients[1].camera.state.position.x, 10.0f, 0.001f);
+    T_FEQ(game.clients[1].camera.state.position.y, 20.0f, 0.001f);
+    T_NULL(currentplayer);
+    G_SetClientConnected(g_edicts, false);
+    game.clients[0].ps.number = 0;
+    game.clients[1].ps.number = 1;
+    currentplayer = previous;
+}
+
+/* These synthetic objects deliberately reuse the same base procedure. Marker
+ * auras can have zero magnitude, distinct buff IDs and separate target lists. */
+TEST(wc3_jungle, virtual_aura_buffs_report_all_eligible_aliases_to_jass) {
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y5;X10\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs1\"\n"
+        "C;Y1;X4;K\"Area1\"\nC;Y1;X5;K\"DataA1\"\nC;Y1;X6;K\"BuffID1\"\n"
+        "C;Y1;X7;K\"levels\"\nC;Y1;X8;K\"targs2\"\nC;Y1;X9;K\"Area2\"\nC;Y1;X10;K\"BuffID2\"\n"
+        "C;Y2;X1;K\"XA71\"\nC;Y2;X2;K\"AHad\"\nC;Y2;X3;K\"ground,friend,self\"\n"
+        "C;Y2;X4;K300\nC;Y2;X5;K0\nC;Y2;X6;K\"BX71\"\nC;Y2;X7;K1\n"
+        "C;Y3;X1;K\"XA72\"\nC;Y3;X2;K\"AHad\"\nC;Y3;X3;K\"ground,self\"\n"
+        "C;Y3;X4;K150\nC;Y3;X5;K0\nC;Y3;X6;K\"BX72\"\nC;Y3;X7;K2\n"
+        "C;Y3;X8;K\"ground,self\"\nC;Y3;X9;K150\nC;Y3;X10;K\"BX73\"\n"
+        "C;Y4;X1;K\"XA74\"\nC;Y4;X2;K\"AHad\"\nC;Y4;X3;K\"ground,enemies\"\n"
+        "C;Y4;X4;K300\nC;Y4;X5;K-3\nC;Y4;X6;K\"BX74\"\nC;Y4;X7;K1\n"
+        "C;Y5;X1;K\"XA70\"\nC;Y5;X2;K\"Aspb\"\nC;Y5;X5;K\"XA71,XA72,XA74\"\nC;Y5;X7;K1\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    memset(level.alliances, 0, sizeof(level.alliances));
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit src = null\n"
+        "  unit peer = null\n"
+        "  unit foe = null\n"
+        "endglobals\n"
+        "function main takes nothing returns nothing\n"
+        "  set src = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n"
+        "  set peer = CreateUnit(Player(0), 'hfoo', 75, 0, 0)\n"
+        "  set foe = CreateUnit(Player(1), 'hfoo', 0, 100, 0)\n"
+        "endfunction\n"
+        "function verify takes nothing returns nothing\n"
+        "  call BJassAssert(UnitAddAbility(src,'XA70'), \"grant\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(peer, 'BX71') == 1, \"zero-value marker\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(foe, 'BX71') == 0, \"friendly mask\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(peer, 'BX72') == 0, \"self only\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(src, 'BX72') == 1, \"second alias\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(foe, 'BX74') == 1, \"enemy marker\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(src, 'BX74') == 0, \"no friendly debuff\")\n"
+        "  call SetUnitAbilityLevel(src,'XA72',2)\n"
+        "  call BJassAssert(GetUnitAbilityLevel(src,'BX72') == 0, \"old rank removed\")\n"
+        "  call BJassAssert(GetUnitAbilityLevel(src,'BX73') == 2, \"second rank\")\n"
+        "  call SetUnitX(peer,800.)\n"
+        "  call BJassAssert(GetUnitAbilityLevel(peer,'BX71') == 0, \"range\")\n"
+        "  call UnitRemoveAbility(src,'XA70')\n"
+        "  call BJassAssert(GetUnitAbilityLevel(foe,'BX74') == 0, \"book removed\")\n"
+        "endfunction\n"));
+    /* The minimal test archive has no hfoo.targType field. */
+    FILTER_EDICTS(ent, ent->inuse && ent->class_id == FS_SLKKey("hfoo")) ent->targtype = TARG_GROUND;
+    jass_callbyname(level.vm, "verify", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, enemy_armor_and_melee_damage_follow_signed_object_fields) {
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y5;X9\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs1\"\n"
+        "C;Y1;X4;K\"Area1\"\nC;Y1;X5;K\"DataA1\"\nC;Y1;X6;K\"BuffID1\"\n"
+        "C;Y1;X7;K\"levels\"\nC;Y1;X8;K\"DataB1\"\nC;Y1;X9;K\"DataC1\"\n"
+        "C;Y2;X1;K\"XJ01\"\nC;Y2;X2;K\"AHad\"\nC;Y2;X3;K\"ground,friend,self\"\n"
+        "C;Y2;X4;K400\nC;Y2;X5;K5\nC;Y2;X6;K\"BJ01\"\nC;Y2;X7;K1\n"
+        "C;Y3;X1;K\"XJ02\"\nC;Y3;X2;K\"AHad\"\nC;Y3;X3;K\"ground,enemies,organic\"\n"
+        "C;Y3;X4;K400\nC;Y3;X5;K-2\nC;Y3;X6;K\"BJ02\"\nC;Y3;X7;K1\n"
+        "C;Y4;X1;K\"XJ03\"\nC;Y4;X2;K\"AEar\"\nC;Y4;X3;K\"ground,enemies\"\n"
+        "C;Y4;X4;K400\nC;Y4;X5;K-0.16\nC;Y4;X6;K\"BJ03\"\nC;Y4;X7;K1\n"
+        "C;Y4;X8;K1\nC;Y4;X9;K0\n"
+        "C;Y5;X1;K\"XJ04\"\nC;Y5;X2;K\"AEar\"\nC;Y5;X3;K\"ground,friend,self\"\n"
+        "C;Y5;X4;K400\nC;Y5;X5;K0.11\nC;Y5;X6;K\"BJ04\"\nC;Y5;X7;K1\n"
+        "C;Y5;X8;K0\nC;Y5;X9;K1\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    edict_t *source = alloc_test_unit(FS_SLKKey("hfoo"), 0, 0);
+    edict_t *melee = alloc_test_unit(FS_SLKKey("hfoo"), 90, 0);
+    edict_t *ranged = alloc_test_unit(FS_SLKKey("hrif"), 0, 90);
+    memset(level.alliances, 0, sizeof(level.alliances));
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    source->s.player = 0;
+    melee->s.player = ranged->s.player = 1;
+    source->targtype = melee->targtype = ranged->targtype = TARG_GROUND;
+    melee->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_NORMAL, .weapon = WPN_NORMAL, .range = 80);
+    ranged->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_PIERCE, .weapon = WPN_INSTANT, .range = 450);
+    T_ASSERT(G_ActorAddSkill(source, FS_SLKKey("XJ01")));
+    T_ASSERT(G_ActorAddSkill(source, FS_SLKKey("XJ02")));
+    T_ASSERT(G_ActorAddSkill(source, FS_SLKKey("XJ04")));
+    T_ASSERT(G_ActorAddSkill(source, FS_SLKKey("XJ03")));
+    T_FEQ(S_DevotionArmorBonus(source), 5.0f, 0.001f);
+    T_FEQ(S_DevotionArmorBonus(melee), -2.0f, 0.001f);
+    T_FEQ(S_TrueshotAttackBonus(melee), -0.16f, 0.001f);
+    T_FEQ(S_TrueshotAttackBonus(ranged), 0.0f, 0.001f);
+    S_UpdateHeroAuraEffects(melee);
+    T_EQ(S_DevotionAuraBuff(melee), FS_SLKKey("BJ02"));
+    T_EQ(S_TrueshotAuraBuff(melee), FS_SLKKey("BJ03"));
+    T_ASSERT(G_ActorRemoveSkill(source, FS_SLKKey("XJ02")));
+    T_FEQ(S_DevotionArmorBonus(melee), 0.0f, 0.001f);
+    T_FEQ(S_TrueshotAttackBonus(melee), -0.16f, 0.001f);
+    ranged->s.player = 0;
+    S_AuraProviderOwnershipChanged(ranged);
+    T_FEQ(S_TrueshotAttackBonus(ranged), 0.11f, 0.001f);
+    T_ASSERT(G_ActorRemoveSkill(source, FS_SLKKey("XJ03")));
+    T_FEQ(S_TrueshotAttackBonus(melee), 0.0f, 0.001f);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* A nested script hit is used as a measurement: its handler must see the
+ * pre-hit health, return its result to the caller, then restore the parent. */
+TEST(wc3_jungle, nested_script_damage_reports_armor_before_return_without_draining_events) {
+    bool const loaded = game.constants.combatConstantsLoaded;
+    float const coeff = game.constants.defenseArmor;
+    float const mult = game.constants.damageBonus[ATK_CHAOS][0];
+    edict_t *victim = NULL;
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit a = null\n"
+        "  unit sample = null\n"
+        "  unit b = null\n"
+        "  integer count = 0\n"
+        "  real amount = -1.\n"
+        "endglobals\n"
+        "function OnHit takes nothing returns nothing\n"
+        "  set count = count + 1\n"
+        "  call BJassAssert(GetTriggerUnit() == b, \"target\")\n"
+        "  call BJassAssert(GetUnitState(b,ConvertUnitState(0)) == 300., \"before commit\")\n"
+        "  if GetEventDamageSource() == sample then\n"
+        "    set amount = GetEventDamage()\n"
+        "    call SetUnitState(b, ConvertUnitState(0), 300. + amount)\n"
+        "  else\n"
+        "    call UnitDamageTarget(sample,b,100.,false,false,ConvertAttackType(5),ConvertDamageType(4),null)\n"
+        "    call BJassAssert(amount == 50., \"nested physical probe \"+R2S(amount))\n"
+        "    call BJassAssert(GetEventDamageSource() == a and GetEventDamage() == 12., \"parent context\")\n"
+        "    call BJassAssert(GetUnitState(b,ConvertUnitState(0)) == 300., \"sample refunded\")\n"
+        "  endif\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t=CreateTrigger()\n"
+        "  set a=CreateUnit(Player(0),'hpea',0,0,0)\n"
+        "  set sample=CreateUnit(Player(0),'hpea',100,0,0)\n"
+        "  set b=CreateUnit(Player(1),'hfoo',200,0,0)\n"
+        "  call SetUnitState(b,ConvertUnitState(1),400.)\n"
+        "  call SetUnitState(b,ConvertUnitState(0),300.)\n"
+        "  call TriggerRegisterUnitEvent(t,b,EVENT_UNIT_DAMAGED)\n"
+        "  call TriggerAddAction(t,function OnHit)\n"
+        "endfunction\n"
+        "function probe takes nothing returns nothing\n"
+        "  call UnitDamageTarget(a,b,12.,false,false,null,null,null)\n"
+        "  call BJassAssert(count == 2, \"must finish before returning\")\n"
+        "  call BJassAssert(GetUnitState(b,ConvertUnitState(0)) == 288., \"one outer hit\")\n"
+        "endfunction\n"
+        "function check takes nothing returns nothing\n"
+        "  call BJassAssert(count == 2, \"no duplicate deliveries\")\n"
+        "endfunction\n"));
+    FILTER_EDICTS(ent, ent->inuse && ent->class_id == FS_SLKKey("hfoo")) victim = ent;
+    T_NOT_NULL(victim);
+    if (!victim) return;
+    victim->unit_state->armor_value = 20;
+    victim->unit_state->defense_type = 0;
+    game.constants.combatConstantsLoaded = true;
+    game.constants.defenseArmor = 0.05f;
+    game.constants.damageBonus[ATK_CHAOS][0] = 1;
+    G_PublishEvent(victim, EVENT_UNIT_SELECTED);
+    uint32_t const before = level.events.read;
+    jass_callbyname(level.vm, "probe", true);
+    jass_runevents(level.vm);
+    T_EQ(level.events.read, before);
+    if (jass_rterror_pending(level.vm)) fprintf(stderr, "probe: %s\n", jass_rterror_message(level.vm));
+    T_STREQ(jass_rterror_message(level.vm), "");
+    if (!jass_rterror_pending(level.vm)) {
+        G_RunEvents();
+        jass_runevents(level.vm);
+        jass_callbyname(level.vm, "check", false);
+        T_STREQ(jass_rterror_message(level.vm), "");
+    }
+    game.constants.damageBonus[ATK_CHAOS][0] = mult;
+    game.constants.defenseArmor = coeff;
+    game.constants.combatConstantsLoaded = loaded;
+}
+
+TEST(wc3_jungle, script_damage_can_protect_a_lethal_target_before_commit) {
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer started = 0\n"
+        "  integer resumed = 0\n"
+        "endglobals\n"
+        "function Guard takes nothing returns nothing\n"
+        "  set started = started + 1\n"
+        "  call SetUnitInvulnerable(GetTriggerUnit(), true)\n"
+        "  call TriggerSleepAction(0.0)\n"
+        "  set resumed = resumed + 1\n"
+        "  call BJassAssert(GetEventDamage() == 1200., \"suspended damage\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  local unit a = CreateUnit(Player(0),'hfoo',0,0,0)\n"
+        "  local unit b = CreateUnit(Player(1),'hfoo',200,0,0)\n"
+        "  call SetUnitState(b,ConvertUnitState(0),200.)\n"
+        "  call TriggerRegisterUnitEvent(t,b,EVENT_UNIT_DAMAGED)\n"
+        "  call TriggerAddAction(t,function Guard)\n"
+        "  call UnitDamageTarget(a,b,1200.,false,false,null,null,null)\n"
+        "  call BJassAssert(started == 1 and resumed == 0, \"handler starts before returning\")\n"
+        "  call BJassAssert(GetUnitState(b,ConvertUnitState(0)) == 200., \"invulnerability not honored\")\n"
+        "endfunction\n"
+        "function check takes nothing returns nothing\n"
+        "  call BJassAssert(started == 1 and resumed == 1, \"resume once\")\n"
+        "endfunction\n"));
+    if (jass_rterror_pending(level.vm)) return;
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "check", false);
+    T_STREQ(jass_rterror_message(level.vm), "");
+}
+
+static char const granted_move_speed_rows[] =
+    "ID;PWXL;N;EBB;Y4;X5\n"
+    "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+    "C;Y1;X4;K\"DataA1\"\nC;Y1;X5;K\"DataA2\"\n"
+    "C;Y2;X1;K\"AIms\"\nC;Y2;X2;K\"AIms\"\nC;Y2;X3;K1\nC;Y2;X4;K10000\n"
+    "C;Y3;X1;K\"XM71\"\nC;Y3;X2;K\"AIms\"\nC;Y3;X3;K2\nC;Y3;X4;K37\nC;Y3;X5;K68\n"
+    "C;Y4;X1;K\"XM72\"\nC;Y4;X2;K\"Aspb\"\nC;Y4;X3;K1\nC;Y4;X4;K\"XM71\"\nE\n";
+
+TEST(wc3_jungle, granted_move_speed_caps_the_step_and_removes_cleanly) {
+    slkTestData_t *rows = parse_slk_string(granted_move_speed_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    float const old_limit = game.constants.maxUnitSpeed;
+    uint32_t const code = FS_SLKKey("AIms");
+    edict_t *walker = alloc_test_unit(FS_SLKKey("hfoo"), 0, 0);
+    walker->unitinfo.MoveSpeed = 290;
+    game.constants.maxUnitSpeed = 673;
+    T_FEQ(unit_effective_speed(walker), 290, 0.001f);
+    T_ASSERT(G_ActorAddSkill(walker, code));
+    T_ASSERT(!G_ActorAddSkill(walker, code));
+    T_FEQ(unit_effective_speed(walker), 673, 0.001f);
+    T_FEQ(unit_movedistance(walker), 10.0f * 673 / FRAMETIME, 0.001f);
+    T_FEQ(walker->unitinfo.MoveSpeed, 290, 0.001f);
+    /* Removal must reveal the current base, not a saved copy of the old base. */
+    walker->unitinfo.MoveSpeed = 317;
+    T_ASSERT(G_ActorRemoveSkill(walker, code));
+    T_FEQ(unit_effective_speed(walker), 317, 0.001f);
+    T_FEQ(unit_movedistance(walker), 10.0f * 317 / FRAMETIME, 0.001f);
+    game.constants.maxUnitSpeed = 1000;
+    T_ASSERT(G_ActorAddSkill(walker, code));
+    T_FEQ(unit_effective_speed(walker), 1000, 0.001f);
+    T_ASSERT(G_ActorRemoveSkill(walker, code));
+    T_FEQ(unit_effective_speed(walker), 317, 0.001f);
+    game.constants.maxUnitSpeed = old_limit;
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, granted_move_speed_alias_rank_and_book_in_jass) {
+    slkTestData_t *rows = parse_slk_string(granted_move_speed_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    float const old_limit = game.constants.maxUnitSpeed;
+    game.constants.maxUnitSpeed = 673;
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(0),'hfoo',0.,0.,0.)\n"
+        "  local real base = GetUnitDefaultMoveSpeed(u)\n"
+        "  call SetUnitMoveSpeed(u,240.)\n"
+        "  call BJassAssert(UnitAddAbility(u,'XM71'), \"grant speed alias\")\n"
+        "  call BJassAssert(GetUnitMoveSpeed(u) == 277., \"rank one is flat speed\")\n"
+        "  call SetUnitAbilityLevel(u,'XM71',2)\n"
+        "  call SetUnitAbilityLevel(u,'XM71',2)\n"
+        "  call BJassAssert(GetUnitMoveSpeed(u) == 308., \"rank change once\")\n"
+        "  call UnitRemoveAbility(u,'XM71')\n"
+        "  call BJassAssert(GetUnitMoveSpeed(u) == 240., \"remove direct grant\")\n"
+        "  call UnitAddAbility(u,'XM72')\n"
+        "  call BJassAssert(GetUnitMoveSpeed(u) == 277., \"book child refresh\")\n"
+        "  call UnitRemoveAbility(u,'XM72')\n"
+        "  call BJassAssert(GetUnitMoveSpeed(u) == 240., \"book removed\")\n"
+        "  call BJassAssert(GetUnitDefaultMoveSpeed(u) == base, \"authored speed unchanged\")\n"
+        "endfunction\n"));
+    game.constants.maxUnitSpeed = old_limit;
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, speed_query_reports_runtime_bonus_separately_from_authored_base) {
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y2;X7\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs1\"\n"
+        "C;Y1;X4;K\"Area1\"\nC;Y1;X5;K\"DataA1\"\nC;Y1;X6;K\"BuffID1\"\nC;Y1;X7;K\"levels\"\n"
+        "C;Y2;X1;K\"XE11\"\nC;Y2;X2;K\"AOae\"\nC;Y2;X3;K\"self\"\n"
+        "C;Y2;X4;K300\nC;Y2;X5;K0.25\nC;Y2;X6;K\"BE11\"\nC;Y2;X7;K1\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit walker = CreateUnit(Player(0),'hfoo',0.,0.,0.)\n"
+        "  local real base = GetUnitDefaultMoveSpeed(walker)\n"
+        "  call SetUnitMoveSpeed(walker,240.)\n"
+        "  call BJassAssert(GetUnitMoveSpeed(walker) == 240., \"current speed\")\n"
+        "  call BJassAssert(GetUnitDefaultMoveSpeed(walker) == base, \"base remains authored\")\n"
+        "  call UnitAddAbility(walker,'XE11')\n"
+        "  call BJassAssert(GetUnitMoveSpeed(walker) == 300., \"include aura\")\n"
+        "  call UnitRemoveAbility(walker,'XE11')\n"
+        "  call BJassAssert(GetUnitMoveSpeed(walker) == 240., \"removed aura\")\n"
+        "endfunction\n"));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* No-projectile Bash has its own damage event. It must not be rounded
+ * into the main hit, even when the object data supplies less than one HP. */
+TEST(wc3_jungle, bash_preserves_non_projectile_secondary_damage_and_hero_duration) {
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y2;X8\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs1\"\n"
+        "C;Y1;X4;K\"Dur1\"\nC;Y1;X5;K\"HeroDur1\"\nC;Y1;X6;K\"DataA1\"\n"
+        "C;Y1;X7;K\"DataC1\"\nC;Y1;X8;K\"levels\"\n"
+        "C;Y2;X1;K\"XM04\"\nC;Y2;X2;K\"AHbh\"\nC;Y2;X3;K\"ground,enemy\"\n"
+        "C;Y2;X4;K2\nC;Y2;X5;K0.5\nC;Y2;X6;K100\nC;Y2;X7;K0.03\nC;Y2;X8;K1\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    level.time = 0;
+    edict_t *attacker = alloc_test_unit(FS_SLKKey("hfoo"), 0, 0);
+    edict_t *target = alloc_test_unit(FS_SLKKey("Hpal"), 100, 0);
+    attacker->s.player = 0; target->s.player = 1;
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    attacker->svflags |= SVF_MONSTER; target->svflags |= SVF_MONSTER;
+    attacker->targtype = target->targtype = TARG_GROUND;
+    target->health.max_value = target->health.value = 400;
+    attacker->unit_state->attack1 = MAKE(unitAttack_t, .type = ATK_NORMAL, .weapon = WPN_NORMAL, .range = 100);
+    T_ASSERT(G_UnitIsHero(target));
+    T_ASSERT(G_ActorAddSkill(attacker, FS_SLKKey("XM04")));
+    uint32_t const start = level.events.write;
+    S_ResolveAttackHit(attacker, target, 10);
+    T_FEQ(target->health.value, 389.97f, 0.0001f);
+    T_EQ(G_UnitStatusLevel(target, FS_SLKKey("Bstu")), 1);
+    unsigned flags = 0;
+    for (uint32_t i = start; i < level.events.write; ++i) {
+        gameEvent_t const *ev = &level.events.queue[i % MAX_EVENT_QUEUE];
+        if (ev->type == EVENT_UNIT_DAMAGED && ev->source == attacker && ev->edict == target &&
+            ev->damage == 0.03f) ++flags;
+    }
+    T_EQ(flags, 1u);
+    level.time = 510;
+    unit_updatestatuses(target);
+    T_EQ(G_UnitStatusLevel(target, FS_SLKKey("Bstu")), 0);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* Legacy life bonuses change the cap on grant and withdrawal, not on a
+ * level write. A zero first amount and a signed second amount let scripts
+ * adjust max life without retaining the ability. Use synthetic aliases. */
+static char const granted_life_rows[] =
+    "ID;PWXL;N;EBB;Y7;X6\n"
+    "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+    "C;Y1;X4;K\"DataA1\"\nC;Y1;X5;K\"DataA2\"\nC;Y1;X6;K\"DataC1\"\n"
+    "C;Y2;X1;K\"ZL01\"\nC;Y2;X2;K\"AIml\"\nC;Y2;X3;K2\nC;Y2;X5;K-63\n"
+    "C;Y3;X1;K\"ZL02\"\nC;Y3;X2;K\"AIml\"\nC;Y3;X3;K2\nC;Y3;X4;K25\nC;Y3;X5;K-50\n"
+    "C;Y4;X1;K\"ZL03\"\nC;Y4;X2;K\"Aspb\"\nC;Y4;X3;K1\nC;Y4;X4;K\"ZL01\"\n"
+    "C;Y5;X1;K\"ZL04\"\nC;Y5;X2;K\"Aspb\"\nC;Y5;X3;K1\nC;Y5;X4;K\"ZL01\"\n"
+    "C;Y6;X1;K\"ZL05\"\nC;Y6;X2;K\"AIml\"\nC;Y6;X3;K2\nC;Y6;X5;K-875\n"
+    "C;Y7;X1;K\"AInv\"\nC;Y7;X2;K\"AInv\"\nC;Y7;X3;K1\nC;Y7;X4;K6\nC;Y7;X6;K1\nE\n";
+
+TEST(wc3_jungle, granted_life_uses_removal_rank_once_per_grant) {
+    slkTestData_t *rows = parse_slk_string(granted_life_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit u = CreateUnit(Player(12),'hfoo',0.,0.,0.)\n"
+        "  local real base = GetUnitState(u,ConvertUnitState(1))\n"
+        "  local integer i = 0\n"
+        "  call BJassAssert(base > 0., \"spawned creep\")\n"
+        "  loop\n"
+        "    exitwhen i == 2\n"
+        "    call BJassAssert(UnitAddAbility(u,'ZL01'), \"grant\")\n"
+        "    call BJassAssert(SetUnitAbilityLevel(u,'ZL01',2)==2, \"new rank\")\n"
+        "    call SetUnitAbilityLevel(u,'ZL01',2)\n"
+        "    call BJassAssert(GetUnitState(u,ConvertUnitState(1))==base, \"no live cap change on rank write\")\n"
+        "    call BJassAssert(UnitRemoveAbility(u,'ZL01'), \"remove\")\n"
+        "    call BJassAssert(not UnitRemoveAbility(u,'ZL01'), \"no second removal\")\n"
+        "    set base = base + 63.\n"
+        "    call BJassAssert(GetUnitState(u,ConvertUnitState(1))==base, \"remove must use current negative amount\")\n"
+        "    call BJassAssert(GetUnitState(u,ConvertUnitState(0))==base, \"full creep stays full\")\n"
+        "    set i = i + 1\n"
+        "  endloop\n"
+        "  call UnitAddAbility(u,'ZL05')\n"
+        "  call SetUnitAbilityLevel(u,'ZL05',2)\n"
+        "  call SetUnitAbilityLevel(u,'ZL05',1)\n"
+        "  call UnitRemoveAbility(u,'ZL05')\n"
+        "  call BJassAssert(GetUnitState(u,ConvertUnitState(1))==base, \"rank restored before removal\")\n"
+        "  call UnitAddAbility(u,'ZL05')\n"
+        "  call SetUnitAbilityLevel(u,'ZL05',2)\n"
+        "  call UnitRemoveAbility(u,'ZL05')\n"
+        "  call BJassAssert(GetUnitState(u,ConvertUnitState(1))==base+875., \"second alias amount\")\n"
+        "endfunction\n"));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, granted_life_is_independent_of_inventory_and_shared_books) {
+    char const items[] =
+        "ID;PWXL;N;EBB;Y2;X3\n"
+        "C;Y1;X1;K\"itemID\"\nC;Y1;X2;K\"abilList\"\nC;Y1;X3;K\"droppable\"\n"
+        "C;Y2;X1;K\"ratf\"\nC;Y2;X2;K\"ZL02\"\nC;Y2;X3;K\"true\"\nE\n";
+    slkTestData_t *rows = parse_slk_string(granted_life_rows), *old = G_SetSLKRows("AbilityData", rows);
+    slkTestData_t *idata = parse_slk_string(items), *olditem = G_SetSLKRows("ItemData", idata);
+    reset_entities(); setup_test_world();
+    edict_t *hero = alloc_test_unit(FS_SLKKey("Hpal"), 0, 0);
+    edict_t *item = alloc_test_unit(FS_SLKKey("ratf"), 32, 0);
+    hero->unit_state->hero.str = hero->data.UnitBalance->strength;
+    G_RecomputeHeroStats(hero);
+    float const life = hero->health.max_value;
+    T_ASSERT(life > 0);
+    G_SetHealth(hero, life * 0.5f);
+    item->targtype = TARG_ITEM;
+    G_AddItem(item);
+    G_GetItem(item)->in_world = true;
+    G_GetItem(item)->inventory_slot = -1;
+    T_ASSERT(G_AddItemToSlot(hero, item, 0));
+    T_ASSERT(G_ActorAddSkill(hero, FS_SLKKey("ZL02")));
+    T_EQ(G_UnitSetAbilityLevel(hero, FS_SLKKey("ZL02"), 2), 2u);
+    T_FEQ(hero->health.max_value, life + 50, 0.001f);
+    T_ASSERT(G_ActorRemoveSkill(hero, FS_SLKKey("ZL02")));
+    T_FEQ(hero->health.max_value, life + 100, 0.001f);
+    T_FEQ(hero->unit_state->temporary_health_bonus, 25, 0.001f);
+    T_ASSERT(G_DropItem(hero, 0));
+    T_FEQ(hero->unit_state->temporary_health_bonus, 0, 0.001f);
+    T_FEQ(hero->unit_state->permanent_health_bonus, 75, 0.001f);
+    T_FEQ(hero->health.value, (life + 75) * 0.5f, 0.001f);
+    G_RecomputeHeroStats(hero);
+    T_FEQ(hero->health.max_value, life + 75, 0.001f);
+    T_ASSERT(G_ActorAddSkill(hero, FS_SLKKey("ZL03")));
+    T_EQ(G_UnitSetAbilityLevel(hero, FS_SLKKey("ZL01"), 2), 2u);
+    T_ASSERT(G_ActorAddSkill(hero, FS_SLKKey("ZL04")));
+    T_ASSERT(G_ActorRemoveSkill(hero, FS_SLKKey("ZL03")));
+    T_FEQ(hero->health.max_value, life + 75, 0.001f);
+    T_ASSERT(G_ActorRemoveSkill(hero, FS_SLKKey("ZL04")));
+    T_FEQ(hero->health.max_value, life + 138, 0.001f);
+    T_FEQ(hero->unit_state->permanent_health_bonus, 138, 0.001f);
+    G_SetSLKRows("ItemData", olditem);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(idata);
+    free_slk_rows(rows);
+}
+
+/* Distinct passive aliases roll into the same hero totals. A script can
+ * replace the base stats while they are equipped, then update or drop one. */
+static char const custom_attr_rows[] =
+    "ID;PWXL;N;EBB;Y5;X10\n"
+    "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+    "C;Y1;X4;K\"DataA1\"\nC;Y1;X5;K\"DataB1\"\nC;Y1;X6;K\"DataC1\"\nC;Y1;X7;K\"DataD1\"\n"
+    "C;Y1;X8;K\"DataA2\"\nC;Y1;X9;K\"DataB2\"\nC;Y1;X10;K\"DataC2\"\n"
+    "C;Y2;X1;K\"ZX01\"\nC;Y2;X2;K\"Aamk\"\nC;Y2;X3;K2\n"
+    "C;Y2;X4;K10\nC;Y2;X5;K5\nC;Y2;X6;K2\nC;Y2;X7;K1\n"
+    "C;Y2;X8;K12\nC;Y2;X9;K8\nC;Y2;X10;K1\n"
+    "C;Y3;X1;K\"ZX02\"\nC;Y3;X2;K\"Aamk\"\nC;Y3;X3;K1\nC;Y3;X4;K3\n"
+    "C;Y4;X1;K\"ZX03\"\nC;Y4;X2;K\"Aspb\"\nC;Y4;X3;K1\nC;Y4;X4;K\"ZX01\"\n"
+    "C;Y5;X1;K\"ZX04\"\nC;Y5;X2;K\"AIab\"\nC;Y5;X3;K1\nC;Y5;X5;K4\nE\n";
+
+TEST(wc3_jungle, attribute_passives_follow_grants_ranks_and_script_base_writes) {
+    slkTestData_t *rows = parse_slk_string(custom_attr_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit h = CreateUnit(Player(0),'Hpal',0.,0.,0.)\n"
+        "  call SetHeroAgi(h,20,true)\n"
+        "  call SetHeroInt(h,31,true)\n"
+        "  call SetHeroStr(h,14,true)\n"
+        "  call BJassAssert(UnitAddAbility(h,'ZX01'), \"direct grant\")\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==30 and GetHeroAgi(h,false)==20, \"agi bonus\")\n"
+        "  call BJassAssert(GetHeroInt(h,true)==36 and GetHeroStr(h,true)==16, \"int and str bonus\")\n"
+        "  call BJassAssert(not UnitAddAbility(h,'ZX01'), \"duplicate rejected\")\n"
+        "  call UnitAddAbility(h,'ZX02')\n"
+        "  call UnitAddAbility(h,'ZX04')\n"
+        "  call SetHeroAgi(h,35,true)\n"
+        "  call SetHeroInt(h,16,true)\n"
+        "  call SetHeroStr(h,20,true)\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==48 and GetHeroAgi(h,false)==35, \"base under aliases\")\n"
+        "  call BJassAssert(GetHeroInt(h,true)==25 and GetHeroStr(h,true)==22, \"base under item bonus\")\n"
+        "  call SetUnitAbilityLevel(h,'ZX01',2)\n"
+        "  call SetUnitAbilityLevel(h,'ZX01',2)\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==50 and GetHeroInt(h,true)==28 and GetHeroStr(h,true)==21, \"rank delta applied once\")\n"
+        "  call UnitRemoveAbility(h,'ZX01')\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==38 and GetHeroInt(h,true)==20 and GetHeroStr(h,true)==20, \"remove exact rank only\")\n"
+        "  call UnitRemoveAbility(h,'ZX04')\n"
+        "  call UnitRemoveAbility(h,'ZX02')\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==35 and GetHeroInt(h,true)==16, \"last alias cleared\")\n"
+        "  call UnitAddAbility(h,'ZX03')\n"
+        "  call SetUnitAbilityLevel(h,'ZX01',2)\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==47 and GetHeroStr(h,true)==21, \"book child rank\")\n"
+        "  call UnitRemoveAbility(h,'ZX03')\n"
+        "  call BJassAssert(GetHeroAgi(h,true)==35 and GetHeroInt(h,true)==16 and GetHeroStr(h,true)==20, \"book cleared\")\n"
+        "endfunction\n"));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, attribute_passive_ledger_roundtrips_without_applying_twice) {
+    cstring_t file = Test_TempPath("wc3-attribute-skill.sav");
+    slkTestData_t *rows = parse_slk_string(custom_attr_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    edict_t *h = alloc_test_unit(FS_SLKKey("Hpal"), 0, 0);
+    uint32_t const slot = (uint32_t)(h - g_edicts);
+    uint32_t const alias = FS_SLKKey("ZX01");
+    T_ASSERT(G_UnitIsHero(h));
+    G_InitUnitState(h);
+    h->unit_state->hero.str = 20; h->unit_state->hero.agi = 22; h->unit_state->hero.intel = 21;
+    G_RecomputeHeroStats(h);
+    float const hp = h->health.max_value, armor = h->unit_state->armor_value;
+    T_ASSERT(G_ActorAddSkill(h, alias));
+    T_EQ(G_UnitSetAbilityLevel(h, alias, 2), 2);
+    T_EQ(h->unit_state->hero.agi, 34);
+    T_EQ(h->unit_state->hero.bonus_agi, 12);
+    T_ASSERT(h->health.max_value > hp);
+    T_ASSERT(h->unit_state->armor_value > armor);
+    T_ASSERT(WriteGame(file));
+    T_ASSERT(ReadGame(file));
+    h = g_edicts + slot;
+    T_EQ(G_UnitSetAbilityLevel(h, alias, 2), 2);
+    T_EQ(h->unit_state->hero.agi, 34);
+    T_ASSERT(G_ActorRemoveSkill(h, alias));
+    T_EQ(h->unit_state->hero.str, 20);
+    T_EQ(h->unit_state->hero.agi, 22);
+    T_EQ(h->unit_state->hero.intel, 21);
+    T_EQ(h->unit_state->hero.bonus_agi, 0);
+    T_FEQ(h->health.max_value, hp, 0.001f);
+    T_FEQ(h->unit_state->armor_value, armor, 0.001f);
+    remove(file);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, hidden_attribute_rank_is_not_an_active_command) {
+    /* Give a test alias its own command-card art; only the data row
+     * determines the ability type and visibility for each rank. */
+    char const slk[] =
+        "ID;PWXL;N;EBB;Y2;X7\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+        "C;Y1;X4;K\"DataA1\"\nC;Y1;X5;K\"DataD1\"\nC;Y1;X6;K\"DataA2\"\nC;Y1;X7;K\"DataD2\"\n"
+        "C;Y2;X1;K\"ZX09\"\nC;Y2;X2;K\"Aamk\"\nC;Y2;X3;K2\n"
+        "C;Y2;X4;K10\nC;Y2;X5;K1\nC;Y2;X6;K12\nC;Y2;X7;K0\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    T_ASSERT(G_TestPushAbilityConfig("[ZX09]\nArt=ReplaceableTextures\\CommandButtons\\BTNRoar.blp\nButtonpos=1,1\nTip=Stats\n"));
+    reset_entities(); setup_test_world();
+    edict_t *h = alloc_test_unit(FS_SLKKey("Hpal"), 0, 0);
+    gameCommandButton_t button;
+    uint32_t const alias = FS_SLKKey("ZX09");
+    T_EQ(G_AbilityCode(alias), FS_SLKKey("Aamk"));
+    T_ASSERT(G_ActorAddSkill(h, alias));
+    T_ASSERT(!G_BuildCommandButton(h, "ZX09", false, 0, &button));
+    T_EQ(h->unit_state->hero.bonus_agi, 10);
+    T_EQ(G_UnitSetAbilityLevel(h, alias, 2), 2);
+    T_ASSERT(G_BuildCommandButton(h, "ZX09", false, 0, &button));
+    T_EQ(h->unit_state->hero.bonus_agi, 12);
+    G_TestPopAbilityConfig();
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_jungle, sparse_hero_growth_preserves_script_and_live_bonuses) {
+    slkTestData_t *rows = parse_slk_string(custom_attr_rows), *old = G_SetSLKRows("AbilityData", rows);
+    reset_entities(); setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local unit h = CreateUnit(Player(0),'Hpal',0.,0.,0.)\n"
+        "  call SetHeroStr(h,32,true)\n"
+        "  call SetHeroInt(h,11,true)\n"
+        "  call SetHeroAgi(h,27,true)\n"
+        "  call UnitAddAbility(h,'ZX01')\n"
+        "  call SetHeroLevel(h,3,false)\n"
+        "  call BJassAssert(GetHeroLevel(h)==3, \"level\")\n"
+        "  call BJassAssert(GetHeroStr(h,false)==37 and GetHeroStr(h,true)==39, \"str + truncated growth + ability\")\n"
+        "  call BJassAssert(GetHeroInt(h,false)==14 and GetHeroInt(h,true)==19, \"int + growth + ability\")\n"
+        "  call BJassAssert(GetHeroAgi(h,false)==30 and GetHeroAgi(h,true)==40, \"agi + growth + ability\")\n"
+        "  call UnitStripHeroLevel(h,2)\n"
+        "  call UnitRemoveAbility(h,'ZX01')\n"
+        "  call BJassAssert(GetHeroStr(h,true)==32 and GetHeroInt(h,true)==11 and GetHeroAgi(h,true)==27, \"strip restores scripted base\")\n"
+        "endfunction\n"
+    ));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
 #endif /* BZ_TESTS */

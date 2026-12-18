@@ -68,6 +68,19 @@ stock fields are inline numeric `edict_t` state and are represented by `stock_fi
 unit counts, each entry's effective maximum, plus absolute restock deadlines, while `level.stock` preserves the global item/unit slot
 defaults. No `F_EDICT` pointer fixups are required.
 
+## Profile units and scripted additions
+
+A shop has one persisted unit-stock list, but the unit-type slot budget for
+script additions does not consume the profile's hard-coded `Sellunits`.
+Compare rawcodes, not indices: a script may remove and re-add a profile type.
+A zero slot budget still prevents insertion. The shared storage cap and item
+stock paths are unchanged. A buyer's zero tech allowance hides that unit from
+their card and blocks a direct purchase, not another player's stock. This is
+distinct from depleted stock, insufficient resources or a positive limit.
+
+Tests: `wc3_items.dynamic_unit_stock_does_not_lose_slots_to_profile_buttons`,
+`wc3_items.dynamic_unit_stock_excludes_unavailable_types_per_buyer`.
+
 ## Patron Selection
 
 Warsmash's `CAbilityNeutralBuilding` retains one selected interaction unit per player and periodically reacquires it. OpenRealm's
@@ -86,6 +99,15 @@ world entity. OpenRealm still resolves patrons on demand rather than persisting 
 `Get_Commands_f()` has a narrow neutral-shop exception to its normal control gate. `G_GetShopButtons()` combines authored `Sellitems`
 and `Makeitems` plus supported `Sellunits` entries into the 12-slot command card. Item art/text/cost formatting continues to use ItemFunc/ItemStrings
 and `ItemData`; unit art/text/cost formatting reuses the normal unit command-button path and `UnitBalance`.
+
+When a controlled unit is also a vendor, reserve the displayed unit command positions before placing
+stock in the remaining cells in row order. Disabled merchandise still occupies a cell; it must not hide
+Move or Stop. This combines the existing lists within the same 12-button budget, not a new input mode.
+
+Within a unit-sale callback, a script may remove the sold unit and read its name from a saved unit
+handle before returning. This exception to pending-removal filtering is limited to the current
+`GetSoldUnit()` identity and generation, not other removed units, other handle kinds, a later event or
+a persisted handle. Removal still hides the unit immediately. See `wc3_items.mobile_shop_*`.
 
 A shop button click is handled before the ordinary `G_UnitCanControl()` check. The authoritative path first verifies that the selected
 shop actually carries the raw object ID, then dispatches to item or unit purchase. Item purchase revalidates patron, stock, inventory

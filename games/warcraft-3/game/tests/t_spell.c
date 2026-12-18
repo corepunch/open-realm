@@ -2,6 +2,9 @@
 #include "test.h"
 #include "../g_local.h"
 #include "../game/skills/s_skills.h"
+#include "jass/jass_api.h"
+
+bool run_test_jass(cstring_t src);
 
 void attack_melee(edict_t *self);
 void attack_ranged(edict_t *self);
@@ -1028,6 +1031,78 @@ TEST(wc3_spell, immolation_command_toggle_damages_enemy_land_units_until_mana_or
     S_RunAbilityUpdates(caster);
     T_FEQ(enemy_land->health.value, 55.0f, 0.001f);
 
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* An owned passive and a toggle both use BEim. The passive must not fall
+ * into the toggle's seven-substep loop when its owner can no longer emit. */
+static char const immolation_grant_rows[] =
+    "ID;PWXL;N;EBB;Y4;X6\n"
+    "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+    "C;Y1;X4;K\"Area1\"\nC;Y1;X5;K\"DataA1\"\nC;Y1;X6;K\"DataB1\"\n"
+    "C;Y2;X1;K\"ZI01\"\nC;Y2;X2;K\"Aspb\"\nC;Y2;X3;K1\nC;Y2;X5;K\"ZI02\"\n"
+    "C;Y3;X1;K\"ZI02\"\nC;Y3;X2;K\"Apig\"\nC;Y3;X3;K1\nC;Y3;X4;K170\nC;Y3;X5;K0.04\n"
+    "C;Y4;X1;K\"ZI03\"\nC;Y4;X2;K\"ANpi\"\nC;Y4;X3;K1\nC;Y4;X4;K170\nC;Y4;X5;K9\nC;Y4;X6;K7\nE\n";
+
+static edict_t *immolation_test_owner(edict_t **enemy) {
+    edict_t *caster = make_hero(FS_SLKKey("Hpal"), 1000, 100, 0, 0);
+    level.time = 0;
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 50, 0);
+    caster->s.player = 0;
+    target->s.player = 1;
+    target->svflags |= SVF_MONSTER;
+    target->targtype = TARG_GROUND;
+    target->health.value = target->health.max_value = 100;
+    memset(level.alliances, 0, sizeof(level.alliances));
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    *enemy = target;
+    return caster;
+}
+
+TEST(wc3_spell, immolation_passive_book_suspends_on_death_without_catchup) {
+    slkTestData_t *rows = parse_slk_string(immolation_grant_rows), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *enemy, *caster = immolation_test_owner(&enemy);
+    T_ASSERT(G_ActorAddSkill(caster, FS_SLKKey("ZI01")));
+    T_EQ(G_UnitAbilityLevel(caster, FS_SLKKey("ZI02")), 1u);
+    S_RunAbilityUpdates(caster);
+    level.time = 1000; S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 99.96f, 0.0001f);
+    level.time = 1700;
+    G_SetHealth(caster, 0);
+    unit_die(caster, NULL);
+    T_ASSERT(M_IsDead(caster));
+    /* Cross both the passive deadline and several would-be toggle pulses. */
+    for (level.time = 1800; level.time <= 6300; level.time += 100)
+        S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 99.96f, 0.0001f);
+    level.time = 6800;
+    T_ASSERT(G_ReviveHero(caster, 0, 0));
+    T_EQ(G_UnitAbilityLevel(caster, FS_SLKKey("ZI02")), 1u);
+    S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 99.96f, 0.0001f);
+    level.time = 7799; S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 99.96f, 0.0001f);
+    level.time = 7800; S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 99.92f, 0.0001f);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, immolation_removed_passive_never_runs_toggle_drain) {
+    slkTestData_t *rows = parse_slk_string(immolation_grant_rows), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *enemy, *caster = immolation_test_owner(&enemy);
+    T_ASSERT(G_ActorAddSkill(caster, FS_SLKKey("ZI03")));
+    S_RunAbilityUpdates(caster);
+    level.time = 1000; S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 91.0f, 0.001f);
+    T_FEQ(caster->mana.value, 100.0f, 0.001f);
+    T_ASSERT(G_ActorRemoveSkill(caster, FS_SLKKey("ZI03")));
+    level.time = 2000; S_RunAbilityUpdates(caster);
+    level.time = 4000; S_RunAbilityUpdates(caster);
+    T_FEQ(enemy->health.value, 91.0f, 0.001f);
+    T_FEQ(caster->mana.value, 100.0f, 0.001f);
     G_SetSLKRows("AbilityData", old);
     free_slk_rows(rows);
 }
@@ -2278,6 +2353,347 @@ TEST(wc3_spell, unit_or_point_command_publishes_clicked_point) {
     }
     T_ASSERT(published);
 
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* A map can drive orders from Channel's CAST trigger. Go through real command
+ * dispatch and a real JASS registration; publishing an event in the test
+ * itself would hide a missing spell-pipeline notification. */
+static slkTestData_t *channel_cast_rows(void) {
+    return parse_slk_string(
+        "ID;PWXL;N;EBB;Y3;X8\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\nC;Y1;X4;K\"DataB1\"\n"
+        "C;Y1;X5;K\"Rng1\"\nC;Y1;X6;K\"DataC1\"\nC;Y1;X7;K\"targs\"\nC;Y1;X8;K\"Cool1\"\n"
+        "C;Y2;X1;K\"A005\"\nC;Y2;X2;K\"ANcl\"\nC;Y2;X3;K\"1\"\nC;Y2;X4;K\"3\"\n"
+        "C;Y2;X5;K\"400\"\nC;Y2;X6;K\"1\"\nC;Y2;X7;K\"ground,enemy,neutral\"\n"
+        "C;Y3;X1;K\"A006\"\nC;Y3;X2;K\"ANcl\"\nC;Y3;X3;K\"1\"\nC;Y3;X4;K\"0\"\n"
+        "C;Y3;X6;K\"1\"\nC;Y3;X8;K\"5\"\nE\n");
+}
+
+static edict_t *channel_cast_fixture(void) {
+    static UnitAbilities_t abilities = { .abilList = "", .heroAbilList = "A005,A006" };
+    edict_t *hero = NULL;
+    setup_test_world();
+    if (!run_test_jass(
+        "globals\n"
+        "  unit caster\n"
+        "  integer phases = 0\n"
+        "  integer extra = 0\n"
+        "endglobals\n"
+        "function PlayerCast takes nothing returns nothing\n"
+        "  set phases = phases * 10 + 1\n"
+        "  call BJassAssert(GetTriggerUnit() == caster and GetSpellAbilityUnit() == caster, \"caster\")\n"
+        "  if GetSpellAbilityId() == 'A005' then\n"
+        "    if GetSpellTargetUnit() == null then\n"
+        "      call BJassAssert(GetSpellTargetX() == 300. and GetSpellTargetY() == 40., \"point\")\n"
+        "      call BJassAssert(IssuePointOrderById(caster, 851986, GetSpellTargetX(), GetSpellTargetY()), \"move\")\n"
+        "    else\n"
+        "      call BJassAssert(GetUnitTypeId(GetSpellTargetUnit()) == 'hfoo', \"target\")\n"
+        "    endif\n"
+        "  else\n"
+        "    call BJassAssert(GetSpellAbilityId() == 'A006' and GetSpellTargetUnit() == null, \"instant\")\n"
+        "  endif\n"
+        "endfunction\n"
+        "function OtherCast takes nothing returns nothing\n"
+        "  set extra = extra + 1\n"
+        "endfunction\n"
+        "function UnitCast takes nothing returns nothing\n"
+        "  set phases = phases * 10 + 2\n"
+        "endfunction\n"
+        "function PlayerEffect takes nothing returns nothing\n"
+        "  set phases = phases * 10 + 3\n"
+        "endfunction\n"
+        "function UnitEffect takes nothing returns nothing\n"
+        "  set phases = phases * 10 + 4\n"
+        "endfunction\n"
+        "function CheckCast takes nothing returns nothing\n"
+        "  call BJassAssert(phases == 1234 and extra == 1, \"CAST then EFFECT, once per listener\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set caster = CreateUnit(Player(0), 'Hpal', 64., 64., 0.)\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), ConvertPlayerUnitEvent(276), null)\n"
+        "  call TriggerAddAction(t, function PlayerCast)\n"
+        "  set t = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), ConvertPlayerUnitEvent(276), null)\n"
+        "  call TriggerAddAction(t, function OtherCast)\n"
+        "  set t = CreateTrigger()\n"
+        "  call TriggerRegisterUnitEvent(t, caster, ConvertUnitEvent(293))\n"
+        "  call TriggerAddAction(t, function UnitCast)\n"
+        "  set t = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), ConvertPlayerUnitEvent(277), null)\n"
+        "  call TriggerAddAction(t, function PlayerEffect)\n"
+        "  set t = CreateTrigger()\n"
+        "  call TriggerRegisterUnitEvent(t, caster, ConvertUnitEvent(294))\n"
+        "  call TriggerAddAction(t, function UnitEffect)\n"
+        "endfunction\n")) return NULL;
+    FOR_LOOP(i, globals.num_edicts)
+        if (g_edicts[i].inuse && g_edicts[i].class_id == FS_SLKKey("Hpal")) hero = g_edicts + i;
+    if (!hero) return NULL;
+    hero->data.UnitAbilities = &abilities;
+    hero->unit_state->ranks[0] = MAKE(heroability_t, .code = FS_SLKKey("A005"), .level = 1);
+    hero->unit_state->ranks[1] = MAKE(heroability_t, .code = FS_SLKKey("A006"), .level = 1);
+    G_SelectEntity(g_edicts[0].client, hero);
+    G_RunEvents();
+    jass_runevents(level.vm);
+    return hero;
+}
+
+static bool channel_cast_dispatch(void) {
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "CheckCast", true);
+    jass_runevents(level.vm);
+    if (!jass_rterror_pending(level.vm)) return true;
+    fprintf(stderr, "channel cast: %s\n", jass_rterror_message(level.vm));
+    return false;
+}
+
+static uint32_t channel_cast_phases(edict_t *caster, uint32_t code, edict_t *target) {
+    uint32_t phases = 0;
+    for (uint32_t i = level.events.read; i < level.events.write; ++i) {
+        gameEvent_t const *evt = &level.events.queue[i % MAX_EVENT_QUEUE];
+        switch (evt->type) {
+            case EVENT_PLAYER_UNIT_SPELL_CAST:   phases = phases * 10 + 1; break;
+            case EVENT_UNIT_SPELL_CAST:          phases = phases * 10 + 2; break;
+            case EVENT_PLAYER_UNIT_SPELL_EFFECT: phases = phases * 10 + 3; break;
+            case EVENT_UNIT_SPELL_EFFECT:        phases = phases * 10 + 4; break;
+            default: continue;
+        }
+        T_ASSERT(evt->edict == caster && evt->source == target && (uint32_t)evt->value == code);
+        T_EQ(evt->has_point, !target && code == FS_SLKKey("A005"));
+    }
+    return phases;
+}
+
+TEST(wc3_spell, channel_cast_button_reaches_script_and_issues_move) {
+    edict_t *hero = channel_cast_fixture();
+    unitOrder_t order = {0};
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = channel_cast_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "A005" });
+    T_NOT_NULL(g_edicts[0].client->menu.on_location_selected);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "CmdCancel" });
+    T_NULL(g_edicts[0].client->menu.on_location_selected);
+    T_EQ(channel_cast_phases(hero, 0, NULL), 0u);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "A005" });
+    G_ClientCommand(g_edicts, 3, (cstring_t[]){ "point", "300", "40" });
+    T_EQ(channel_cast_phases(hero, FS_SLKKey("A005"), NULL), 1234u);
+    T_ASSERT(channel_cast_dispatch());
+    T_ASSERT(G_GetActiveUnitOrder(hero, &order));
+    T_STREQ(order.order, "move");
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 300, 0.001f);
+    T_FEQ(order.point.y, 40, 0.001f);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, channel_cast_only_after_latest_approach_reaches_target) {
+    edict_t *hero = channel_cast_fixture();
+    uint32_t const code = FS_SLKKey("A005");
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = channel_cast_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 650, 64);
+    target->s.player = 1; target->svflags |= SVF_MONSTER; target->targtype = TARG_GROUND;
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    T_ASSERT(S_IssuePointTargetSpell(hero, code, &MAKE(vec2_t, 700, 80)));
+    edict_t *first = hero->goalentity;
+    T_ASSERT(first && first->inuse && first->think == S_SpellTargetApproachThink);
+    T_ASSERT(S_IssueUnitTargetSpell(hero, code, target));
+    T_ASSERT(first && !first->inuse);
+    edict_t *latest = NULL;
+    FOR_LOOP(i, globals.num_edicts)
+        if (g_edicts[i].inuse && g_edicts[i].owner == hero && g_edicts[i].think == S_SpellTargetApproachThink)
+            latest = &g_edicts[i];
+    T_NOT_NULL(latest);
+    if (latest) latest->think(latest);
+    T_EQ(channel_cast_phases(hero, code, target), 0u);
+    hero->s.origin2.x = hero->s.origin.x = 450;
+    if (latest && latest->inuse && latest->think) latest->think(latest);
+    T_EQ(channel_cast_phases(hero, code, target), 1234u);
+    T_ASSERT(channel_cast_dispatch());
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, channel_cast_instant_rejects_invalid_and_cooldown_repeat) {
+    edict_t *hero = channel_cast_fixture();
+    uint32_t const code = FS_SLKKey("A006");
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = channel_cast_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    T_ASSERT(!S_CastNoTargetSpell(hero, FS_SLKKey("A005")));
+    T_EQ(channel_cast_phases(hero, code, NULL), 0u);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "A006" });
+    T_ASSERT(!S_SpellCooldownReady(hero, code));
+    T_ASSERT(!S_CastNoTargetSpell(hero, code));
+    T_EQ(channel_cast_phases(hero, code, NULL), 1234u);
+    T_ASSERT(channel_cast_dispatch());
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, channel_cast_reserves_effect_pair_at_queue_limit) {
+    edict_t *hero = channel_cast_fixture();
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = channel_cast_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    level.events.read = 1;
+    level.events.write = MAX_EVENT_QUEUE - 1;
+    T_ASSERT(S_CastNoTargetSpell(hero, FS_SLKKey("A006")));
+    T_EQ(level.events.write, MAX_EVENT_QUEUE + 1u);
+    T_EQ(level.events.queue[MAX_EVENT_QUEUE - 1].type, EVENT_PLAYER_UNIT_SPELL_EFFECT);
+    T_EQ(level.events.queue[0].type, EVENT_UNIT_SPELL_EFFECT);
+    level.events.read = level.events.write = 0;
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* Channel accepts a unit OR a point. Only a real unit command traverses
+ * the living-target mask before starting the cast. */
+static slkTestData_t *spell_material_rows(void) {
+    return parse_slk_string(
+        "ID;PWXL;N;EBB;Y7;X7\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\nC;Y1;X4;K\"DataB1\"\n"
+        "C;Y1;X5;K\"Rng1\"\nC;Y1;X6;K\"DataC1\"\nC;Y1;X7;K\"targs1\"\n"
+        "C;Y2;X1;K\"A005\"\nC;Y2;X2;K\"ANcl\"\nC;Y2;X3;K\"1\"\nC;Y2;X4;K\"3\"\n"
+        "C;Y2;X5;K\"99999\"\nC;Y2;X6;K\"1\"\n"
+        "C;Y2;X7;K\"ground,terrain,mechanical,structure,vulnerable,air,invulnerable,item,organic\"\n"
+        "C;Y3;X1;K\"A007\"\nC;Y3;X2;K\"ANcl\"\nC;Y3;X3;K\"1\"\nC;Y3;X7;K\"ground,enemy,organic,mechanical\"\n"
+        "C;Y4;X1;K\"A008\"\nC;Y4;X2;K\"ANcl\"\nC;Y4;X3;K\"1\"\nC;Y4;X7;K\"ground,enemy,organic\"\n"
+        "C;Y5;X1;K\"A009\"\nC;Y5;X2;K\"ANcl\"\nC;Y5;X3;K\"1\"\nC;Y5;X7;K\"ground,enemy,mechanical\"\n"
+        "C;Y6;X1;K\"A010\"\nC;Y6;X2;K\"ANcl\"\nC;Y6;X3;K\"1\"\nC;Y6;X7;K\"ground,enemy\"\n"
+        "C;Y7;X1;K\"A011\"\nC;Y7;X2;K\"ANcl\"\nC;Y7;X3;K\"1\"\nC;Y7;X7;K\"air,friend,mechanical,organic\"\nE\n");
+}
+
+static void material_mask_channel_button_select_dispatches_unit_not_point_case(bool touch) {
+    edict_t *hero = channel_cast_fixture();
+    char number[16];
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = spell_material_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 160, 64);
+    target->s.player = 0; target->svflags |= SVF_MONSTER; target->targtype = TARG_GROUND;
+    snprintf(number, sizeof(number), "%u", (unsigned)target->s.number);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "A005" });
+    T_NOT_NULL(g_edicts[0].client->menu.on_entity_selected);
+    T_EQ(channel_cast_phases(hero, 0, NULL), 0u);
+    if (touch) G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "300", "40" });
+    else G_ClientCommand(g_edicts, 2, (cstring_t[]){ "select", number });
+    T_EQ(channel_cast_phases(hero, FS_SLKKey("A005"), target), 1234u);
+    T_ASSERT(channel_cast_dispatch());
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, material_mask_channel_button_select_dispatches_unit_not_point) {
+    material_mask_channel_button_select_dispatches_unit_not_point_case(false);
+}
+
+TEST(wc3_spell, touch_order_channel_unit_beats_extra_point) {
+    material_mask_channel_button_select_dispatches_unit_not_point_case(true);
+}
+
+TEST(wc3_spell, material_mask_union_preserves_all_other_filters) {
+    uint32_t const full = FS_SLKKey("A005"), ground_enemy = FS_SLKKey("A007");
+    uint32_t const organic = FS_SLKKey("A008"), mechanical = FS_SLKKey("A009");
+    uint32_t const unrestricted = FS_SLKKey("A010"), air_friend = FS_SLKKey("A011");
+    TARGTYPE const materials[] = { TARG_GROUND, TARG_ORGANIC, TARG_MECHANICAL };
+    setup_test_world();
+    edict_t *caster = alloc_test_unit(FS_SLKKey("Hpal"), 64, 64);
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 160, 64);
+    slkTestData_t *rows = spell_material_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    caster->svflags |= SVF_MONSTER; target->svflags |= SVF_MONSTER;
+    caster->s.player = 0; target->s.player = 1;
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    memset(level.alliances, 0, sizeof(level.alliances));
+    FOR_LOOP(i, sizeof(materials) / sizeof(materials[0])) {
+        target->targtype = materials[i];
+        bool const is_mechanical = materials[i] == TARG_MECHANICAL;
+        T_ASSERT(S_SpellAllowsTarget(full, caster, target));
+        T_ASSERT(S_SpellAllowsAreaTarget(ground_enemy, caster, target));
+        T_EQ(S_SpellAllowsAreaTarget(organic, caster, target), !is_mechanical);
+        T_EQ(S_SpellAllowsAreaTarget(mechanical, caster, target), is_mechanical);
+        T_ASSERT(S_SpellAllowsAreaTarget(unrestricted, caster, target));
+        G_SetUnitFlag(target, UNIT_FLAG_INVULNERABLE, true);
+        T_ASSERT(!S_SpellAllowsAreaTarget(ground_enemy, caster, target));
+        T_ASSERT(S_SpellAllowsAreaTarget(full, caster, target));
+        G_SetUnitFlag(target, UNIT_FLAG_INVULNERABLE, false);
+        target->s.player = 0;
+        T_ASSERT(!S_SpellAllowsAreaTarget(ground_enemy, caster, target));
+        T_ASSERT(!S_SpellAllowsAreaTarget(air_friend, caster, target));
+        target->s.player = 1;
+    }
+    target->targtype = TARG_AIR;
+    T_ASSERT(!S_SpellAllowsAreaTarget(ground_enemy, caster, target));
+    T_ASSERT(!S_SpellAllowsAreaTarget(air_friend, caster, target));
+    target->s.player = 0;
+    T_ASSERT(S_SpellAllowsAreaTarget(air_friend, caster, target));
+    target->targtype = TARG_GROUND;
+    target->health.value = 0;
+    T_ASSERT(!S_SpellAllowsAreaTarget(full, caster, target));
+    T_ASSERT(!S_SpellAllowsTarget(full, caster, target));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+/* UnitData.targType and isbldg are independent. A mobile, invulnerable
+ * unit can be targeted as structure without being an actual building. */
+TEST(wc3_spell, channel_structure_target_mobile_unit_dispatches_cast) {
+    edict_t *hero = channel_cast_fixture();
+    char number[16];
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    slkTestData_t *rows = spell_material_rows(), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 160, 64);
+    target->s.player = PLAYER_NEUTRAL_PASSIVE;
+    target->svflags |= SVF_MONSTER;
+    target->targtype = G_GetTargetType("structure");
+    G_SetUnitFlag(target, UNIT_FLAG_INVULNERABLE, true);
+    T_EQ(G_UnitTargetType(target), TARG_STRUCTURE);
+    T_ASSERT(!G_UnitIsStructure(target));
+    snprintf(number, sizeof(number), "%u", (unsigned)target->s.number);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "A005" });
+    T_NOT_NULL(g_edicts[0].client->menu.on_entity_selected);
+    T_EQ(channel_cast_phases(hero, 0, NULL), 0u);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "select", number });
+    T_EQ(channel_cast_phases(hero, FS_SLKKey("A005"), target), 1234u);
+    T_ASSERT(channel_cast_dispatch());
+    T_ASSERT(!G_UnitIsStructure(target));
+    T_ASSERT(S_UnitInvulnerable(target));
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_spell, channel_structure_target_keeps_mask_and_building_guards) {
+    uint32_t const structure = FS_SLKKey("A015"), ground = FS_SLKKey("A016");
+    setup_test_world();
+    edict_t *caster = alloc_test_unit(FS_SLKKey("Hpal"), 64, 64);
+    edict_t *target = alloc_test_unit(FS_SLKKey("hfoo"), 160, 64);
+    slkTestData_t *rows = parse_slk_string(
+        "ID;PWXL;N;EBB;Y3;X4\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\nC;Y1;X4;K\"targs1\"\n"
+        "C;Y2;X1;K\"A015\"\nC;Y2;X2;K\"ANcl\"\nC;Y2;X3;K1\nC;Y2;X4;K\"structure\"\n"
+        "C;Y3;X1;K\"A016\"\nC;Y3;X2;K\"ANcl\"\nC;Y3;X3;K1\nC;Y3;X4;K\"ground\"\nE\n");
+    slkTestData_t *old = G_SetSLKRows("AbilityData", rows);
+    target->svflags |= SVF_MONSTER;
+    target->targtype = TARG_STRUCTURE;
+    T_ASSERT(!G_UnitIsStructure(target));
+    T_ASSERT(!S_SpellAllowsTarget(ground, caster, target));
+    T_ASSERT(S_SpellAllowsAreaTarget(structure, caster, target));
+    G_SetUnitFlag(target, UNIT_FLAG_INVULNERABLE, true);
+    T_ASSERT(!S_SpellAllowsTarget(structure, caster, target));
+    G_SetUnitFlag(target, UNIT_FLAG_INVULNERABLE, false);
+    target->targtype = TARG_GROUND;
+    T_ASSERT(!S_SpellAllowsTarget(structure, caster, target));
+    target->s.flags |= EF_BUILDING;
+    T_ASSERT(S_SpellAllowsTarget(structure, caster, target));
     G_SetSLKRows("AbilityData", old);
     free_slk_rows(rows);
 }
@@ -6978,13 +7394,39 @@ TEST(wc3_spell, frost_nova_spawns_target_effect_on_primary_victim) {
     G_SetSLKRows("AbilityBuffData", old_buff); free_slk_rows(buff_rows);
 }
 
-TEST(wc3_spell, frost_armor_enables_buff_target_art) {
-    static char const ability_slk[] =
+/* Missing BuffID is not the authored-asset case. Preserve coverage of
+ * the optional compatibility fallback without forcing it on iOS. */
+TEST(wc3_spell, frost_armor_missing_buff_respects_compat_setting) {
+    static char const missing[] =
         "ID;PWXL;N;EBB;Y2;X4\n"
         "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\n"
         "C;Y1;X3;K\"DataA1\"\nC;Y1;X4;K\"DataB1\"\n"
         "C;Y2;X1;K\"AUfa\"\nC;Y2;X2;K\"AUfa\"\n"
         "C;Y2;X3;K\"45\"\nC;Y2;X4;K\"3\"\nE\n";
+    slkTestData_t *rows = parse_slk_string(missing), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *caster = make_hero(MAKEFOURCC('U','n','e','c'), 500, 200, 0, 0);
+    edict_t *target = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
+    caster->s.player = 0; target->s.player = 0;
+    T_ASSERT(test_execute_code(caster, "AUfa", MAKE(spellTarget_t, .type = SPELL_TARGET_UNIT, .entity = target)));
+    heroabilitystatus_t *status = unit_findstatus(target, MAKEFOURCC('B','U','f','a'));
+#if BZ_COMPAT_WORKAROUNDS
+    T_NOT_NULL(status);
+    if (status) T_ASSERT(status->buff_flags & WC3_STATUS_BUFF_TARGET_ART);
+#else
+    T_NULL(status);
+#endif
+    G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
+}
+
+TEST(wc3_spell, frost_armor_enables_buff_target_art) {
+    static char const ability_slk[] =
+        "ID;PWXL;N;EBB;Y2;X5\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\n"
+        "C;Y1;X3;K\"DataA1\"\nC;Y1;X4;K\"DataB1\"\n"
+        "C;Y1;X5;K\"BuffID1\"\n"
+        "C;Y2;X1;K\"AUfa\"\nC;Y2;X2;K\"AUfa\"\n"
+        "C;Y2;X3;K\"45\"\nC;Y2;X4;K\"3\"\n"
+        "C;Y2;X5;K\"BUfa\"\nE\n";
     slkTestData_t *rows = parse_slk_string(ability_slk), *old = G_SetSLKRows("AbilityData", rows);
     edict_t *caster = make_hero(MAKEFOURCC('U','n','e','c'), 500, 200, 0, 0);
     edict_t *target = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
@@ -7001,11 +7443,13 @@ TEST(wc3_spell, frost_armor_enables_buff_target_art) {
 
 TEST(wc3_spell, naga_frost_armor_uses_authored_shield_duration_and_target_art) {
     static char const ability_slk[] =
-        "ID;PWXL;N;EBB;Y2;X5\n"
+        "ID;PWXL;N;EBB;Y2;X6\n"
         "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\n"
         "C;Y1;X3;K\"DataA1\"\nC;Y1;X4;K\"DataB1\"\nC;Y1;X5;K\"Dur1\"\n"
+        "C;Y1;X6;K\"BuffID1\"\n"
         "C;Y2;X1;K\"ACfu\"\nC;Y2;X2;K\"ACfu\"\n"
-        "C;Y2;X3;K\"45\"\nC;Y2;X4;K\"3\"\nC;Y2;X5;K\"5\"\nE\n";
+        "C;Y2;X3;K\"45\"\nC;Y2;X4;K\"3\"\nC;Y2;X5;K\"5\"\n"
+        "C;Y2;X6;K\"BUfa\"\nE\n";
     slkTestData_t *rows = parse_slk_string(ability_slk), *old = G_SetSLKRows("AbilityData", rows);
     edict_t *caster = make_hero(MAKEFOURCC('E','s','i','r'), 500, 200, 0, 0);
     edict_t *target = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 64, 0);
@@ -9807,16 +10251,50 @@ TEST(wc3_spell, faerie_fire_roc_fallback_covers_alternate_and_creep) {
     target = alloc_test_unit(MAKEFOURCC('o','g','r','u'), 512, 0);
     caster->s.player = 0; target->s.player = 1;
     caster->runtime.sight_radius.day = caster->runtime.sight_radius.night = 0.0f;
+    target->unit_state->armor_value = 9.0f;
     T_ASSERT(!G_FowPlayerCanSeeEntity(0, target));
     T_ASSERT(test_execute_code(caster, "Afa2", MAKE(spellTarget_t, .type = SPELL_TARGET_UNIT, .entity = target)));
     T_ASSERT(S_UnitHasStatus(target, MAKEFOURCC('B','f','a','e')));
+    T_FEQ(G_UnitArmorValue(target), 4.0f, 0.001f);
     T_ASSERT(G_FowPlayerCanSeeEntity(0, target));
     unit_removestatus(target, unit_findstatus(target, MAKEFOURCC('B','f','a','e')), STATUS_REMOVE_DISPEL);
+    T_FEQ(G_UnitArmorValue(target), 9.0f, 0.001f);
     T_ASSERT(!G_FowPlayerCanSeeEntity(0, target));
     T_ASSERT(test_execute_code(caster, "ACff", MAKE(spellTarget_t, .type = SPELL_TARGET_UNIT, .entity = target)));
     T_ASSERT(S_UnitHasStatus(target, MAKEFOURCC('B','f','a','e')));
+    T_FEQ(G_UnitArmorValue(target), 3.0f, 0.001f);
     T_ASSERT(G_FowPlayerCanSeeEntity(0, target));
     G_SetSLKRows("AbilityData", old); free_slk_rows(rows); G_FowShutdown();
+}
+
+/* A shared buff does not imply a shared armor delta. A source-less Bfae
+ * still uses the base row, and a refresh must replace, not stack, its delta. */
+TEST(wc3_spell, faerie_fire_armor_follows_the_applying_alias) {
+    const char slk[] =
+        "ID;PWXL;N;EBB;Y3;X7\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
+        "C;Y1;X4;K\"Dur1\"\nC;Y1;X5;K\"HeroDur1\"\nC;Y1;X6;K\"DataA1\"\nC;Y1;X7;K\"BuffID1\"\n"
+        "C;Y2;X1;K\"Afae\"\nC;Y2;X2;K\"Afae\"\nC;Y2;X3;K1\n"
+        "C;Y2;X4;K12\nC;Y2;X5;K6\nC;Y2;X6;K7\nC;Y2;X7;K\"Bfae\"\n"
+        "C;Y3;X1;K\"ACff\"\nC;Y3;X2;K\"Afae\"\nC;Y3;X3;K1\n"
+        "C;Y3;X4;K30\nC;Y3;X5;K15\nC;Y3;X6;K4\nC;Y3;X7;K\"Bfae\"\nE\n";
+    slkTestData_t *rows, *old;
+    edict_t *caster, *target;
+
+    reset_entities(); setup_test_world(); level.time = 1000;
+    rows = parse_slk_string(slk); old = G_SetSLKRows("AbilityData", rows);
+    caster = alloc_test_unit(MAKEFOURCC('n','h','r','w'), 0, 0);
+    target = alloc_test_unit(MAKEFOURCC('o','g','r','u'), 100, 0);
+    caster->s.player = 0; target->s.player = 1;
+    target->unit_state->armor_value = 9.0f;
+    T_NOT_NULL(S_SpellApplyTimedStatus(target, "Bfae", 1, 12.0f));
+    T_FEQ(G_UnitArmorValue(target), 2.0f, 0.001f);
+    T_ASSERT(test_execute_code(caster, "ACff", MAKE(spellTarget_t, .type = SPELL_TARGET_UNIT, .entity = target)));
+    T_FEQ(G_UnitArmorValue(target), 5.0f, 0.001f);
+    level.time = 31000;
+    unit_updatestatuses(target);
+    T_FEQ(G_UnitArmorValue(target), 9.0f, 0.001f);
+    G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
 }
 
 TEST(wc3_spell, bloodlust_autocast_waits_for_spell_cooldown) {

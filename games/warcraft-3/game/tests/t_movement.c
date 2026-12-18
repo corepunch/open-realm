@@ -25,8 +25,10 @@
 #include <math.h>
 #include "test.h"
 #include "../g_local.h"
+#include "../hud/hud_local.h"
 #include "../skills/s_skills.h"
 #include "games/warcraft-3/common/terrain.h"
+#include "games/warcraft-3/common/cursor.h"
 
 uint32_t G_TestEntangleOverlayType(AbilityData_t const *data, bool expansion);
 
@@ -4500,6 +4502,741 @@ TEST(wc3_movement, rooted_selected_order_keeps_travel_absent) {
     T_ASSERT(!move_selectlocation(clent, &destination));
     T_NULL(unit->movement);
     T_NULL(unit->goalentity);
+}
+
+/* Exercise the actual command-card path, not the JASS target-order shortcut.
+ * CmdMove and Smart have separate dispatch: a Move must remain a Move. */
+static edict_t *cmdmove_select_unit(void) {
+    edict_t *unit = make_moving_unit(0, 0);
+    edict_t *clent = &g_edicts[0];
+    clent->inuse = true;
+    clent->client->connected = true;
+    clent->client->cursor_signal = false;
+    memset(&clent->client->menu, 0, sizeof(clent->client->menu));
+    unit->svflags |= SVF_MONSTER;
+    unit->s.player = clent->client->ps.number;
+    ((mapInfo_t *)level.mapinfo)->players[unit->s.player].playerType = kPlayerTypeHuman;
+    G_SelectEntity(clent->client, unit);
+    return unit;
+}
+
+static void cmdmove_click_unit(edict_t *target, bool queued) {
+    char number[16];
+    cstring_t select[] = { "select", number, "queue" };
+    snprintf(number, sizeof(number), "%u", (unsigned)target->s.number);
+    G_ClientCommand(&g_edicts[0], queued ? 3 : 2, select);
+}
+
+/* A card press and world tap can arrive before the client receives the
+ * point-only cursor. The world hit and the actual cursor point are distinct. */
+TEST(wc3_movement, touch_order_stale_cursor_routes_actual_point_not_entity) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *hit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 620, 32);
+    static UnitBalance_t balance = { .speed = 300 };
+    char number[16];
+    cstring_t button[] = { "button", "CmdPatrol" };
+    cstring_t select[] = { "select", number, "touch", "440", "-96" };
+    unitOrder_t order = { 0 };
+    unit->data.UnitBalance = &balance;
+    hit->svflags |= SVF_MONSTER;
+    hit->s.player = unit->s.player;
+    snprintf(number, sizeof(number), "%u", (unsigned)hit->s.number);
+    G_ClientCommand(clent, 2, button);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    T_NULL(clent->client->menu.on_entity_selected);
+    G_ClientCommand(clent, 5, select);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_ASSERT(!G_IsEntitySelected(clent->client, hit));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_STREQ(order.order, "patrol");
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 440, 0.01f);
+    T_FEQ(order.point.y, -96, 0.01f);
+    T_EQ(G_GetIssuedOrderId(unit), 851990);
+    T_NULL(G_GetIssuedOrderTarget(unit));
+    T_NULL(clent->client->menu.on_location_selected);
+}
+
+TEST(wc3_movement, touch_order_stale_cursor_requires_trace_visibility_and_control) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *hit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 620, 32);
+    static UnitBalance_t balance = { .speed = 300 };
+    char number[16];
+    cstring_t button[] = { "button", "CmdPatrol" }, cancel[] = { "cancel" };
+    cstring_t select[] = { "select", number, "touch", "440", "-96" };
+    cstring_t malformed[] = { "select", number, "touch", "12q", "384" };
+    unit->data.UnitBalance = &balance;
+    hit->svflags |= SVF_MONSTER;
+    hit->s.player = unit->s.player;
+    snprintf(number, sizeof(number), "%u", (unsigned)hit->s.number);
+    G_ClientCommand(clent, 2, button);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 3, select); /* world trace failed */
+    G_ClientCommand(clent, 4, select); /* truncated */
+    G_ClientCommand(clent, 5, malformed);
+    hit->s.renderfx |= RF_HIDDEN;
+    G_ClientCommand(clent, 5, select);
+    hit->s.renderfx &= ~RF_HIDDEN;
+    clent->client->no_control = true;
+    G_ClientCommand(clent, 5, select);
+    clent->client->no_control = false;
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    T_NULL(unit->goalentity);
+    T_NULL(unit->orders->patrol_a);
+    G_ClientCommand(clent, 1, cancel);
+    T_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 5, select);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == hit);
+    T_NULL(unit->orders->patrol_a);
+}
+
+/* Do not feed the two point coordinates back to ordinary selection as IDs. */
+TEST(wc3_movement, touch_order_hit_keeps_entity_callback_and_single_selection) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *hit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 620, 32);
+    char number[16], coordinate[16];
+    cstring_t button[] = { "button", "CmdMove" };
+    cstring_t select[] = { "select", number, "touch", coordinate, "384" };
+    hit->svflags |= SVF_MONSTER;
+    hit->s.player = unit->s.player;
+    snprintf(number, sizeof(number), "%u", (unsigned)hit->s.number);
+    snprintf(coordinate, sizeof(coordinate), "%u", (unsigned)unit->s.number);
+    G_ClientCommand(clent, 2, button);
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    G_ClientCommand(clent, 5, select);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_ASSERT(unit->orders->follow_target == hit);
+    T_NULL(clent->client->menu.on_entity_selected);
+    G_ClientCommand(clent, 5, select);
+    T_ASSERT(G_IsEntitySelected(clent->client, hit));
+    T_ASSERT(!G_IsEntitySelected(clent->client, unit));
+}
+
+/* CmdAttack accepts both points and entities. A valid entity wins, even
+ * when the same packet carries a usable location for point-only cursors. */
+TEST(wc3_movement, touch_order_attack_overrides_point_after_cancel) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *hit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 620, 32);
+    char number[16];
+    cstring_t select[] = { "select", number, "touch", "320", "-96" };
+    unitOrder_t order = { 0 };
+    hit->svflags |= SVF_MONSTER;
+    hit->s.player = 6;
+    hit->targtype = TARG_GROUND;
+    ((mapInfo_t *)level.mapinfo)->players[6].playerType = kPlayerTypeHuman;
+    level.alliances[unit->s.player][6] = 0;
+    unit->unit_state->attack1.type = ATK_NORMAL;
+    unit->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    unit->unit_state->attack1.range = 48.0f;
+    snprintf(number, sizeof(number), "%u", (unsigned)hit->s.number);
+    G_ClientCommand(clent, 2, (cstring_t[]){ "button", "CmdPatrol" });
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 1, (cstring_t[]){ "cancel" });
+    T_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 2, (cstring_t[]){ "button", "CmdAttack" });
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 5, select);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_STREQ(order.order, "attack");
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(order.target_number, hit->s.number);
+    T_ASSERT(unit->goalentity == hit);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_NULL(clent->client->menu.on_entity_selected);
+}
+
+/* The world ray can hit a tree canopy while its terrain trace is well
+ * outside both the selection ring and the actual ground footprint. */
+static edict_t *cmdmove_touch_tree(edict_t *unit, char number[16]) {
+    static UnitAbilities_t const none = { .abilList = "" };
+    static DestructableData_t const row = { .file = "tree" };
+    edict_t *tree = make_harvest_tree(256, 256, 50);
+    pathTex_t *tex = gi.MemAlloc(sizeof(*tex) + 4 * sizeof(color32_t));
+    tex->width = tex->height = 2;
+    FOR_LOOP(i, 4) tex->map[i] = (color32_t){ 255, 255, 255, 255 };
+    tree->svflags = SVF_STATIC_SCENERY;
+    tree->s.player = PLAYER_NEUTRAL_PASSIVE;
+    tree->s.radius = 128;
+    tree->s.scale = 1.5f;
+    tree->data.DestructableData = &row;
+    tree->pathtex = G_GetDestructable(tree)->alive_pathtex = tex;
+    G_GetDestructable(tree)->pathing_active = G_GetDestructable(tree)->placement_solid = true;
+    unit->data.UnitAbilities = &none;
+    snprintf(number, 16, "%u", (unsigned)tree->s.number);
+    T_ASSERT(!G_UnitCanBeSelected(g_edicts->client, tree));
+    T_ASSERT(!S_HarvestCanLumber(unit) && !S_WispHarvestCanLumber(unit));
+    T_FEQ(CM_DistanceToPathingFootprint(tree, &tree->s.origin2), 0, 0.001f);
+    return tree;
+}
+
+static void cmdmove_touch_tree_end(edict_t *tree) {
+    gi.MemFree(tree->pathtex);
+    tree->pathtex = G_GetDestructable(tree)->alive_pathtex = NULL;
+}
+
+/* Query the registered order owner, including custom ability aliases
+ * and run-time additions. Do not cast, harvest, or move as a probe. */
+TEST(wc3_movement, touch_order_tree_canopy_preserves_native_smart_owners) {
+    static char const ability_rows[] =
+        "ID;PWXL;N;E\nC;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\n"
+        "C;Y2;X1;K\"XqT1\"\nC;Y2;X2;K\"Agra\"\n"
+        "C;Y3;X1;K\"XqT2\"\nC;Y3;X2;K\"Aeat\"\nE\n";
+    static UnitAbilities_t const native[] = {
+        { .abilList = "Agra" }, { .abilList = "Aeat" }, { .abilList = "XqT1" }
+    };
+    edict_t *unit = cmdmove_select_unit();
+    char number[16];
+    edict_t *tree = cmdmove_touch_tree(unit, number);
+    UnitAbilities_t const *saved = unit->data.UnitAbilities;
+    cstring_t hit[] = { "select", number, "touch", "409", "399" };
+    slkTestData_t *rows = parse_slk_string(ability_rows);
+    slkTestData_t *old = G_SetSLKRows("AbilityData", rows);
+    uint32_t const grab = MAKEFOURCC('X','q','T','1'), eat = MAKEFOURCC('X','q','T','2');
+    abilityitem_t const first = S_AbilityItem(grab), second = S_AbilityItem(eat);
+    T_ASSERT(first.ability && first.ability->proc == CAbilityGrabTree);
+    T_ASSERT(second.ability && second.ability->proc == CAbilityEatTree);
+    FOR_LOOP(i, sizeof(native) / sizeof(native[0])) {
+        unit->data.UnitAbilities = native + i;
+        T_ASSERT(G_ActorHasSkill(unit, native[i].abilList));
+        G_ClientCommand(g_edicts, 5, hit);
+        T_NULL(unit->goalentity);
+    }
+    unit->data.UnitAbilities = saved;
+    T_ASSERT(G_ActorAddSkill(unit, eat));
+    T_ASSERT(G_UnitAbilityLevel(unit, eat));
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NULL(unit->goalentity);
+    T_ASSERT(G_GetMainSelectedUnit(g_edicts->client) == unit);
+    T_FEQ(tree->health.value, 50, 0.001f);
+    G_ActorRemoveSkill(unit, eat);
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+    cmdmove_touch_tree_end(tree);
+}
+
+TEST(wc3_movement, touch_order_tree_canopy_uses_traced_ground_only) {
+    edict_t *unit = cmdmove_select_unit();
+    char number[16];
+    edict_t *tree = cmdmove_touch_tree(unit, number);
+    unitOrder_t order = { 0 };
+    cstring_t first[] = { "select", number, "touch", "409", "399" };
+    cstring_t second[] = { "select", number, "touch", "153", "554" };
+    G_ClientCommand(g_edicts, 5, first);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 409, 0.01f);
+    T_FEQ(order.point.y, 399, 0.01f);
+    T_ASSERT(unit->goalentity && unit->goalentity != tree);
+    T_ASSERT(G_GetMainSelectedUnit(g_edicts->client) == unit);
+    G_ClientCommand(g_edicts, 5, second);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 153, 0.01f);
+    T_FEQ(order.point.y, 554, 0.01f);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0);
+    T_FEQ(tree->health.value, 50, 0.001f);
+    cmdmove_touch_tree_end(tree);
+}
+
+TEST(wc3_movement, touch_order_tree_canopy_rejects_missing_or_invalid_ground) {
+    edict_t *unit = cmdmove_select_unit();
+    char number[16];
+    edict_t *tree = cmdmove_touch_tree(unit, number);
+    cstring_t hit[] = { "select", number, "touch", "409", "399", "queue" };
+    G_ClientCommand(g_edicts, 2, hit);
+    G_ClientCommand(g_edicts, 3, hit);
+    G_ClientCommand(g_edicts, 4, hit);
+    G_ClientCommand(g_edicts, 6, hit);
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "409", "NaN" });
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "2147483648", "399" });
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "409", "-2048" });
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "2048", "399" });
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "256", "256" });
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "350", "256" });
+    tree->s.radius = 1; /* footprint still covers this point */
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", number, "touch", "266", "256" });
+    T_NULL(unit->goalentity);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0);
+    T_ASSERT(G_GetMainSelectedUnit(g_edicts->client) == unit);
+    cmdmove_touch_tree_end(tree);
+}
+
+TEST(wc3_movement, touch_order_tree_canopy_respects_target_and_permissions) {
+    edict_t *unit = cmdmove_select_unit();
+    char number[16];
+    edict_t *tree = cmdmove_touch_tree(unit, number);
+    cstring_t hit[] = { "select", number, "touch", "409", "399" };
+    g_edicts->client->no_control = true;
+    G_ClientCommand(g_edicts, 5, hit);
+    g_edicts->client->no_control = false;
+    tree->s.renderfx |= RF_HIDDEN;
+    G_ClientCommand(g_edicts, 5, hit);
+    tree->s.renderfx &= ~RF_HIDDEN;
+    tree->svflags |= SVF_NOCLIENT;
+    G_ClientCommand(g_edicts, 5, hit);
+    tree->svflags &= ~SVF_NOCLIENT;
+    G_GetDestructable(tree)->dead = true;
+    G_ClientCommand(g_edicts, 5, hit);
+    G_GetDestructable(tree)->dead = false;
+    tree->targtype = TARG_DEBRIS;
+    G_ClientCommand(g_edicts, 5, hit);
+    tree->targtype = TARG_TREE;
+    tree->inuse = false;
+    G_ClientCommand(g_edicts, 5, hit);
+    tree->inuse = true;
+    T_NULL(unit->goalentity);
+    G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "CmdPatrol" });
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NOT_NULL(g_edicts->client->menu.on_location_selected);
+    T_NULL(unit->orders->patrol_a);
+    G_ClientCommand(g_edicts, 1, (cstring_t[]){ "cancel" });
+    T_NULL(unit->goalentity);
+    unit->data.UnitAbilities = &harvest_abilities;
+    T_ASSERT(S_HarvestCanLumber(unit));
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NULL(unit->goalentity); /* no inferred harvest or ground retarget */
+    T_ASSERT(G_GetMainSelectedUnit(g_edicts->client) == unit);
+    cmdmove_touch_tree_end(tree);
+}
+
+TEST(wc3_movement, touch_order_tree_canopy_fogged_or_mixed_is_not_ground) {
+    edict_t *unit = cmdmove_select_unit();
+    char number[16], other[16];
+    edict_t *tree = cmdmove_touch_tree(unit, number);
+    edict_t *worker = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 640, 544);
+    gameClient_t *client = g_edicts->client;
+    uint32_t const viewer = client->ps.number;
+    cstring_t hit[] = { "select", number, "touch", "409", "399" };
+    fogWrite_t visible = { viewer, WC3_FOG_STATE_VISIBLE, false };
+    fogWrite_t fog = { viewer, WC3_FOG_STATE_FOGGED, false };
+    vec2_t ground = { 409, 399 };
+    worker->svflags |= SVF_MONSTER;
+    worker->s.player = viewer;
+    worker->data.UnitAbilities = &harvest_abilities;
+    G_SelectEntity(client, worker);
+    T_ASSERT(G_IsEntitySelected(client, worker) && G_IsEntitySelected(client, unit));
+    T_ASSERT(S_HarvestCanLumber(worker));
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NULL(unit->goalentity);
+    T_NULL(worker->goalentity);
+    G_DeselectEntity(client, worker);
+
+    G_FowInit();
+    G_FowConnectPlayer(viewer);
+    G_FowSetStateRadius(&visible, &ground, 1);
+    G_FowSetStateRadius(&fog, &tree->s.origin2, 1);
+    T_ASSERT(G_FowPointIsVisible(viewer, &ground));
+    T_ASSERT(!G_FowPointIsVisible(viewer, &tree->s.origin2));
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NULL(unit->goalentity);
+    G_FowSetStateRadius(&visible, &tree->s.origin2, 1);
+    G_FowSetStateRadius(&fog, &ground, 1);
+    T_ASSERT(G_FowPointIsVisible(viewer, &tree->s.origin2));
+    T_ASSERT(!G_FowPointIsVisible(viewer, &ground));
+    G_ClientCommand(g_edicts, 5, hit);
+    T_NULL(unit->goalentity);
+    G_FowSetStateRadius(&visible, &ground, 1);
+    worker->s.player = 6;
+    ((mapInfo_t *)level.mapinfo)->players[6].playerType = kPlayerTypeHuman;
+    level.alliances[viewer][6] = 0;
+    G_FowSetStateRadius(&fog, &worker->s.origin2, 1);
+    T_ASSERT(!G_UnitCanBeSelected(client, worker));
+    snprintf(other, sizeof(other), "%u", (unsigned)worker->s.number);
+    G_ClientCommand(g_edicts, 5, (cstring_t[]){ "select", other, "touch", "409", "399" });
+    T_NULL(unit->goalentity);
+    T_ASSERT(G_GetMainSelectedUnit(client) == unit);
+    G_FowShutdown();
+    cmdmove_touch_tree_end(tree);
+}
+
+TEST(wc3_movement, touch_order_ground_moves_only_on_direct_tap) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    cstring_t point[] = { "point", "320", "64", "touch" };
+    unitOrder_t order;
+
+    G_ClientCommand(clent, 3, point); /* ordinary mouse click */
+    T_NULL(unit->goalentity);
+    G_ClientCommand(clent, 4, point);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 320, 0.01f);
+    T_FEQ(order.point.y, 64, 0.01f);
+    T_NOT_NULL(unit->goalentity);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0);
+}
+
+TEST(wc3_movement, touch_order_attacks_enemy_but_explicit_move_keeps_its_target) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *target = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 620, 32);
+    char number[16];
+    cstring_t select[] = { "select", number, "touch" }, button[] = { "button", "CmdMove" };
+    unitOrder_t order;
+    target->svflags |= SVF_MONSTER;
+    target->s.player = 6;
+    target->targtype = TARG_GROUND;
+    ((mapInfo_t *)level.mapinfo)->players[6].playerType = kPlayerTypeHuman;
+    level.alliances[unit->s.player][6] = 0;
+    unit->unit_state->attack1.type = ATK_NORMAL;
+    unit->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    unit->unit_state->attack1.range = 48.0f;
+    snprintf(number, sizeof(number), "%u", (unsigned)target->s.number);
+
+    G_ClientCommand(clent, 3, select);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_ASSERT(unit->goalentity == target);
+    T_ASSERT(unit->currentmove && unit->currentmove->proc == CAbilityAttack);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_EQ(order.target_number, target->s.number);
+    T_EQ(order.target_spawn_time, target->spawn_time);
+
+    /* The command card may be armed before the next client snapshot. */
+    target->s.player = unit->s.player;
+    G_ClientCommand(clent, 2, button);
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    G_ClientCommand(clent, 3, select);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_STREQ(order.order, "move");
+    T_ASSERT(unit->orders->follow_target == target && unit->goalentity == target);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_NULL(clent->client->menu.on_entity_selected);
+    G_ClientCommand(clent, 3, select); /* now just a selection */
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == target);
+}
+
+/* A local overlap hint is still a Select. Test the full game dispatcher:
+ * ordinary self selection, explicit orders, and Smart all have different
+ * side effects. The fixture archive lacks the four legacy hero stat labels. */
+static edict_t *overlap_pair(edict_t **second) {
+    static UnitBalance_t balance;
+    static UnitUI_t ui;
+    edict_t *hero = cmdmove_select_unit();
+    game.clients[0].ps.client_ui_state = CLIENT_UI_GAME;
+    balance = *hero->data.UnitBalance;
+    balance.strength = 10;
+    balance.speed = 300;
+    hero->data.UnitBalance = &balance;
+    ui = (UnitUI_t){0};
+    hero->data.UnitUI = &ui;
+    hero->unit_state->attack1.type = ATK_NORMAL;
+    hero->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    hero->unit_state->attack1.range = 48.0f;
+    *second = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 96, 0);
+    (*second)->svflags |= SVF_MONSTER;
+    (*second)->s.player = 6;
+    (*second)->targtype = TARG_GROUND;
+    ((mapInfo_t *)level.mapinfo)->players[6].playerType = kPlayerTypeHuman;
+    level.alliances[hero->s.player][6] = 0;
+    return hero;
+}
+
+static void overlap_dispatch(uint32_t count, cstring_t args[]) {
+    static frameDef_t labels[4];
+    InfoPanelUnitDetail_t const saved = hud.unit;
+    FOR_LOOP(i, 4) UI_InitFrame(labels + i, FT_STRING);
+    hud.unit.IconValue1 = labels;
+    hud.unit.IconValue2 = labels + 1;
+    hud.unit.IconValue3 = labels + 2;
+    hud.unit.IconValue4 = labels + 3;
+    G_ClientCommand(g_edicts, count, args);
+    hud.unit = saved;
+}
+
+static void overlap_tap(edict_t *front, edict_t *second) {
+    char a[16], b[16];
+    snprintf(a, sizeof(a), "%u", (unsigned)front->s.number);
+    snprintf(b, sizeof(b), "%u", (unsigned)second->s.number);
+    overlap_dispatch(7, (cstring_t[]){ "select", a, "touch", "224", "96", "over", b });
+}
+
+TEST(wc3_movement, touch_overlap_solo_hero_attacks_only_actual_enemy) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    unitOrder_t order = {0};
+    T_ASSERT(G_UnitShowsHeroShortcut(game.clients, hero));
+    T_ASSERT(S_AttackCanTarget(hero, enemy));
+    overlap_tap(hero, enemy);
+    T_ASSERT(G_GetMainSelectedUnit(game.clients) == hero);
+    T_ASSERT(!G_IsEntitySelected(game.clients, enemy));
+    T_ASSERT(hero->goalentity == enemy);
+    T_ASSERT(hero->currentmove && hero->currentmove->proc == CAbilityAttack);
+    T_ASSERT(G_GetActiveUnitOrder(hero, &order));
+    T_STREQ(order.order, "smart");
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(order.target_number, enemy->s.number);
+    T_EQ(order.target_spawn_time, enemy->spawn_time);
+    T_EQ(G_UnitQueuedOrderCount(hero), 0);
+}
+
+static edict_t *overlap_callback_hit;
+static bool overlap_callback(edict_t *ent, edict_t *hit) {
+    (void)ent;
+    overlap_callback_hit = hit;
+    return false; /* keep targeting armed */
+}
+
+TEST(wc3_movement, touch_overlap_cursor_uses_primary_and_actual_ground) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    gameClient_t *client = game.clients;
+    unitOrder_t order = {0};
+    overlap_callback_hit = NULL;
+    client->menu.on_entity_selected = overlap_callback;
+    overlap_tap(hero, enemy);
+    T_ASSERT(overlap_callback_hit == hero);
+    T_ASSERT(client->menu.on_entity_selected == overlap_callback);
+    T_NULL(hero->goalentity);
+    client->menu.on_entity_selected = NULL;
+    overlap_dispatch(2, (cstring_t[]){ "button", "CmdPatrol" });
+    T_NOT_NULL(client->menu.on_location_selected);
+    overlap_tap(hero, enemy);
+    T_ASSERT(G_GetActiveUnitOrder(hero, &order));
+    T_STREQ(order.order, "patrol");
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(order.point.x, 224, 0.01f);
+    T_FEQ(order.point.y, 96, 0.01f);
+    T_NULL(client->menu.on_location_selected);
+}
+
+TEST(wc3_movement, touch_overlap_reselection_and_group_keep_first_hit) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    edict_t *other = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 16, 0);
+    other->svflags |= SVF_MONSTER;
+    other->s.player = hero->s.player;
+    G_SelectEntity(game.clients, other);
+    T_ASSERT(G_IsEntitySelected(game.clients, other));
+    overlap_tap(hero, enemy);
+    T_ASSERT(G_GetMainSelectedUnit(game.clients) == hero);
+    T_ASSERT(!G_IsEntitySelected(game.clients, other));
+    T_NULL(hero->goalentity);
+    T_NULL(other->goalentity);
+    overlap_tap(other, enemy);
+    T_ASSERT(G_GetMainSelectedUnit(game.clients) == other);
+    T_NULL(hero->goalentity);
+    overlap_tap(hero, enemy);
+    T_ASSERT(G_GetMainSelectedUnit(game.clients) == hero);
+    T_NULL(other->goalentity);
+}
+
+/* G_SyncClientSelection clears selection_dirty even on unchanged membership:
+ * distinguish processing the original primary tap from dropping it outright. */
+static void overlap_expect_self(edict_t *hero, edict_t *enemy) {
+    game.clients[0].selection_dirty = true;
+    overlap_tap(hero, enemy);
+    T_ASSERT(!game.clients[0].selection_dirty);
+    T_ASSERT(G_GetMainSelectedUnit(game.clients) == hero);
+    T_ASSERT(!G_IsEntitySelected(game.clients, enemy));
+    T_NULL(hero->goalentity);
+}
+
+TEST(wc3_movement, touch_overlap_preserves_noncombat_and_invalid_targets) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    static UnitProfile_t const shop = { .sellUnits = "hfoo" };
+    UnitProfile_t const *profile = enemy->data.UnitProfile;
+    level.alliances[hero->s.player][6] = (1u << ALLIANCE_PASSIVE);
+    overlap_expect_self(hero, enemy);
+    level.alliances[hero->s.player][6] = 0;
+    enemy->s.player = PLAYER_NEUTRAL_PASSIVE;
+    overlap_expect_self(hero, enemy);
+    enemy->s.player = 6;
+    enemy->s.renderfx |= RF_HIDDEN;
+    overlap_expect_self(hero, enemy);
+    enemy->s.renderfx &= ~RF_HIDDEN;
+    enemy->svflags |= SVF_NOCLIENT;
+    overlap_expect_self(hero, enemy);
+    enemy->svflags &= ~SVF_NOCLIENT;
+    enemy->s.flags |= EF_NOT_SELECTABLE;
+    overlap_expect_self(hero, enemy);
+    enemy->s.flags &= ~EF_NOT_SELECTABLE;
+    enemy->s.flags |= EF_BUILDING;
+    overlap_expect_self(hero, enemy);
+    enemy->s.flags &= ~EF_BUILDING;
+    enemy->data.UnitProfile = &shop;
+    T_ASSERT(G_IsUnitShop(enemy));
+    overlap_expect_self(hero, enemy);
+    enemy->data.UnitProfile = profile;
+    G_SetUnitFlag(enemy, UNIT_FLAG_INVULNERABLE, true);
+    overlap_expect_self(hero, enemy);
+    G_SetUnitFlag(enemy, UNIT_FLAG_INVULNERABLE, false);
+    hero->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_AIR;
+    T_ASSERT(!S_AttackCanTarget(hero, enemy));
+    overlap_expect_self(hero, enemy);
+    hero->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    enemy->health.value = 0;
+    overlap_expect_self(hero, enemy);
+}
+
+TEST(wc3_movement, touch_overlap_no_takeover_of_reserved_actions_or_proxy) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    gameClient_t *client = game.clients;
+    hero->aiflags |= AI_IMMOBILE;
+    overlap_expect_self(hero, enemy);
+    hero->aiflags &= ~AI_IMMOBILE;
+    hero->aiflags |= AI_ILLUSION;
+    overlap_expect_self(hero, enemy);
+    hero->aiflags &= ~AI_ILLUSION;
+    client->no_control = true;
+    overlap_expect_self(hero, enemy);
+    client->no_control = false;
+    G_SetUnitFlag(hero, UNIT_FLAG_SCRIPT_PAUSED, true);
+    overlap_expect_self(hero, enemy);
+    G_SetUnitFlag(hero, UNIT_FLAG_SCRIPT_PAUSED, false);
+    client->menu.build_project = MAKEFOURCC('h','b','a','r');
+    overlap_expect_self(hero, enemy);
+    client->menu.dragged_item = enemy;
+    overlap_expect_self(hero, enemy);
+    client->menu.ability_item = enemy;
+    overlap_expect_self(hero, enemy);
+    G_AddChannel(hero)->code = MAKEFOURCC('A','N','c','l');
+    overlap_expect_self(hero, enemy);
+    T_ASSERT(S_SpellIsChanneling(hero));
+}
+
+TEST(wc3_movement, touch_overlap_keeps_pending_spell_walk) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    edict_t *walk = S_SpellIdentityThinker(hero, MAKEFOURCC('A','H','b','z'), NULL);
+    T_NOT_NULL(walk);
+    if (!walk) return;
+    walk->think = S_SpellTargetApproachThink;
+    walk->goalentity = walk;
+    walk->s.origin2 = (vec2_t){320, -160};
+    order_move(hero, walk);
+    T_ASSERT(move_is_active_order_walk(hero));
+    T_ASSERT(S_SpellChannelOwner(walk) == hero);
+    overlap_tap(hero, enemy);
+    T_ASSERT(hero->goalentity == walk && move_is_active_order_walk(hero));
+    T_ASSERT(walk->inuse && S_SpellChannelOwner(walk) == hero);
+}
+
+TEST(wc3_movement, touch_overlap_malformed_hint_never_reaches_callback) {
+    edict_t *enemy, *hero = overlap_pair(&enemy);
+    char a[16], b[16];
+    snprintf(a, sizeof(a), "%u", (unsigned)hero->s.number);
+    snprintf(b, sizeof(b), "%u", (unsigned)enemy->s.number);
+    cstring_t args[] = {"select", a, "touch", "12", "96", "over", b, "queue"};
+    game.clients[0].menu.on_entity_selected = overlap_callback;
+    overlap_callback_hit = NULL;
+    overlap_dispatch(6, args);
+    overlap_dispatch(8, args);
+    args[5] = "queue";
+    overlap_dispatch(7, args);
+    args[5] = "over";
+    args[6] = "4foo";
+    overlap_dispatch(7, args);
+    args[6] = "-1";
+    overlap_dispatch(7, args);
+    args[6] = b;
+    args[3] = "2147483648";
+    overlap_dispatch(7, args);
+    T_NULL(overlap_callback_hit);
+    T_NULL(hero->goalentity);
+    T_ASSERT(game.clients[0].menu.on_entity_selected == overlap_callback);
+}
+
+TEST(wc3_movement, cmdmove_allied_target_is_a_live_move_not_a_point_or_smart) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *ally = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 600, 0);
+    cstring_t button[] = { "button", "CmdMove" };
+    unitOrder_t order;
+    ally->svflags |= SVF_MONSTER;
+    ally->s.player = 1;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    level.alliances[unit->s.player][1] |= 1u << ALLIANCE_PASSIVE;
+    G_ClientCommand(clent, 2, button);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    T_EQ(clent->client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION], WC3_POINTER_TARGETING);
+    T_ASSERT(!(clent->client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT));
+    cmdmove_click_unit(ally, false);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &order));
+    T_STREQ(order.order, "move");
+    T_EQ(order.issuer_player, clent->client->ps.number);
+    T_EQ(order.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(order.target_number, ally->s.number);
+    T_EQ(order.target_spawn_time, ally->spawn_time);
+    T_ASSERT(unit->orders->follow_target == ally && unit->goalentity == ally);
+    T_ASSERT(!clent->client->menu.on_entity_selected && !clent->client->menu.on_location_selected);
+}
+
+TEST(wc3_movement, cmdmove_shift_target_queues_identity_after_point) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *leader = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 760, 32);
+    cstring_t button[] = { "button", "CmdMove" }, point[] = { "point", "320", "64", "queue" };
+    unitOrder_t active, queued;
+    leader->svflags |= SVF_MONSTER;
+    leader->s.player = unit->s.player;
+    G_ClientCommand(clent, 2, button);
+    G_ClientCommand(clent, 4, point);
+    T_NOT_NULL(clent->client->menu.on_location_selected);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(active.point.x, 320.0f, 0.01f);
+    cmdmove_click_unit(leader, true);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_ASSERT(G_GetQueuedUnitOrder(unit, 0, &queued));
+    T_STREQ(queued.order, "move");
+    T_EQ(queued.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(queued.target_number, leader->s.number);
+    T_EQ(queued.target_spawn_time, leader->spawn_time);
+    T_NULL(unit->orders->follow_target);
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    unit_stand(unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_ASSERT(unit->orders->follow_target == leader && unit->goalentity == leader);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(active.target_number, leader->s.number);
+    /* No Shift: the same armed command must still accept an empty-ground click. */
+    G_ClientCommand(clent, 3, point);
+    T_NULL(unit->orders->follow_target);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_ASSERT(!clent->client->menu.on_entity_selected && !clent->client->menu.on_location_selected);
+}
+
+TEST(wc3_movement, cmdmove_invalid_target_preserves_selection_and_fifo) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    edict_t *other = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 760, 32);
+    cstring_t button[] = { "button", "CmdMove" };
+    vec2_t const first = { 256, 0 }, second = { 512, 0 };
+    unitOrder_t active;
+    other->svflags |= SVF_MONSTER;
+    other->s.player = 1;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    level.alliances[unit->s.player][1] = 0;
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &first, false, 0, 0));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &second, true, 0, 0));
+    G_ClientCommand(clent, 2, button);
+    cmdmove_click_unit(unit, false);
+    cmdmove_click_unit(other, false);
+    cmdmove_click_unit(other, true);
+    T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(active.point.x, first.x, 0.01f);
+    T_NOT_NULL(clent->client->menu.on_entity_selected);
+    other->s.player = unit->s.player;
+    cmdmove_click_unit(other, false);
+    T_ASSERT(unit->orders->follow_target == other && unit->goalentity == other);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+}
+
+TEST(wc3_movement, cmdmove_empty_ground_keeps_the_existing_point_order) {
+    edict_t *unit = cmdmove_select_unit(), *clent = &g_edicts[0];
+    cstring_t button[] = { "button", "CmdMove" }, point[] = { "point", "320", "64" };
+    unitOrder_t active;
+    G_ClientCommand(clent, 2, button);
+    G_ClientCommand(clent, 3, point);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "move");
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_POINT);
+    T_FEQ(active.point.x, 320.0f, 0.01f);
+    T_FEQ(active.point.y, 64.0f, 0.01f);
+    T_NULL(unit->orders->follow_target);
+    T_NOT_NULL(unit->goalentity);
+    T_ASSERT(!clent->client->menu.on_location_selected);
 }
 
 TEST(wc3_movement, group_move_assigns_distinct_reserved_destinations) {

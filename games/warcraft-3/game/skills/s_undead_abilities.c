@@ -58,7 +58,10 @@ static void anti_magic_shell_execute(edict_t *caster, spellTarget_t st, abilityi
     slot = S_SpellApplyTimedTargetStatus(st.entity, spell->code, level, buff,
                                          S_SpellResistantDuration(spell->code, level, st.entity));
     if (slot) {
-        if (absorb > 0.0f) slot->data = (uint32_t)absorb;
+        if (absorb > 0.0f) {
+            slot->data = (uint32_t)absorb;
+            slot->absorb_remainder = absorb - (float)slot->data;
+        }
         /* The model and overhead attachment are authored on Bams/Bam2,
          * not on the ability's TargetArt. Let the status own its lifetime. */
         unit_status_enabletargetart(st.entity, slot, "overhead");
@@ -75,7 +78,7 @@ BZ_VALIDATED_SPELL_PROC(AbilityAntiMagicShell, anti_magic_shell_validate, anti_m
 BZ_VALIDATED_SPELL_PROC(AbilityAntiMagicShellInstant, anti_magic_shell_validate, anti_magic_shell_execute)
 
 /* Bam2 is not magic-immune: spells may target the unit, but S_SpellDamage consumes the authored pool first. */
-int S_AntiMagicShellAbsorb(edict_t *target, int damage) {
+float S_AntiMagicShellAbsorb(edict_t *target, float damage) {
     heroabilitystatus_t *slot = NULL;
     if (!target || damage <= 0) return damage;
     FOR_LOOP(i, target->unit_state ? MAX_UNIT_STATUSES : 0)
@@ -84,8 +87,14 @@ int S_AntiMagicShellAbsorb(edict_t *target, int damage) {
             slot = target->unit_state->statuses + i; break;
         }
     if (!slot) return damage;
-    if (slot->data >= (uint32_t)damage) { slot->data -= (uint32_t)damage; return 0; }
-    damage -= (int)slot->data;
+    float const capacity = (float)slot->data + slot->absorb_remainder;
+    if (capacity >= damage) {
+        float const left = capacity - damage;
+        slot->data = (uint32_t)left;
+        slot->absorb_remainder = left - (float)slot->data;
+        return 0;
+    }
+    damage -= capacity;
     /* The shell is exhausted: retire its status through the normal lifecycle
      * so buff UI and any owned presentation are cleaned up immediately. */
     unit_removestatus(target, slot, STATUS_REMOVE_SCRIPT);

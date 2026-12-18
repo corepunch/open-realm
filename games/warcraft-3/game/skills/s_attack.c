@@ -188,10 +188,9 @@ typedef struct {
     bool allow_destroyer_orb;
 }  rocketDesc_t;
 
-bool S_UnitAttackSlotEnabled(edict_t const *attacker, uint32_t slot) {
+/* A temporary attack lock (Cloud) blocks orders, not the unit's attack class. */
+static uint32_t attack_form_mask(edict_t const *attacker) {
     uint32_t enabled;
-    if (!attacker || !attacker->unit_state || slot >= 2) return false;
-    if (G_UnitStatusLevel(attacker, MAKEFOURCC('B','c','l','f'))) return false;
     enabled = attacker->data.UnitWeapons ? attacker->data.UnitWeapons->attacksEnabled : 0;
     /* War Club is a per-unit switch, never a mutation of UnitWeapons. The
      * alternate weapon is authored as Attack 2 even when the stock unit enables
@@ -202,10 +201,16 @@ bool S_UnitAttackSlotEnabled(edict_t const *attacker, uint32_t slot) {
     if (S_AncientHasRootAbility(attacker)) {
         /* Root/Unroot transitions must not retain an attack order from the
          * previous form. Stable forms use their authored AbilityData masks. */
-        if (S_AncientIsMorphing(attacker)) return false;
+        if (S_AncientIsMorphing(attacker)) return 0;
         enabled = S_AncientAttackMask(attacker);
     }
-    return (enabled & (1u << slot)) != 0;
+    return enabled;
+}
+
+bool S_UnitAttackSlotEnabled(edict_t const *attacker, uint32_t slot) {
+    if (!attacker || !attacker->unit_state || slot >= 2) return false;
+    if (G_UnitStatusLevel(attacker, MAKEFOURCC('B','c','l','f'))) return false;
+    return (attack_form_mask(attacker) & (1u << slot)) != 0;
 }
 
 /* Attack 1/2 remain the authored runtime copies. Select the compatible slot
@@ -253,6 +258,27 @@ bool S_AttackProfileIsMelee(unitAttack_t const *attack) {
     return attack->weapon == WPN_NORMAL ||
            (attack->weapon == WPN_INSTANT && attack->range <= 128.0f);
 }
+
+static uint8_t attack_profile_class(unitAttack_t const *attack) {
+    if (attack->type == ATK_NONE) return 0;
+    if (S_AttackProfileIsMelee(attack)) return WC3_ATTACK_CLASS_MELEE;
+    if (attack->weapon == WPN_INSTANT || attack->weapon == WPN_ARTILLERY ||
+        attack->weapon == WPN_ALINE || attack->weapon == WPN_MISSILE ||
+        attack->weapon == WPN_MSPLASH || attack->weapon == WPN_MBOUNCE ||
+        attack->weapon == WPN_MLINE) return WC3_ATTACK_CLASS_RANGED;
+    return 0;
+}
+
+/* Spawn copies both profiles, even when UnitWeapons.weapsOn enables only one. */
+uint8_t S_UnitAttackClasses(edict_t const *unit) {
+    uint8_t classes = 0;
+    if (!unit || !unit->unit_state) return 0;
+    uint32_t const mask = attack_form_mask(unit);
+    if (mask & 1u) classes |= attack_profile_class(&unit->unit_state->attack1);
+    if (mask & 2u) classes |= attack_profile_class(&unit->unit_state->attack2);
+    return classes;
+}
+
 #define ACTIVE_ATTACK(ent) attack_profile((ent), (ent)->goalentity)
 
 /* Spawn a projectile entity aimed at desc->target.
@@ -437,6 +463,13 @@ static bool can_attack(edict_t const *ent) {
     return !ent->currentmove || ent->currentmove->proc != CAbilityAttack;
 }
 
+/* A positive widget life is not a unit damage/death lifecycle. Keep
+ * ordinary items out of combat until an item-specific death path exists;
+ * pickup scripts must still be able to inspect their mutable life. */
+static bool attack_item_without_lifecycle(edict_t const *target) {
+    return target && target->targtype == TARG_ITEM && !target->die;
+}
+
 /* Weapon target masks are authoritative for ordinary unit targets as well as
  * destructables.  UnitData.targetType supplies the target category while
  * UnitWeapons.targs1/ua1g supplies the attacker's allowed categories. */
@@ -444,7 +477,7 @@ static bool attack_can_target_mask(edict_t const *attacker, edict_t const *targe
     uint32_t flag;
     if (!attacker || S_UnitPolymorphed(attacker) || S_LavaSpawnIsSplitting(attacker) ||
         S_UnitIsFreezingBreathFrozen(attacker) || G_BuildingIsUnsummoning(attacker) ||
-        !target || !target->inuse || attacker == target ||
+        !target || !target->inuse || attacker == target || attack_item_without_lifecycle(target) ||
         !attack_mask_has_weapon(attacker, mask) || S_UnitIsCycloned(target) ||
         (S_ImpaleIsAirborne(target) && !S_ImpaleAirborneVulnerable(target)) ||
         unit_hasstatusstate(attacker, WC3_STATUS_STATE_ETHEREAL) ||
@@ -587,13 +620,17 @@ int G_AttackDamageWithType(edict_t *attacker, edict_t *target, int base, uint32_
     return attack_damage_type(attacker, target, base, type);
 }
 
+static float damage_after_armor(edict_t *target, float damage) {
+    float const coefficient = game.constants.combatConstantsLoaded ? game.constants.defenseArmor : 0.06f;
+    float const armor = G_UnitArmorValue(target);
+    if (armor >= 0.0f) return damage / (1.0f + armor * coefficient);
+    return damage * (2.0f - powf(1.0f - coefficient, -armor));
+}
+
 static int attack_damage_type(edict_t *attacker, edict_t *target, int base, uint32_t atk) {
     if (!attacker || !target || base <= 0) return base;
     uint32_t def = target->unit_state ? target->unit_state->defense_type : 0;
     float const mult = G_AttackTypeDamageMultiplier(atk, def);
-    float const armor_coefficient = game.constants.combatConstantsLoaded
-                                  ? game.constants.defenseArmor
-                                  : 0.06f;
     float dmg = (float)base * S_TinkerDemolishMultiplier(attacker, target) * mult;
     /* Ethereal receivers reject physical attack damage, and amplify magic attacks.
      * Source: Blizzard Warcraft III spell basics (66% bonus). */
@@ -601,21 +638,22 @@ static int attack_damage_type(edict_t *attacker, edict_t *target, int base, uint
         if (atk != ATK_MAGIC && atk != ATK_SPELLS) return 0;
         dmg *= 1.66f;
     }
-    float armor = G_UnitArmorValue(target);
-    if (armor >= 0.0f)
-        dmg = dmg / (1.0f + armor * armor_coefficient);
-    else
-        dmg = dmg * (2.0f - powf(1.0f - armor_coefficient, -armor));
+    dmg = damage_after_armor(target, dmg);
     int result = (int)dmg;
     return result < 1 ? 1 : result;
 }
+
+typedef enum { HIT_QUEUED, HIT_ATTACK, HIT_SCRIPT } hitOrigin_t;
 
 /* Apply damage to target from attacker.
  * If the hit is lethal, the target's die() callback is invoked and the
  * attacker returns to its stand (idle) state.  Otherwise, if the target is
  * able to attack back it issues an automatic counter-attack order. */
-static bool T_DamageInternal(edict_t *target, edict_t *attacker, int damage, bool primary_attack,
+static bool T_DamageInternal(edict_t *target, edict_t *attacker, float damage, hitOrigin_t origin,
                              uint32_t arrow_code, uint32_t arrow_level) {
+    bool const primary_attack = origin == HIT_ATTACK;
+    if (!isfinite(damage) || damage <= 0.0f) return false;
+    if (attack_item_without_lifecycle(target)) return false;
     bool instant_kill;
 
     if (!G_UnitIsWorldActive(target) || G_UnitHasFlag(target, UNIT_FLAG_INVULNERABLE) ||
@@ -640,8 +678,11 @@ static bool T_DamageInternal(edict_t *target, edict_t *attacker, int damage, boo
     }
     damage = S_SpiritLinkRedirect(target, attacker, damage);
     if (damage <= 0) return false;
-    damage = MAX(1, (int)ceilf((float)damage *
-        (1.0f + unit_status_modifier_total(target, WC3_STATUS_MOD_DAMAGE_TAKEN_PERCENT))));
+    /* Keep the existing whole-hit rounding for integer combat. Map scripts
+     * and data-driven spells may carry a sub-unit real through this path. */
+    float const factor = 1.0f + unit_status_modifier_total(target, WC3_STATUS_MOD_DAMAGE_TAKEN_PERCENT);
+    damage = damage == truncf(damage) ? MAX(1.0f, ceilf(damage * factor)) : damage * factor;
+    if (!isfinite(damage) || damage <= 0.0f) return false;
     /* The primary hit is now accepted (including full Mana Shield/Spirit
      * Link mitigation). Only now may Incinerate spend mana or mark the victim.
      * Its independent spell bonus can be lethal before physical damage. */
@@ -653,13 +694,21 @@ static bool T_DamageInternal(edict_t *target, edict_t *attacker, int damage, boo
      * have already been resolved. Award before death can free this edict. */
     if (primary_attack && attacker)
         S_PillageOnAttackDamage(attacker, target, MIN(target->health.value, (float)damage));
-    /* GetEventDamage / GetEventDamageSource read value/source from these events. */
-    G_PublishEventWithValue(target, EVENT_UNIT_DAMAGED, attacker, damage);
-    G_PublishEventWithValue(target, EVENT_PLAYER_UNIT_DAMAGED, attacker, damage);
-    if (target->health.value <= damage) {
-        G_RunDamagedHandlersNow(target);
-        if (!target->inuse || M_IsDead(target)) return true;
-        if (attacker && !attacker->inuse) attacker = NULL;
+    /* Scripted and primary hits can run nested damage probes. Never expose
+     * post-hit life to those listeners, and never publish a second copy. */
+    if (level.vm && (origin != HIT_QUEUED || target->health.value <= damage)) {
+        uint32_t const spawn = target->spawn_time;
+        uint32_t const source_spawn = attacker ? attacker->spawn_time : 0;
+        G_RunDamagedHandlersNow(target, attacker, damage);
+        if (!target->inuse || target->spawn_time != spawn || G_IsDeferredFree(target) ||
+            M_IsDead(target) || S_UnitInvulnerable(target)) return true;
+        if (attacker && (!attacker->inuse || attacker->spawn_time != source_spawn ||
+                         G_IsDeferredFree(attacker))) attacker = NULL;
+    } else {
+        gameEvent_t *event = G_PublishEventWithSource(target, EVENT_UNIT_DAMAGED, attacker);
+        if (event) event->damage = damage;
+        event = G_PublishEventWithSource(target, EVENT_PLAYER_UNIT_DAMAGED, attacker);
+        if (event) event->damage = damage;
     }
     /* Only real post-mitigation unit damage should refresh the owning Hero shortcut's transient attack warning. */
     G_AlertHeroShortcutDamage(target);
@@ -693,10 +742,14 @@ static bool T_DamageInternal(edict_t *target, edict_t *attacker, int damage, boo
         abilityCall_t call = MAKE(abilityCall_t, .entity = attacker);
         S_UnitAbilityEventWithCall(target, A_DAMAGED, &call);
     }
-    if (can_attack(target) && !unit_is_walking(target) &&
+    /* Auto-retaliation must not replace a carrier's active approach to a
+     * world item. Damage, death and triggered orders above still apply, and
+     * a new explicit order can always replace the pickup. */
+    if (can_attack(target) && !unit_is_walking(target) && !G_UnitIsPickingUpItem(target) &&
         target->orders->creep_guard_phase != CREEP_GUARD_RETURNING &&
         S_SpellIsEnemy(target, attacker)) {
-        if (!S_UnitAbilityEvent(target, A_NO_RETALIATE)) {
+        /* A stopped unit Move still owns its leader without walking. */
+        if (!S_UnitAbilityEvent(target, A_NO_RETALIATE) && !S_IsExplicitMoveFollow(target)) {
             S_UnitAbilityEvent(target, A_AUTO_COMBAT_START);
             order_attack_internal(target, attacker, true);
             if (target->goalentity == attacker && target->currentmove &&
@@ -709,13 +762,37 @@ static bool T_DamageInternal(edict_t *target, edict_t *attacker, int damage, boo
     return true;
 }
 
+/* The JASS attacktype ordinals are not the internal attack enum. Use the
+ * active map's defense matrix, and numeric armor for DAMAGE_TYPE_NORMAL.
+ * A scripted hit must not roll attack dice, crit or apply armor twice. */
+bool T_ScriptDamage(edict_t *target, edict_t *attacker, float amount,
+                    uint32_t const *attack_type, uint32_t const *damage_type) {
+    static uint32_t const attacks[] = {
+        ATK_SPELLS, ATK_NORMAL, ATK_PIERCE, ATK_SIEGE, ATK_MAGIC, ATK_CHAOS, ATK_HERO
+    };
+    enum { DAMAGE_NORMAL = 4, DAMAGE_ENHANCED = 5, DAMAGE_MAGIC = 14 };
+    if (target && target->unit_state && attack_type && damage_type &&
+        *attack_type < sizeof(attacks) / sizeof(*attacks) &&
+        (*damage_type == DAMAGE_NORMAL || *damage_type == DAMAGE_ENHANCED || *damage_type == DAMAGE_MAGIC)) {
+        uint32_t const mode = attacks[*attack_type];
+        amount *= G_AttackTypeDamageMultiplier(mode, target->unit_state->defense_type);
+        if (*damage_type == DAMAGE_NORMAL) amount = damage_after_armor(target, amount);
+    }
+    return T_DamageInternal(target, attacker, amount, HIT_SCRIPT, 0, 0);
+}
+
+bool T_DamageReal(edict_t *target, edict_t *attacker, float damage) {
+    return T_DamageInternal(target, attacker, damage, HIT_QUEUED, 0, 0);
+}
+
 void T_Damage(edict_t *target, edict_t *attacker, int damage) {
-    T_DamageInternal(target, attacker, damage, false, 0, 0);
+    (void)T_DamageReal(target, attacker, (float)damage);
 }
 
 /* Secondary hits carry the primary weapon's type, not a different weapon selected for the victim.
  * Previously only the primary hit rejected physical damage against Ethereal. */
 bool S_AttackHitAllowed(edict_t const *attacker, edict_t const *primary, edict_t const *target) {
+    if (attack_item_without_lifecycle(target)) return false;
     return !unit_hasstatusstate(attacker, WC3_STATUS_STATE_ETHEREAL) &&
            (!unit_hasstatusstate(target, WC3_STATUS_STATE_ETHEREAL) || attack_profile(attacker, primary)->type == ATK_MAGIC);
 }
@@ -742,6 +819,7 @@ static abilityAliasRef_t item_bash_ability(edict_t *attacker) {
 
 void S_ResolveAttackHitWithArrow(edict_t *attacker, edict_t *target, int damage,
                                  uint32_t arrow_code, uint32_t arrow_level) {
+    float bash_bonus = 0.0f;
     float const initial_health = target ? target->health.value : 0.0f;
     /* A missile can reach a corpse after another hit has killed its target.
      * Such a hit must not produce a second Dark Minion. */
@@ -769,8 +847,14 @@ void S_ResolveAttackHitWithArrow(edict_t *attacker, edict_t *target, int damage,
     { abilityAliasRef_t bash = S_ResolveAbilityAlias(attacker, MAKEFOURCC('A', 'H', 'b', 'h'));
     if (!bash.alias) bash = item_bash_ability(attacker);
     if (bash.alias && bash.level && (float)(rand() % 100) < S_SpellData(bash.alias, bash.level, 1)) {
-        damage += (int)S_SpellData(bash.alias, bash.level, 3);
-        S_SpellApplyStun(target, S_SpellDuration(bash.alias, bash.level, false));
+        unitAttack_t const *profile = attack_profile(attacker, target);
+        float const bonus = S_SpellData(bash.alias, bash.level, 3);
+        /* A non-projectile Bash deals a separate spell hit. In particular
+         * its DataC can be a fractional signal to a damage listener. */
+        if (S_AttackProfileIsMelee(profile) || (profile && profile->weapon == WPN_INSTANT))
+            bash_bonus = bonus;
+        else damage += (int)bonus;
+        S_SpellApplyStun(target, S_SpellHeroDuration(bash.alias, bash.level, target));
     } }
     damage += (int)S_UnitStatusAbilityEvent(attacker, A_ATTACK_DAMAGE_BONUS, NULL);
     S_UnitStatusAbilityEvent(attacker, A_ATTACK_LANDED, NULL);
@@ -780,7 +864,9 @@ void S_ResolveAttackHitWithArrow(edict_t *attacker, edict_t *target, int damage,
     G_WC3_AttackAlert(target, attacker);
     G_PlayCombatImpactSound(attacker, target);
     /* No procs or Lava Spawn replication on invulnerable/fully shielded hits. */
-    if (!T_DamageInternal(target, attacker, damage, true, arrow_code, arrow_level)) return;
+    if (!T_DamageInternal(target, attacker, damage, HIT_ATTACK, arrow_code, arrow_level)) return;
+    if (bash_bonus > 0.0f && attacker->inuse && target->inuse && !M_IsDead(target))
+        S_SpellDamageReal(target, attacker, bash_bonus);
     attack_lightning_effect(attacker, target);
     if (attacker->inuse && !M_IsDead(attacker)) S_LavaSpawnAttackHit(attacker);
     if (!attacker->inuse || !target->inuse) return;
@@ -899,6 +985,7 @@ static bool artillery_splash_target_allowed(edict_t *attacker, edict_t *target, 
     uint32_t flag;
 
     if (!attacker || !target || !target->inuse || target == attacker || M_IsDead(target)) return false;
+    if (attack_item_without_lifecycle(target)) return false;
     if (!mask) mask = targets_allowed;
     flag = G_TargetFlagForType(G_UnitTargetType(target));
     return flag && (mask & flag) != 0;

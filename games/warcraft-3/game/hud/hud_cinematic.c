@@ -209,8 +209,31 @@ void UI_ShowGameInterface(edict_t *ent) {
         ent->client->presentation_dirty = false;
 }
 
+typedef enum { HUD_TEXT_NORMAL, HUD_TEXT_TIMED_PLAYER, HUD_TEXT_TRANSIENT } hudTextKind_t;
+
+static timedTextBatch_t *TimedTextBatch(gameClient_t const *client) {
+    uint32_t const player = client->ps.number;
+    return player < MAX_PLAYERS ? &level.timed_text_batches[player] : NULL;
+}
+
+/* One layer is written after the simulation tick. A burst of timed messages
+ * sharing its anchor and lifetime is one block; the history stays per call.
+ * Never truncate an incoming line to use the last few bytes of that block. */
+static bool AppendTimedLine(playerMessage_t *box, cstring_t line) {
+    size_t const used = strlen(box->text);
+    size_t const count = strlen(line);
+    bool const reset = used >= 2 && box->text[used - 2] == '|' &&
+        (box->text[used - 1] == 'r' || box->text[used - 1] == 'R');
+    cstring_t const sep = !reset && (strstr(box->text, "|c") || strstr(box->text, "|C")) ? "|r\n" : "\n";
+    size_t const gap = strlen(sep);
+    if (!used || !count || used + gap + count >= sizeof(box->text)) return false;
+    memcpy(box->text + used, sep, gap);
+    memcpy(box->text + used + gap, line, count + 1);
+    return true;
+}
+
 static void UI_ShowTextInternal(edict_t *ent, vec2_t const *pos, cstring_t text, float duration,
-                                bool record_in_log) {
+                                hudTextKind_t kind) {
     gameClient_t *client;
     cstring_t resolved, message;
 
@@ -222,6 +245,7 @@ static void UI_ShowTextInternal(edict_t *ent, vec2_t const *pos, cstring_t text,
     client = ent->client;
     resolved = UI_LevelStringSafe(text);
     message = UI_FormatMessageText(resolved);
+    bool const timed = kind == HUD_TEXT_TIMED_PLAYER && duration > 0.0f && resolved && *resolved;
 
     if (duration < 0.0f)
         duration = (float)strlen(resolved) / WC3_MESSAGE_CHARS_PER_SECOND + WC3_MESSAGE_BASE_DURATION;
@@ -230,10 +254,22 @@ static void UI_ShowTextInternal(edict_t *ent, vec2_t const *pos, cstring_t text,
         return;
     }
 
-    client->message.position = pos ? *pos : MAKE(vec2_t, 0.05f, 0.0f);
-    client->message.end_time = G_Time() + MAX(1u, (uint32_t)(duration * 1000.0f));
-    snprintf(client->message.text, sizeof(client->message.text), "%s", message);
-    if (record_in_log) UI_MessageLogAppend(ent, client->message.text);
+    vec2_t const anchor = pos ? *pos : MAKE(vec2_t, 0.05f, 0.0f);
+    uint32_t const now = G_Time();
+    uint32_t const end = now + MAX(1u, (uint32_t)(duration * 1000.0f));
+    timedTextBatch_t *batch = TimedTextBatch(client);
+    playerMessage_t *box = &client->message;
+    bool const same = timed && batch && batch->duration == duration &&
+        batch->frame == level.framenum && batch->start_time == now &&
+        box->end_time != 0 && box->end_time == end &&
+        box->position.x == anchor.x && box->position.y == anchor.y;
+    if (!same || !AppendTimedLine(box, message)) {
+        snprintf(box->text, sizeof(box->text), "%s", message);
+    }
+    box->position = anchor;
+    box->end_time = end;
+    if (batch) *batch = timed ? (timedTextBatch_t){level.framenum, now, duration} : (timedTextBatch_t){0};
+    if (kind != HUD_TEXT_TRANSIENT) UI_MessageLogAppend(ent, message);
 
     /* A gameplay transmission owns LAYER_MESSAGE while active.  Preserve an
      * ordinary message started underneath it and reveal that message when the
@@ -243,11 +279,15 @@ static void UI_ShowTextInternal(edict_t *ent, vec2_t const *pos, cstring_t text,
 }
 
 void UI_ShowText(edict_t *ent, vec2_t const *pos, cstring_t text, float duration) {
-    UI_ShowTextInternal(ent, pos, text, duration, true);
+    UI_ShowTextInternal(ent, pos, text, duration, HUD_TEXT_NORMAL);
+}
+
+void UI_ShowTimedPlayerText(edict_t *ent, vec2_t const *pos, cstring_t text, float duration) {
+    UI_ShowTextInternal(ent, pos, text, duration, HUD_TEXT_TIMED_PLAYER);
 }
 
 void UI_ShowTransientText(edict_t *ent, vec2_t const *pos, cstring_t text, float duration) {
-    UI_ShowTextInternal(ent, pos, text, duration, false);
+    UI_ShowTextInternal(ent, pos, text, duration, HUD_TEXT_TRANSIENT);
 }
 
 void UI_ClearTextMessages(edict_t *ent) {
@@ -255,6 +295,8 @@ void UI_ClearTextMessages(edict_t *ent) {
 
     if (!ent || !ent->client) return;
     client = ent->client;
+    timedTextBatch_t *batch = TimedTextBatch(client);
+    if (batch) *batch = (timedTextBatch_t){0};
     memset(&client->message, 0, sizeof(client->message));
     if (client->ps.client_ui_state == CLIENT_UI_GAME && HasTransmission(client)) return;
     UI_InvalidateDialoguePresentation(ent);

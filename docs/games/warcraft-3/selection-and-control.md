@@ -229,6 +229,12 @@ presentation, not as a capability gate for the rest of the selection. See
 [Inventory And World Items](inventory-and-items.md) for the ROC Hero `AInv`
 fallback and item lifecycle.
 
+Explicit `CmdMove` accepts both points and allied units (UI/TipStrings.txt,
+Tip24). Empty ground retains the existing group Move path. A live eligible ally
+uses the same entity-target Move and Shift queue as the order API, including
+target identity on activation. The callback skips self and unsupported targets
+without issuing a substitute point or Smart order. See `wc3_movement.cmdmove_*`.
+
 For a live allied unit target that is not consumed by a higher-priority Smart
 interaction such as Repair, Smart uses a persistent unit-target Move/follow
 order rather than copying the target's current coordinates. `orders->follow_target`
@@ -244,13 +250,16 @@ will satisfy follow range at the authored footprint instead of walking back into
 the blocked centre. These values are loaded through the normal
 `Units\MiscData.txt` / `war3mapMisc.txt` chain and are deliberately independent
 of the follower's attack `AcquireRange`.
-The follower may still auto-acquire nearby enemies using `AcquireRange`, and resumes
-following after that combat ends. Point Move, Attack-Move, Patrol, Stop, and
-Hold Position replace this persistent follow goal. Explicit target Attack is a
-combat detour and may return to the retained follow goal afterward, matching the
-Warsmash default-behavior split. This includes Neutral Passive units while their
-directional passive alliance remains enabled; revoking that alliance makes the
-same unit a Smart Attack candidate instead.
+While the active order is an explicit unit-target `move`, the follower does
+not auto-acquire or retaliate, including when stopped within follow range
+(`UI/TipStrings.txt`, Tip24). Damage and trigger callbacks still run. The test
+is on the current behavior and active order's live target incarnation, not
+the last order issued: a Shift successor does not take effect early.
+Smart follow may still auto-acquire and resume after a combat detour.
+Point Move, Attack-Move, Patrol, Stop, Hold Position and an accepted explicit
+target Attack replace the persistent follow goal. Smart on Neutral Passive
+units continues to depend on the directional passive alliance.
+Regression cases: `wc3_order_lifecycle.move_follow_*`.
 
 `Get_Commands_f` clears the command card for a selected unit that the local player cannot control. A foreign building may still use the ordinary inspection panel, but its production queue is not serialized to the viewer. Shared-control units retain command-card access.
 

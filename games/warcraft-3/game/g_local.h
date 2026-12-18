@@ -81,7 +81,7 @@ typedef struct {
 #define MAX_SHOP_STOCK 24 // entries; exceeds Blizzard.j's default 11 item slots; bounds persisted shop merchandise
 #define MAX_CARGO 8
 #define MAX_HERO_ABILITIES 5 // Three standard skills, ultimate, and the Hero Attribute Bonus ability.
-#define MAX_ABILITIES 16 // slots; extra ability codes granted or stripped at runtime
+#define MAX_ABILITIES 48 // runtime skills including grants from object-data spell books
 #define MAX_UNIT_COOLDOWNS 16 // independent per-unit ability cooldown records; does not consume buff/status capacity
 #define MAX_UNIT_STATUSES 16
 #define WC3_MANA_OVERCHARGE_LIMIT 2.0f // multiplier; Siphon Mana may reach twice normal max (patch 1.17)
@@ -748,6 +748,13 @@ typedef struct {
     char text[1024];
 } playerMessage_t;
 
+/* Eligibility to append within a native's simulation tick. The visible
+ * composite is saved as ordinary playerMessage_t; this cursor is not. */
+typedef struct {
+    uint32_t frame, start_time;
+    float duration;
+} timedTextBatch_t;
+
 /* Bounded per-player message history retained independently of on-screen dialogue expiry. */
 typedef struct {
     char entries[WC3_MESSAGE_LOG_MAX_ENTRIES][WC3_MESSAGE_LOG_ENTRY_SIZE];
@@ -768,6 +775,7 @@ struct client_s {
     wc3PlayerScoreState_t score;
     char playerTextStorage[PLAYERTEXT_COUNT][PLAYER_TEXT_BACKUP][512];
     uint32_t playerTextCursor[PLAYERTEXT_COUNT];
+    char alt_minimap_icon[MAX_PATHLEN]; /* save the map asset name, never its transient media slot */
     mapPlayer_t const *mapplayer;
     uint32_t ping;
     bool no_control, no_ui;
@@ -1105,6 +1113,10 @@ typedef edictStat_t edictStat_s;
 typedef struct edictAbilities_s {
     uint32_t added[MAX_ABILITIES];
     uint32_t added_count;
+    /* Each concrete grant has a rank, independent of hero talent slots.
+     * Track provenance separately so a rank does not hide a direct command. */
+    uint32_t added_level[MAX_ABILITIES];
+    uint32_t from_book[MAX_ABILITIES];
     uint32_t removed[MAX_ABILITIES];
     uint32_t removed_count;
     uint32_t permanent[MAX_ABILITIES];
@@ -1158,7 +1170,8 @@ typedef struct gameevent_s {
     bool source_spawn_tracked;
     edict_t *sold_unit; /* sale-specific GetSoldUnit; never a mutable last-sale global */
     uint32_t sold_unit_spawn_time;
-    int32_t value; /* scalar JASS callback payload (for example spell/research rawcode) */
+    int32_t value; /* integer JASS callback payload, e.g. spell/research rawcode */
+    float damage; /* independent real payload: do not round or reinterpret rawcodes */
     vec2_t point;
     bool has_point;
     event_t *responseTo;
@@ -1219,17 +1232,20 @@ typedef struct {
 
 #define JASS_GROUP_INITIAL_CAPACITY 64 // handle pointer slots; grows dynamically while group objects stay at stable addresses
 #define MAX_TRIGGERS 4096 // handles; bounds deterministic per-map trigger registry slots
-#define MAX_TIMERS 4096 // handles; stable slots are retained for stale JASS handle safety across repeated waits
+#define MAX_TIMERS 4096 // concurrent slots; destroyed handles stay pinned while reachable
+#define TIMER_HANDLE_ID_BASE 0x30000000u // disjoint from region and region-event handles
+#define TIMER_MAX_LIFETIME (0x0fffffffu / MAX_TIMERS)
 #define MAX_TIMERDIALOGS 64 // handles; bounds map-lifetime timer-dialog registry slots
 #define MAX_LEADERBOARDS 32 // handles; fixed save-stable leaderboard registry
 #define MAX_LEADERBOARD_ITEMS 24 // rows; covers classic player/campaign boards
 #define MAX_MULTIBOARDS 16 // handles; DotA/scoreboard boards stay well under this
 #define MAX_MULTIBOARD_ROWS 24 // rows; covers DotA player list plus header rows
-#define MAX_MULTIBOARD_COLS 12 // columns; covers KDA/gold/item scoreboard layouts
+#define MAX_MULTIBOARD_COLS 16 // columns; custom scoreboards use 14 columns and grow to 15
 #define MAX_MULTIBOARD_CELLS (MAX_MULTIBOARD_ROWS * MAX_MULTIBOARD_COLS) // cells; flat row-major storage
 #define MAX_MULTIBOARD_VALUE 96 // chars; scoreboard cell text, not TRIGSTR blobs
 #define MAX_MULTIBOARD_ITEMS 256 // views; MultiboardGetItem refcounted cell handles
 #define MAX_TEXTTAGS 100 // handles; retail-ish floating-text pool
+#define MAX_TEXTTAG_TEXT 128 // bytes including NUL; matches the client's TE_TEXT_TAG buffer
 #define MAX_HASHTABLES 256 // handles; DotA uses many tables but not thousands; overflow logs to stderr
 #define MAX_HASHTABLE_ENTRIES 65536 // hard cap per table; grow from a small capacity
 #define MAX_HASHTABLE_TYPE 24 // chars; longest JASS handle type name + NUL for nested HT_HANDLE slots
@@ -1326,6 +1342,7 @@ typedef struct gtriggercondition_s {
 struct gtrigger_s {
     gTriggerAction_t *actions;
     gTriggerCondition_t *conditions;
+    uint32_t eval_count, exec_count;
     bool disabled;
 };
 
@@ -1334,7 +1351,8 @@ struct gtimer_s {
     struct jass_function const *handler;
     uint32_t duration, remaining;
     uint32_t generation;
-    bool periodic, paused, running;
+    uint32_t lifetime; /* handle identity, distinct from callback generation */
+    bool periodic, paused, running, destroyed;
 };
 
 /* Script timer HUD record referencing its timer and per-player visibility/title. */
@@ -1414,7 +1432,7 @@ struct gtexttag_s {
     float age, lifespan, fadepoint;
     color32_t color;
     edict_t *unit; /* SetTextTagPosUnit anchor; NULL when unset */
-    char text[MAX_MULTIBOARD_VALUE];
+    char text[MAX_TEXTTAG_TEXT];
 };
 
 /* JASS hashtable value discriminator preserving typed handle/scalar semantics. */
@@ -1430,6 +1448,8 @@ typedef enum {
 typedef struct {
     int32_t parent, child;
     hashtableSlotType_t type;
+    uint64_t edict_lifetime; /* Runtime identity, rebound to the restored entity, never written as save data. */
+    handle_t owned_ref; /* VM reference for owned handles only, never a serialized pointer. */
     char handle_type[MAX_HASHTABLE_TYPE]; /* HT_HANDLE only; SaveUnitHandle vs SaveItemHandle */
     union {
         int32_t integer;
@@ -1485,6 +1505,8 @@ typedef struct {
 #define UNIT_BALANCE_GHOST_INVISIBLE 0x4 // bit; Agho persistent invisibility; detection reveals without breaking it
 #define WC3_UNIT_TYPE_STRUCTURE 2 // handle value; Warcraft structure type; used by IsUnitType
 #define WC3_UNIT_TYPE_GROUND 4 // handle value; authored ground movement class; used by IsUnitType
+#define WC3_UNIT_TYPE_MELEE_ATTACKER 7 // unittype handle; common.j
+#define WC3_UNIT_TYPE_RANGED_ATTACKER 8 // unittype handle; common.j
 #define WC3_UNIT_TYPE_POLYMORPHED 22 // handle value; Warcraft Polymorphed type; used by IsUnitType
 #define WC3_UNIT_STATE_LIFE 0 // handle value; UNIT_STATE_LIFE
 #define WC3_UNIT_STATE_MAX_LIFE 1 // handle value; UNIT_STATE_MAX_LIFE
@@ -1631,6 +1653,7 @@ typedef struct heroabilitystatus_s {
     uint32_t level;
     uint32_t timestamp;
     uint32_t duration_ms; /* milliseconds; original timed-status duration, 0 for persistent state */
+    float absorb_remainder; /* fractional portion of a shield capacity */
     uint32_t data; /* legacy ability rawcode or ability-specific numeric payload; retain unchanged */
     uint32_t source_ability; /* explicit applying ability rawcode; zero means legacy/unattributed */
     uint32_t state_mask; /* composable categorical contributors owned by this slot */
@@ -2385,6 +2408,9 @@ typedef struct {
     float permanent_armor_bonus; /* research/permanent modifiers preserved across hero recompute */
     float temporary_armor_bonus; /* item/temporary modifiers preserved across hero recompute */
     float permanent_health_bonus; /* research/permanent maximum-health modifiers preserved across hero recompute */
+    /* Portion of the aggregate Hero bonus owned by passive skill ranks.
+     * Items and tomes have independent lifetimes. */
+    int32_t skill_bonus_agi, skill_bonus_intel, skill_bonus_str;
     float temporary_health_bonus; /* temporary maximum-health modifiers restored on expiration */
     float temporary_mana_bonus; /* item/temporary maximum-mana modifiers preserved across hero recompute */
     float health_regen_bonus; /* researched/permanent HP regeneration modifiers */
@@ -2605,6 +2631,7 @@ struct game_locals {
         float agiDefenseBase;
         float strHitPointBonus;
         float intManaBonus;
+        float intRegenBonus, strRegenBonus;
         float agiAttackSpeedBonus;
         float damageBonus[8][8];
         bool defendDeflection; /* Misc.DefendDeflection: permits Defend/Elune projectile returns */
@@ -2865,6 +2892,8 @@ typedef struct {
 typedef struct {
     float elapsed;
     float pending;
+    float scale;
+    bool scale_set; /* An explicit zero freezes the day; the default rate is one. */
     bool pending_valid;
     bool suspended;
     falseTimeofday_t false_time;
@@ -2912,9 +2941,17 @@ typedef struct startLocationPriorities_s {
     startLocationSlot_t slots[MAX_START_PRIO];
 } startLocationPriorities_t;
 
+/* Per-map presentation input, never serialized as a unit/controller or sent on the wire. */
+typedef struct {
+    uint32_t entity, spawn_time;
+    vec2_t focus, alert_focus;
+    bool detached;
+} touchCamera_t;
+
 typedef struct {
     float default_distance, maximum_distance;
     bool valid, initialized;
+    touchCamera_t touch;
 } clientCameraPreference_t;
 
 struct level_locals {
@@ -2927,6 +2964,8 @@ struct level_locals {
     uint32_t num_triggers;
     gtimer_t timers[MAX_TIMERS];
     uint32_t num_timers;
+    /* Scratch list: derived from the live roots, never serialized. */
+    uint32_t free_timer_slots[MAX_TIMERS], free_timer_count;
     timerdialog_t timer_dialogs[MAX_TIMERDIALOGS];
     leaderboard_t leaderboards[MAX_LEADERBOARDS];
     int32_t player_leaderboards[MAX_PLAYERS]; /* registry index, -1 = none */
@@ -2997,6 +3036,7 @@ struct level_locals {
     bool campaign_select_on_end; /* ForceCampaignSelectScreen defers campaign selection until EndGame */
     int32_t campaign_menu_race; /* legacy SetCampaignMenuRace, 1..4; 0 is campaign selector */
     clientCameraPreference_t camera_preferences[MAX_PLAYERS]; /* runtime signon state, outside serialized clients */
+    timedTextBatch_t timed_text_batches[MAX_PLAYERS];
 };
 
 #define FOR_EACH_EVENT(property) \
@@ -3030,6 +3070,7 @@ typedef struct {
 } uiTrigger_t;
 
 // g_main.c
+player_t *G_SingleViewer(void);
 player_t *G_GetPlayerByNumber(uint32_t);
 void G_InitJassHost(void);
 edict_t *G_GetPlayerEntityByNumber(uint32_t);
@@ -3097,6 +3138,12 @@ void G_SetCameraBounds(float const bounds[8]);
 float G_ClientCameraDefaultDistance(gameClient_t const *client);
 void G_ClearCameraTarget(gameClient_t *client, cstring_t func);
 void G_ClearCameraPan(gameClient_t *client);
+vec2_t G_AttackAlertFocus(gameClient_t const *client);
+void G_UpdateTouchCamera(gameClient_t *client, edict_t *hero);
+bool G_ResumeTouchCamera(gameClient_t *client, edict_t *target);
+bool G_TouchFocusFixed(gameClient_t const *client);
+bool G_HasTouchCameraHero(gameClient_t *client, edict_t const *hero);
+void G_BindTouchCameraFocus(gameClient_t *client, edict_t const *hero);
 vec2_t G_CameraPanPositionAtTime(gameClient_t *client, uint32_t now, bool *complete);
 void G_SetPlayerText(gameClient_t *, PLAYERTEXT, cstring_t);
 void G_SetAllStockSlots(bool, int32_t);
@@ -3272,6 +3319,8 @@ void G_FogModifierStart(fogModifier_t *mod);
 void G_FogModifierStop(fogModifier_t *mod);
 uint32_t G_FowWorldToCellX(float x);
 uint32_t G_FowWorldToCellY(float y);
+float G_GetTimeOfDayScale(void);
+void G_SetTimeOfDayScale(float scale);
 float G_GetTimeOfDay(void);
 void G_SetTimeOfDay(float value);
 void G_SuspendTimeOfDay(bool suspended);
@@ -3306,6 +3355,7 @@ void G_UnitWakeUp(edict_t *);
 bool WriteGame(cstring_t filename);
 bool ReadGame(cstring_t filename);
 edict_t *G_Spawn(void);
+uint64_t G_EdictLifetime(uint32_t slot);
 void SP_CallSpawn(edict_t *);
 void G_BindEntityData(edict_t *);
 void G_BindEntityRuntime(edict_t *);
@@ -3370,6 +3420,7 @@ void G_BlightMarkClientFull(edict_t *ent);
 bool G_BlightDatagramPending(edict_t *ent);
 uint32_t G_BlightWriteDatagram(edict_t *ent, uint8_t *data, uint32_t size);
 trigger_t *G_AllocJassTrigger(void);
+bool G_JassTimerId(handle_t handle, uint32_t *id);
 gtimer_t *G_AllocJassTimer(void);
 timerdialog_t *G_AllocTimerDialog(gtimer_t *timer);
 void G_FreeTimerDialog(timerdialog_t *dialog);
@@ -3408,10 +3459,12 @@ void G_MultiboardReleaseItem(multiboardItem_t *item);
 multiboard_t *G_MultiboardItemBoard(multiboardItem_t const *item);
 texttag_t *G_AllocTextTag(void);
 void G_FreeTextTag(texttag_t *tag);
+void G_AgeTextTags(void);
 void G_TextTagPresentation(texttag_t *tag, bool remove);
 void G_SetTextTagVisible(texttag_t *tag, player_t *player, bool visible);
 bool G_IsTextTagVisible(texttag_t const *tag, player_t const *player);
 hashtable_t *G_AllocHashtable(void);
+void G_ClearHashtableEntries(hashtable_t *table);
 void G_FreeHashtable(hashtable_t *table);
 void G_ClearHashtableRegistry(void);
 bool G_HashtableIndex(hashtable_t const *table, uint32_t *index);
@@ -3531,6 +3584,7 @@ void unit_setanimation(edict_t *, cstring_t);
 void unit_setmove(edict_t *, umove_t *);
 void M_MoveFrame(edict_t *);
 float M_DistanceToGoal(edict_t *);
+float unit_effective_speed(edict_t *);
 float unit_movedistance(edict_t *);
 uint32_t M_RefreshHeatmap(edict_t *, float);
 uint32_t M_RefreshHeatmapForMover(edict_t const *, edict_t *, float);
@@ -3624,6 +3678,7 @@ bool SV_CloseEnough(edict_t *, edict_t const *, float);
 // g_phys.c
 void G_RunEntity(edict_t *);
 void G_SetHealth(edict_t *, float);
+void G_SetScriptHealth(edict_t *, float);
 void G_AddHealth(edict_t *, float);
 
 void G_ApplyPermanentMaxHealthBonus(edict_t *, float);
@@ -3631,7 +3686,7 @@ void G_ApplyTemporaryMaxHealthBonus(edict_t *, float);
 void G_ApplyTemporaryMaxManaBonus(edict_t *, float);
 void G_ApplyPermanentArmorBonus(edict_t *, float);
 void G_ApplyTemporaryArmorBonus(edict_t *, float);
-void G_ApplyPermanentAttackDamageBonus(edict_t *, float);
+void G_ApplyPermanentAttackDamageBonus(edict_t *, int64_t first, int64_t second);
 void G_ApplyTemporaryAttackDamageBonus(edict_t *, float);
 void S_EnableAbility(edict_t *, uint32_t);
 void S_DisableAbility(edict_t *, uint32_t);
@@ -3858,6 +3913,7 @@ void UI_WriteTooltipFrame(void);
 void UI_SetCurrentClient(gameClient_t *client);
 void UI_ShowInterface(edict_t *, bool, float);
 void UI_ShowText(edict_t *, vec2_t const *, cstring_t, float);
+void UI_ShowTimedPlayerText(edict_t *, vec2_t const *, cstring_t, float);
 void UI_ShowTransientText(edict_t *, vec2_t const *, cstring_t, float);
 void UI_WriteCommandError(edict_t *, cstring_t);
 void UI_RecordTransmissionMessage(edict_t *);
@@ -4066,6 +4122,7 @@ void G_SendPointConfirmation(edict_t *, vec2_t const *, bool attack);
 void G_QueueReadySound(edict_t *);
 void G_QueueOwnerSoundAlias(edict_t *, cstring_t);
 void G_QueueOwnerUISound(edict_t *, cstring_t);
+void G_BindAltMinimapIcon(gameClient_t *);
 void G_SendMinimapPing(gameClient_t *, vec2_t const *, float, color32_t, uint32_t);
 wc3MinimapContact_t G_WC3_MinimapMarkerForEntity(edict_t const *, entityState_t const *);
 void G_SendOwnerMinimapAlert(edict_t *);
@@ -4129,6 +4186,7 @@ int G_AttackDamage(edict_t *, edict_t *, int);
 int G_AttackDamageWithType(edict_t *, edict_t *, int, uint32_t);
 float G_AttackTypeDamageMultiplier(uint32_t, uint32_t);
 bool G_AttackTypeDamageMultiplierIsDefault(uint32_t, uint32_t);
+bool T_DamageReal(edict_t *target, edict_t *attacker, float damage);
 void T_Damage(edict_t *, edict_t *, int);
 
 // g_utils.c
@@ -4145,7 +4203,9 @@ void G_RebuildEventRegistryCache(void);
 void G_SetEventSubject(event_t *, edict_t *);
 void G_SetPlayerEventSubject(event_t *, edict_t *);
 void G_UnitEnteredWorld(edict_t *ent);
-void G_RunDamagedHandlersNow(edict_t *target);
+void G_RunDamagedHandlersNow(edict_t *target, edict_t *source, float damage);
+bool T_ScriptDamage(edict_t *target, edict_t *attacker, float amount,
+                    uint32_t const *attack_type, uint32_t const *damage_type);
 cstring_t G_MapItemText(cstring_t category, cstring_t field);
 bool G_MapItemHasInstantRestock(uint32_t id);
 extern bool g_common_events_legacy; /* loaded common.j predates the mouse-event renumbering */
@@ -4170,6 +4230,9 @@ bool unit_issuetargetorder(edict_t *, cstring_t, edict_t *);
 bool G_TransformUnitType(edict_t *, uint32_t);
 bool G_IssueUnitPointOrder(edict_t *, cstring_t, vec2_t const *, bool, uint32_t, float);
 /* Preserve a group's pre-reserved member slot through Shift FIFO activation. */
+bool G_IssueGroupSmartOrder(edict_t *, vec2_t const *slot, bool queued,
+                            uint32_t issuer_player, float group_speed,
+                            uint32_t group_move_id, vec2_t const *group_goal);
 bool G_IssueGroupMoveOrder(edict_t *, vec2_t const *slot, bool queued,
                            uint32_t issuer_player, float group_speed,
                            uint32_t group_move_id, vec2_t const *group_goal);
@@ -4217,6 +4280,7 @@ bool unit_statusshowstimedbar(uint32_t);
 float unit_statusremainingfraction(heroabilitystatus_t const *);
 heroabilitystatus_t const *unit_findtimedbarstatus(edict_t const *);
 void unit_learnability(edict_t *, uint32_t);
+uint32_t G_UnitGrantedAbilityLevel(edict_t const *ent, uint32_t abilcode);
 uint32_t G_UnitAbilityLevel(edict_t const *ent, uint32_t abilcode);
 uint32_t G_UnitSetAbilityLevel(edict_t *ent, uint32_t abilcode, int32_t level);
 void G_SetPlayerAbilityAvailable(gameClient_t *client, uint32_t abilid, bool avail);
@@ -4267,6 +4331,7 @@ bool G_UnitIsRaisableStoredCorpse(edict_t const *);
 int32_t G_CorpseUnitLevel(edict_t const *);
 void G_ReviveCorpse(edict_t *, float life_fraction);
 void G_ReviveCorpseAsSummon(edict_t *, float life_fraction);
+bool G_BalanceIsHero(UnitBalance_t const *balance);
 bool G_UnitIsHero(edict_t const *ent);
 float G_UnitDissipatePresentationAlpha(edict_t const *ent);
 float G_UnitArmorValue(edict_t const *ent);
@@ -4285,6 +4350,9 @@ void order_attack(edict_t *, edict_t *);
 bool S_OrderAttack(edict_t *self, edict_t *target);
 bool S_AttackCanTarget(edict_t const *attacker, edict_t const *target);
 bool S_UnitAttackSlotEnabled(edict_t const *attacker, uint32_t slot);
+#define WC3_ATTACK_CLASS_MELEE 1u // bit; either active slot can provide a melee attack
+#define WC3_ATTACK_CLASS_RANGED 2u // bit; independent of melee on mixed units
+uint8_t S_UnitAttackClasses(edict_t const *unit);
 bool S_AttackCanAutoAcquire(edict_t const *attacker, edict_t const *target);
 void order_move(edict_t *, edict_t *);
 bool move_is_active_order_walk(edict_t const *);
@@ -4312,12 +4380,14 @@ void order_attackmove(edict_t *, edict_t *);
 void order_patrol(edict_t *, edict_t *);
 void order_patrol_resume(edict_t *);
 bool G_ResumePatrolContinuation(edict_t *); /* after the authoritative FIFO empties */
+bool G_CanStartUnitFollow(edict_t const *, edict_t const *);
 void order_follow(edict_t *, edict_t *);
 void order_follow_resume(edict_t *);
 extern umove_t holdpos_move_stand;
 extern umove_t holdpos_move_stand_ready;
 void unit_stand(edict_t *);
 bool G_ActorHasSkill(edict_t const *, cstring_t);
+void G_RefreshSpellBooks(edict_t *);
 bool G_ActorAddSkill(edict_t *, uint32_t);
 bool G_ActorRemoveSkill(edict_t *, uint32_t);
 bool G_ActorSetSkillPermanent(edict_t *, uint32_t, bool);
@@ -4418,6 +4488,7 @@ void healing_spray_think(edict_t *);
 void cannibalize_think(edict_t *);
 void possession_two_think(edict_t *);
 void lsh_think(edict_t *);
+bool move_smartlocation(edict_t *, vec2_t const *);
 bool move_selectlocation(edict_t *, vec2_t const *);
 bool move_should_arrive(edict_t *, float);
 float move_settle_distance(edict_t *);
@@ -4483,6 +4554,7 @@ bool G_AddItemToSlotInternal(edict_t *unit, edict_t *item, uint32_t slot, bool p
 bool G_PickupItem(edict_t *unit, edict_t *item);
 bool G_TransferCarriedItem(edict_t *recipient, edict_t *item);
 bool G_OrderPickupItem(edict_t *unit, edict_t *item);
+bool G_UnitIsPickingUpItem(edict_t const *unit);
 bool G_DropItemAt(edict_t *unit, uint32_t slot, vec2_t const *position);
 bool G_DropItemAtScripted(edict_t *unit, uint32_t slot, vec2_t const *position);
 bool G_DropItem(edict_t *unit, uint32_t slot);

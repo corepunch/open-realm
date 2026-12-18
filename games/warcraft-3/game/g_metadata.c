@@ -213,6 +213,10 @@ static slkField_t const balance_schema[] = {
     { "regenMana",        offsetof(UnitBalance_t, manaRegen),       STB_SLK_FLOAT },
     { "def",              offsetof(UnitBalance_t, baseArmor),       STB_SLK_INT   },
     { "defUp",            offsetof(UnitBalance_t, armorPerUpgrade), STB_SLK_INT   },
+    /* Compact UnitBalance rows without the realdef preview used to spawn
+     * with zero armor. Decode def first; a supplied realdef (even zero)
+     * overwrites it in schema order. Hero stat rebuilds still use baseArmor. */
+    { "def",              offsetof(UnitBalance_t, armor),           STB_SLK_FLOAT },
     { "realdef",          offsetof(UnitBalance_t, armor),           STB_SLK_FLOAT },
     { "defType",          offsetof(UnitBalance_t, defenseType),     STB_SLK_STR   },
     { "spd",              offsetof(UnitBalance_t, speed),           STB_SLK_FLOAT },
@@ -510,6 +514,7 @@ static slkField_t const ability_schema[] = {
     BZ_AB_ROW("Data1", 0, AB_ID),
     BZ_AB_ROW("Data2", 1, AB_ID),
     BZ_AB_ROW("Data3", 2, AB_ID),
+    AB_F_LEVELS("DataA", dataAList, STB_SLK_STR),
     AB_ID_LEVELS("DataA", 0), AB_ID_LEVELS("DataB", 1), AB_ID_LEVELS("DataC", 2),
     AB_ID_LEVELS("DataD", 3), AB_ID_LEVELS("DataE", 4), AB_ID_LEVELS("DataF", 5),
     AB_ID_LEVELS("DataG", 6), AB_ID_LEVELS("DataH", 7), AB_ID_LEVELS("DataI", 8),
@@ -1882,6 +1887,10 @@ static void ApplyMapAbilityMod(mapAbilityOverride_t *override, unitModification_
     /* Named AbilityMetaData fields first — their dataPointer is often 0 and
      * must not be mistaken for DataA. */
     switch (mod->modID) {
+    case MAKEFOURCC('s','p','b','1'):
+        if (UnitModificationString(mod) && (slot = MapAbilityOverrideLevel(override, mod->level)))
+            slot->dataAList = (cstring_t)mod->data;
+        return;
     case MAKEFOURCC('a','l','e','v'):
         if (mod->type == mod_int) override->row.levels = (int32_t)*(uint32_t const *)mod->data;
         return;
@@ -2561,6 +2570,18 @@ static void NormalizeArmorTypes(void) {
         g_DestructableData[i].armor = G_NormalizeArmorType(g_DestructableData[i].armorSoundType, g_DestructableData[i].armor);
 }
 
+/* Optimized custom maps often omit the editor preview columns entirely.
+ * Normalize the source rows before applying map object modifications. */
+static void G_FillMissingUnitVitals(UnitBalance_t *row) {
+    bool loaded = game.constants.combatConstantsLoaded;
+    if (row->maxHealth == 0 && row->baseHealth > 0)
+        row->maxHealth = row->baseHealth + MAX(0, row->strength) *
+                         (loaded ? game.constants.strHitPointBonus : 25.0f);
+    if (row->maxMana == 0 && row->baseMana > 0)
+        row->maxMana = MAX(0, row->baseMana) + MAX(0, row->intelligence) *
+                       (loaded ? game.constants.intManaBonus : 15.0f);
+}
+
 void InitUnitData(void) {
     stbIniCache_t profile_ini = { 0 };
 
@@ -2592,6 +2613,7 @@ void InitUnitData(void) {
             NormalizeWeaponTargetMasks(g_UnitWeapons, g_UnitWeaponsCount);
         if (store->idx) FS_SLKBuildIndex(store->idx, *store->rows, *store->count, store->row_size);
     }
+    FOR_LOOP(i, g_UnitBalanceCount) G_FillMissingUnitVitals(g_UnitBalance + i);
     NormalizeArmorTypes();
     ability_data_generation++;
 }
@@ -2800,3 +2822,25 @@ cstring_t G_ObjectName(uint32_t objectId) {
     if (name && *name) return G_LevelString(name);
     return GetClassName(objectId);
 }
+
+#ifdef BZ_TESTS
+#include "shared/test.h"
+TEST(wc3_jungle, missing_preview_columns_use_base_vitals) {
+    UnitBalance_t row = { .baseHealth = 666, .baseMana = 90 };
+    G_FillMissingUnitVitals(&row);
+    T_FEQ(row.maxHealth, 666, 0.001f);
+    T_FEQ(row.maxMana, 90, 0.001f);
+    row.baseHealth = 30;
+    row.baseMana = 0;
+    G_FillMissingUnitVitals(&row);
+    T_FEQ(row.maxHealth, 666, 0.001f);
+    T_FEQ(row.maxMana, 90, 0.001f);
+}
+TEST(wc3_jungle, missing_balance_is_not_a_hero) {
+    edict_t unit = {0};
+    unitState_t state = {0}; unit.unit_state = &state;
+    G_RecomputeHeroStats(&unit);
+    T_FEQ(unit.health.max_value, 0, 0.001f);
+    T_NULL(unit.data.UnitBalance);
+}
+#endif

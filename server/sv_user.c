@@ -220,5 +220,12 @@ void SV_ExecuteUserCommand(sizeBuf_t *msg, client_t *client) {
     }
     /* Map restart can leave a stringcmd queued before playerinfo assigns the edict. */
     if (!client->edict) return;
+    /* The seventh token is a local pick through the viewer's own active
+     * unit. Never accept this hint from peers or across a level change.
+     * The game still validates both actors and all targeting state. */
+    if (argc == 7 && !strcmp(argv[0], "select") && !strcmp(argv[2], "touch") &&
+        !strcmp(argv[5], "over") &&
+        (client->state != cs_spawned || client->netchan.remote_address.type != NA_LOOPBACK))
+        return;
     ge->ClientCommand(client->edict, argc, argv);
 }

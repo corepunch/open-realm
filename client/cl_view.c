@@ -337,6 +337,11 @@ static void V_AddClientEntity(centity_t const *ent, bool debug_entities) {
     re.model = ent->current.model < MAX_MODELS
         ? cl.models[ent->current.model] : NULL;
     re.skin = cl.pics[ent->current.image];
+    /* Only the designated local stat may address this generic image binding. */
+    if (ent->current.stats[ENT_GAME_IMAGE_STAT] == UI_PLAYERSTAT_GAME_IMAGE) {
+        uint16_t const image = cl.playerstate.stats[UI_PLAYERSTAT_GAME_IMAGE];
+        if (image > 0 && image < MAX_IMAGES) re.game_image = cl.pics[image];
+    }
     if (ent->current.name) {
         uint32_t i = ent->current.name - 1;
         cstring_t cs = cl.configstrings[CS_GENERAL + i / ENT_NAMES_PER_CS];
@@ -437,6 +442,7 @@ static void V_AddClientEntity(centity_t const *ent, bool debug_entities) {
         /* model2 is a uint16_t and MAX_MODELS bounds the configstring lookup. */
         re.model = cl.models[ent->current.model2];
         re.skin = 0;
+        re.game_image = NULL;
         re.frame = 0;
         re.oldframe = 0;
         re.scale = 1;
@@ -967,6 +973,41 @@ static bool v_test_terrain(void) { return true; }
 static bool v_test_absolute(void) { return false; }
 static float v_test_exact(float x, float y) { (void)y; return x; }
 static float v_test_blurred(float x, float y) { (void)x; (void)y; return 50.0f; }
+
+TEST(client_entities, local_game_image_binding_is_bounded_and_preserves_skin) {
+    model_t model = { 0 };
+    centity_t cent = { .prev = { .number = 7, .model = 1 },
+        .current = { .number = 7, .model = 1, .image = 2 } };
+    model_t *saved_model = cl.models[1];
+    texture_t const *saved_skin = cl.pics[2], *saved_pic = cl.pics[514];
+    uint16_t const previous = cl.playerstate.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    int const saved_count = view_state.num_entities;
+    renderEntity_t const saved_entity = view_state.entities[0];
+    /* Opaque tokens: the client must transport the pointers without inspecting pixels. */
+    int token[2] = { 0 };
+    cl.models[1] = &model;
+    cl.pics[2] = (texture_t const *)&token[0];
+    cl.pics[514] = (texture_t const *)&token[1];
+    uint16_t const slots[] = { 514, 0, MAX_IMAGES, UINT16_MAX, 514, 514 };
+    uint8_t const stats[] = { UI_PLAYERSTAT_GAME_IMAGE, UI_PLAYERSTAT_GAME_IMAGE,
+        UI_PLAYERSTAT_GAME_IMAGE, UI_PLAYERSTAT_GAME_IMAGE, 0, UINT8_MAX };
+    bool ok = true;
+    FOR_LOOP(i, sizeof(slots)/sizeof(slots[0])) {
+        cl.playerstate.stats[UI_PLAYERSTAT_GAME_IMAGE] = slots[i];
+        cent.current.stats[ENT_GAME_IMAGE_STAT] = stats[i];
+        view_state.num_entities = 0;
+        V_AddClientEntity(&cent, false);
+        ok = ok && view_state.num_entities == 1 && view_state.entities[0].skin == cl.pics[2] &&
+             view_state.entities[0].game_image == (i == 0 ? cl.pics[514] : NULL);
+    }
+    view_state.entities[0] = saved_entity;
+    view_state.num_entities = saved_count;
+    cl.models[1] = saved_model;
+    cl.pics[2] = saved_skin;
+    cl.pics[514] = saved_pic;
+    cl.playerstate.stats[UI_PLAYERSTAT_GAME_IMAGE] = previous;
+    T_ASSERT(ok);
+}
 
 TEST(client_entities, effect_model_over_255_is_independent_of_model2_and_bounded) {
     model_t model = { 0 }, effect = { 0 }, attachment = { 0 };

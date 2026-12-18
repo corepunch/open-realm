@@ -31,6 +31,15 @@ uint32_t BlzCreateItemWithSkin(jass_t *j) {
 }
 uint32_t RemoveItem(jass_t *j) {
     edict_t *whichItem = jass_checkhandle(j, 1, "item");
+    item_t const *rec = G_ItemState(whichItem);
+    /* A script claiming an automatic pickup can retire that object before
+     * its queued use actions begin. A last manual charge has a carrier; it
+     * must not be mistaken for a ground pickup. Match while the handle is
+     * still live and cannot have been recycled by G_RemoveItem. */
+    if (rec && rec->pending_use_removal && !rec->pending_use_carrier &&
+        rec->pending_use_slot < 0 && whichItem->data.ItemData &&
+        whichItem->data.ItemData->powerup && !G_IsDeferredFree(whichItem))
+        jass_cancel_pending_powerup_uses(j, whichItem);
     if (whichItem) G_RemoveItem(whichItem);
     return 0;
 }
@@ -154,6 +163,12 @@ uint32_t GetManipulatedItem(jass_t *j) {
     return item && G_IsItem(item) ? jass_pushlighthandle(j, item, "item") : jass_pushnullhandle(j, "item");
 }
 uint32_t GetOrderTargetItem(jass_t *j) {
+    jassContext_t const *ctx = jass_getcontext(j);
+    edict_t *target = ctx->source;
+    if ((ctx->eventType == EVENT_UNIT_ISSUED_TARGET_ORDER ||
+         ctx->eventType == EVENT_PLAYER_UNIT_ISSUED_TARGET_ORDER) &&
+        target && target->inuse && G_IsItem(target))
+        return jass_pushlighthandle(j, target, "item");
     return jass_pushnullhandle(j, "item");
 }
 uint32_t GetFilterItem(jass_t *j) {
@@ -233,11 +248,21 @@ uint32_t IsItemPowerup(jass_t *j) {
     if (!data && whichItem) data = G_ItemData(whichItem->class_id);
     return jass_pushboolean(j, data && data->powerup);
 }
+/* Keep the shop's per-instance override precedence without requiring a
+ * carrier: pickup triggers also read still-live, just-consumed powerups. */
+uint32_t IsItemPawnable(jass_t *j) {
+    edict_t *whichItem = jass_checkhandle(j, 1, "item");
+    item_t const *rec = G_ItemState(whichItem);
+    if (!rec || G_IsDeferredFree(whichItem)) return jass_pushboolean(j, false);
+    if (rec->pawnable_set) return jass_pushboolean(j, rec->pawnable);
+    ItemData_t const *data = whichItem->data.ItemData ? whichItem->data.ItemData : G_ItemData(whichItem->class_id);
+    return jass_pushboolean(j, data && data->pawnable);
+}
 uint32_t SetItemPawnable(jass_t *j) {
     edict_t *whichItem = jass_checkhandle(j, 1, "item");
-    item_t *rec = G_GetItem(whichItem);
+    item_t *rec = G_ItemState(whichItem);
     bool flag = jass_checkboolean(j, 2);
-    if (whichItem) {
+    if (rec && !G_IsDeferredFree(whichItem)) {
         rec->pawnable_set = true;
         rec->pawnable = flag;
     }

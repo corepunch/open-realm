@@ -194,10 +194,18 @@ static void G_ActivateHeroShortcut(edict_t *clent, edict_t *hero) {
      * an isolated activation selects only; a second activation within 500 ms
      * centers the camera. Being already selected does not turn a later single
      * activation into an implicit camera jump. */
-    if (double_click)
-        G_CenterShortcutUnit(clent, hero);
-    else
-        G_SelectShortcutUnit(clent, hero);
+    /* An intervening selection invalidates a mobile second tap. Treat it as
+     * a new selection instead of centering on an unselected Hero (which
+     * could also clear a script-owned camera controller). */
+    if (double_click && G_HasTouchCameraHero(clent->client, hero) &&
+        G_GetMainSelectedUnit(clent->client) != hero)
+        double_click = false;
+    if (double_click) {
+        if (!G_ResumeTouchCamera(clent->client, hero))
+            G_CenterShortcutUnit(clent, hero);
+    } else if (G_SelectShortcutUnit(clent, hero)) {
+        G_ResumeTouchCamera(clent->client, hero);
+    }
 }
 
 void G_ActivateHeroButton(edict_t *clent, uint32_t number) {

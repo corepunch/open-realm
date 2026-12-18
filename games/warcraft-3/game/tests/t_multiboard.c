@@ -19,7 +19,7 @@ typedef struct {
     int32_t integral[TT_MAX_FIELDS];
     float real[TT_MAX_FIELDS];
     vec3_t position;
-    char text[32];
+    char text[128];
     uint32_t count, multicast_count;
     multicast_t multicast_to;
     vec3_t multicast_origin;
@@ -467,6 +467,22 @@ TEST(wc3_api, multiboard_natives_manage_cells_display_and_minimize) {
     currentplayer = saved;
 }
 
+TEST(wc3_api, custom_scoreboard_grows_without_losing_last_column) {
+    setup_test_world();
+    multiboard_t *board = G_AllocMultiboard();
+    T_ASSERT(board);
+    G_MultiboardSetRowCount(board, 12);
+    G_MultiboardSetColumnCount(board, 14);
+    multiboardItem_t *old = G_MultiboardGetItem(board, 11, 13);
+    T_ASSERT(old);
+    G_MultiboardSetColumnCount(board, 15);
+    T_ASSERT(G_MultiboardCell(board, 11, 14));
+    T_NULL(G_MultiboardCell(board, 11, 15));
+    T_ASSERT(G_MultiboardItemBoard(old) == board);
+    G_MultiboardReleaseItem(old);
+    G_FreeMultiboard(board);
+}
+
 TEST(wc3_api, multiboard_display_uses_client_slot_for_mapped_player) {
     multiboard_t *board;
     setup_test_world();
@@ -584,6 +600,82 @@ TEST(wc3_api, texttag_natives_store_unit_anchor_and_style) {
         "endfunction\n"));
     T_ASSERT(!level.texttags[1].inuse);
     currentplayer = saved;
+}
+
+TEST(wc3_api, texttag_rich_utf8_keeps_full_labels_and_complete_tokens) {
+    void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
+    void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    char pad[128], title[128], src[2048];
+    memset(pad, 'x', sizeof(pad) - 1);
+    pad[sizeof(pad) - 1] = '\0';
+    snprintf(title, sizeof(title), "|cFF102030文\n|cFF405060字\n|cFF708090%.69s尾", pad);
+    T_EQ(strlen(title), 110u);
+    snprintf(src, sizeof(src),
+        "function main takes nothing returns nothing\n"
+        "  local texttag t = CreateTextTag()\n"
+        "  call SetTextTagPos(t, 80., 64., 0.)\n"
+        "  call SetTextTagText(t, \"%s\", 0.0276)\n"
+        "  call SetTextTagText(CreateTextTag(), \"%.124s尾\", 0.024)\n"
+        "  call SetTextTagText(CreateTextTag(), \"%.125s尾\", 0.024)\n"
+        "  call SetTextTagText(CreateTextTag(), \"%.119s|cFF00FFFF字\", 0.024)\n"
+        "  call SetTextTagText(CreateTextTag(), \"%.126s|R字\", 0.024)\n"
+        "  call SetTextTagText(CreateTextTag(), \"%.117s|CFF00FFFF字\", 0.024)\n"
+        "endfunction\n", title, pad, pad, pad, pad, pad);
+    setup_test_world();
+    memset(&texttag_capture, 0, sizeof(texttag_capture));
+    gi.Write = texttag_capture_write;
+    gi.multicast = texttag_capture_multicast;
+    game_test_media.FontIndex = texttag_capture_font;
+    T_ASSERT(run_test_jass(src));
+    gi.Write = saved_write;
+    gi.multicast = saved_multicast;
+    game_test_media.FontIndex = saved_font;
+    T_STREQ(level.texttags[0].text, title);
+    T_EQ(texttag_capture.count, 17u);
+    T_EQ(texttag_capture.types[9], PF_STRING);
+    T_STREQ(texttag_capture.text, title);
+    T_EQ(strlen(level.texttags[1].text), 127u);
+    T_ASSERT(strstr(level.texttags[1].text, "尾"));
+    T_EQ(strlen(level.texttags[2].text), 125u);
+    T_EQ(strlen(level.texttags[3].text), 119u);
+    T_EQ(strlen(level.texttags[4].text), 126u);
+    T_EQ(strlen(level.texttags[5].text), 127u);
+    T_ASSERT(strstr(level.texttags[5].text, "|CFF00FFFF"));
+}
+
+TEST(wc3_api, texttag_jass_newlines_decode_once) {
+    /* Each JASS literal has its own quoting layer below the C literal.
+     * A source newline, literal slash-n, and a constructed slash-n differ. */
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function Label takes string s returns nothing\n"
+        "  call SetTextTagText(CreateTextTag(), s, 0.025)\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local string newline = \"a\\nb\"\n"
+        "  local string slash = \"\\\\\"\n"
+        "  call Label(\"|cFF0099FF甲\\n乙|r\\n丙\")\n"
+        "  call Label(\"units\\\\nightelf\\\\Hero.mdl\")\n"
+        "  call Label(\"a\\\\nb\")\n"
+        "  call Label(slash + \"n\")\n"
+        "  call Label(\"a\\\\\\nb\")\n"
+        "  call Label(\"a\\\\\\\\nb\" + \":\")\n"
+        "  call Label(\"a\nb|nc|Nd\")\n"
+        "  call Label(newline + I2S(StringLength(newline)))\n"
+        "  call Label(\"x\\qy\")\n"
+        "  call DisplayTimedTextToPlayer(Player(0), 0., 0., 2., \"a\\nb|nunits\\\\nightelf\")\n"
+        "endfunction\n"));
+    T_STREQ(level.texttags[0].text, "|cFF0099FF甲\n乙|r\n丙");
+    T_STREQ(level.texttags[1].text, "units\\nightelf\\Hero.mdl");
+    T_STREQ(level.texttags[2].text, "a\\nb");
+    T_STREQ(level.texttags[3].text, "\\n");
+    T_STREQ(level.texttags[4].text, "a\\\nb");
+    T_STREQ(level.texttags[5].text, "a\\\\nb:");
+    T_STREQ(level.texttags[6].text, "a\nb|nc|Nd");
+    T_STREQ(level.texttags[7].text, "a\nb3");
+    T_STREQ(level.texttags[8].text, "x\\qy");
+    T_STREQ(game.clients[0].message.text, "a\nb|nunits\\nightelf");
 }
 
 TEST(wc3_api, texttag_world_position_replaces_unit_anchor) {
@@ -742,5 +834,32 @@ TEST(wc3_api, texttag_updates_and_removal_match_client_wire_contract) {
     game_test_media.FontIndex = saved_font;
     game.max_clients = saved_max_clients;
     game.clients[0].ps.number = saved_player_number;
+}
+#endif
+
+#ifdef BZ_TESTS
+TEST(wc3_jungle, timed_text_releases_server_slot) {
+    void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
+    void (*saved_multicast)(vec3_t const *, multicast_t) = gi.multicast;
+    setup_test_world();
+    gi.Write = texttag_capture_write;
+    gi.multicast = texttag_capture_multicast;
+    memset(&texttag_capture, 0, sizeof(texttag_capture));
+    texttag_t *permanent = G_AllocTextTag(), *temp = G_AllocTextTag();
+    permanent->lifespan = temp->lifespan = 2.0f * FRAMETIME / 1000.0f;
+    temp->permanent = false;
+    uint32_t generation = temp->generation;
+    G_AgeTextTags();
+    T_EQ(temp->inuse, true);
+    G_AgeTextTags();
+    T_EQ(temp->inuse, false);
+    T_EQ(texttag_capture.multicast_count, 1);
+    T_EQ(permanent->inuse, true);
+    T_EQ(G_AllocTextTag() == temp, true);
+    T_EQ(temp->generation, generation + 1);
+    G_FreeTextTag(temp);
+    G_FreeTextTag(permanent);
+    gi.Write = saved_write;
+    gi.multicast = saved_multicast;
 }
 #endif

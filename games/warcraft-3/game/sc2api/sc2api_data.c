@@ -56,7 +56,7 @@ bool WC3_SC2API_FillUnitTypeData(uint32_t unit_type, wc3Sc2UnitTypeData_t *out) 
     out->movement_speed = WC3_SC2API_WorldToBoardDistance(MAX(0.0f, balance->speed));
     out->armor = balance->armor;
     out->is_structure = G_UnitIsBuilding(unit_type);
-    out->is_heroic = balance->strength > 0 || balance->agility > 0 || balance->intelligence > 0;
+    out->is_heroic = G_BalanceIsHero(balance);
     out->has_ability_id = true;
     if (weapons) {
         if (weapons->attacksEnabled & 1) sc2api_append_weapon(out, &weapons->attack1);

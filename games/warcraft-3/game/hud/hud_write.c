@@ -257,12 +257,8 @@ cstring_t UI_FormatMessageText(cstring_t text) {
             p += 3;
             continue;
         }
-        /* JASS strings carry a literal backslash-n; the message layer expects a line break. */
-        if (p[0] == '\\' && p[1] == 'n') {
-            UI_AppendMessageText(temp, sizeof(temp), "\n");
-            p += 2;
-            continue;
-        }
+        /* JASS decoded source escapes before this message became data.
+         * A remaining slash before n is literal, including in asset paths. */
         {
             size_t const used = strlen(temp);
             temp[used] = *p++;
@@ -621,12 +617,12 @@ void UI_UpdateCursorPresentation(gameClient_t *client) {
     } else client->cursor_missing_reported = false;
     client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = WC3_POINTER_IDLE;
     client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE] = 0;
-    client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = 0;
+    client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = G_TouchFocusFixed(client) ? CURSOR_INPUT_FIXED_FOCUS : 0;
     if (client->cursor_signal) {
         client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE] = G_SignalColorImage(client);
         if (client->ps.stats[UI_PLAYERSTAT_CURSOR_IMAGE]) {
             client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = WC3_POINTER_SIGNALING;
-            client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_MINIMAP_POINT;
+            client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] |= CURSOR_INPUT_MINIMAP_POINT;
             return;
         }
         /* Failed skin resolution already diagnosed; cancel the unusable overlay
@@ -643,6 +639,6 @@ void UI_UpdateCursorPresentation(gameClient_t *client) {
     } else if (client->menu.on_entity_selected || client->menu.on_location_selected) {
         client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION] = WC3_POINTER_TARGETING;
         if (client->menu.on_location_selected && !client->menu.on_entity_selected)
-            client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+            client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] |= CURSOR_INPUT_LOCATION_POINT;
     }
 }

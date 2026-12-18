@@ -1,5 +1,6 @@
 #include <stdarg.h>
 #include <ctype.h>
+#include <float.h>
 #include <stdlib.h>
 
 #include "g_local.h"
@@ -159,6 +160,17 @@ static bool G_SelectionListContains(edict_t *const *selection, uint32_t count, e
     return false;
 }
 
+/* The actor of a selection is the player clicking, not the owner
+ * of the clicked unit. Keep the unit as GetTriggerUnit() and provide
+ * the independent, one-based player override used by the event VM. */
+static void G_PublishSelectionFor(gameClient_t *client, edict_t *unit, bool selected) {
+    if (!client || !unit || client->ps.number >= MAX_PLAYERS) return;
+    gameEvent_t *e = G_PublishEvent(unit, selected ? EVENT_PLAYER_UNIT_SELECTED : EVENT_PLAYER_UNIT_DESELECTED);
+    if (e) e->dialog_player = client->ps.number + 1;
+    e = G_PublishEvent(unit, selected ? EVENT_UNIT_SELECTED : EVENT_UNIT_DESELECTED);
+    if (e) e->dialog_player = client->ps.number + 1;
+}
+
 static void G_PublishSelectionDelta(gameClient_t *client,
                                     edict_t *const *old_selection,
                                     uint32_t old_count) {
@@ -176,8 +188,7 @@ static void G_PublishSelectionDelta(gameClient_t *client,
                     "WC3_QUEST_SELECT publish event=DESELECTED player=%u unit=%u id=%s\n",
                     (unsigned)client->ps.number, (unsigned)ent->s.number, rawcode);
             }
-            G_PublishEvent(ent, EVENT_PLAYER_UNIT_DESELECTED);
-            G_PublishEvent(ent, EVENT_UNIT_DESELECTED);
+            G_PublishSelectionFor(client, ent, false);
         }
     }
 
@@ -190,8 +201,7 @@ static void G_PublishSelectionDelta(gameClient_t *client,
                     "WC3_QUEST_SELECT publish event=SELECTED player=%u unit=%u id=%s\n",
                     (unsigned)client->ps.number, (unsigned)ent->s.number, rawcode);
             }
-            G_PublishEvent(ent, EVENT_PLAYER_UNIT_SELECTED);
-            G_PublishEvent(ent, EVENT_UNIT_SELECTED);
+            G_PublishSelectionFor(client, ent, true);
         }
     }
 }
@@ -261,6 +271,7 @@ bool G_FocusSelectedUnit(gameClient_t *client, edict_t *ent) {
 
     if (!focus || !G_IsEntitySelected(client, ent)) return false;
     *focus = ent->s.number;
+    G_BindTouchCameraFocus(client, ent);
     return true;
 }
 
@@ -507,6 +518,13 @@ void G_UpdateClientSelections(void) {
                 G_PublishEvent(ent, EVENT_UNIT_DESELECTED);
                 changed = true;
             }
+        }
+        /* Consume the existing focus after collisions and fog; do not
+         * change selection order or scan the world to find a new subject. */
+        if (client->connected) {
+            uint32_t const *focus = G_SelectionFocusSlot(client);
+            G_UpdateTouchCamera(client, count && focus && *focus && *focus < globals.num_edicts
+                                ? g_edicts + *focus : NULL);
         }
         if (!changed && !client->selection_dirty) {
             continue;
@@ -1214,7 +1232,7 @@ CLIENTCOMMAND(SmartPoint) {
     if (non_rally) {
         bool const old_queued = client->menu.order_queued;
         client->menu.order_queued = queued;
-        if (move_selectlocation(clent, &loc)) issued = true;
+        if (move_smartlocation(clent, &loc)) issued = true;
         client->menu.order_queued = old_queued;
     }
     if (rally || issued) {
@@ -3083,6 +3101,7 @@ static edict_t *G_PortraitCameraUnit(edict_t *clent, uint32_t argc, cstring_t ar
 static void CMD_PortraitCameraDown(edict_t *clent, uint32_t argc, cstring_t argv[]) {
     edict_t *target = G_PortraitCameraUnit(clent, argc, argv);
     if (!target || clent->client->no_control || clent->client->camera.target_controller) return;
+    if (G_ResumeTouchCamera(clent->client, target)) return;
     G_ClientSetCameraPosition(clent, &target->s.origin2);
     clent->client->camera.target_controller = target;
     clent->client->camera.target_offset = (vec2_t){ 0, 0 };
@@ -3222,6 +3241,8 @@ static void CMD_PortraitCameraUp(edict_t *clent, uint32_t argc, cstring_t argv[]
     if (!clent || !clent->client || argc < 2 || !G_DebugIsNumber(argv[1])) return;
     number = (uint32_t)atoi(argv[1]);
     if (number >= globals.num_edicts || clent->client->camera.target_controller != &globals.edicts[number]) return;
+    /* A touch shortcut never installed this controller; a script owns it. */
+    if (G_ResumeTouchCamera(clent->client, &globals.edicts[number])) return;
     G_ClearCameraTarget(clent->client, "CMD_PortraitCameraUp");
 }
 
@@ -3586,6 +3607,179 @@ clientCommand_t clientCommands[] = {
     { NULL }
 };
 
+/* The optional direct-tap hint never grants control. Resolve it after signal
+ * handling against the live selection, not a potentially older HUD snapshot.
+ * Explicit card, spell, item and build targets keep the normal left click. */
+static bool G_TouchWorldItem(gameClient_t *client, edict_t *target, item_t const *item) {
+    return item && item->in_world && !item->carrier && !(target->s.renderfx & RF_HIDDEN) &&
+           !(target->svflags & SVF_NOCLIENT) && G_FowPlayerCanHoverEntity(client->ps.number, target);
+}
+
+static bool G_TouchCoordinate(cstring_t text) {
+    char *end = NULL;
+    if (!text || !*text) return false;
+    long long const value = strtoll(text, &end, 10);
+    return end != text && !*end && value >= INT32_MIN && value <= INT32_MAX;
+}
+
+/* Follow the same concrete-before-alias lookup as S_UnitIssuedTargetOrder.
+ * Do not probe Smart by issuing a target command: it can immediately spend
+ * mana or change the order queue. A temporarily unusable tree skill also
+ * keeps the original entity click rather than silently issuing movement. */
+static bool G_TouchTreeOrderOwner(uint32_t code) {
+    abilityitem_t const item = S_AbilityItem(code);
+    if (!item.ability) return false;
+    abilityProc_t const proc = item.ability->proc;
+    return proc == CAbilityGrabTree || proc == CAbilityEatTree || proc == CAbilityWispHarvest ||
+        proc == CAbilityHarvest || proc == CAbilityHarvestLumber;
+}
+
+static bool G_TouchHasTreeOrder(edict_t const *unit) {
+    if (unit->data.UnitAbilities && unit->data.UnitAbilities->abilList) {
+        PARSE_LIST(unit->data.UnitAbilities->abilList, token, parse_segment) {
+            uint32_t code;
+            if (strlen(token) != 4) continue;
+            memcpy(&code, token, sizeof(code));
+            if (G_TouchTreeOrderOwner(code) && G_ActorHasSkill(unit, token)) return true;
+        }
+    }
+    if (!unit->unit_state) return false;
+    FOR_LOOP(i, ARRAY_COUNT(unit->unit_state->overrides.added))
+        if (G_TouchTreeOrderOwner(unit->unit_state->overrides.added[i])) return true;
+    FOR_LOOP(i, MAX_HERO_ABILITIES) {
+        heroability_t const *rank = unit->unit_state->ranks + i;
+        if (rank->level && G_TouchTreeOrderOwner(rank->code)) return true;
+    }
+    return false;
+}
+
+/* A tree canopy can occlude the terrain trace well away from the trunk.
+ * Only a plain five-token tap with a real, visible tree and a single
+ * non-harvester can reuse that trace. Never generalize a failed unit hit
+ * (including a hidden enemy) into a movement command. */
+static bool G_TouchTreeCanopy(edict_t *ent, cstring_t argv[]) {
+    gameClient_t *client = ent ? ent->client : NULL;
+    uint32_t number;
+    if (!client || client->no_control || G_TargetModeActive(client) ||
+        client->menu.dragged_item || client->menu.build_project || S_SpellEntityTargetMode(ent) ||
+        !G_ParseEntityNumber(argv[1], &number)) return false;
+
+    edict_t *tree = &globals.edicts[number];
+    if (!tree->inuse || G_IsDeferredFree(tree) || !(tree->svflags & SVF_STATIC_SCENERY) ||
+        (tree->svflags & (SVF_MONSTER | SVF_DEADMONSTER | SVF_NOCLIENT)) ||
+        (tree->s.flags & (EF_UNIT | EF_GROUND_SURFACE)) || tree->targtype != TARG_TREE ||
+        !tree->data.DestructableData || tree->data.DestructableData->selectable ||
+        tree->data.DestructableData->walkable || G_ItemState(tree)) return false;
+    destructable_t const *dstr = G_GetDestructable(tree);
+    if (!dstr || !dstr->placement_solid || !dstr->pathing_active || !tree->pathtex ||
+        !G_DestructableIsAttackable(tree) || !G_FowPlayerCanHoverEntity(client->ps.number, tree))
+        return false;
+
+    vec2_t const point = { atoi(argv[3]), atoi(argv[4]) };
+    box2_t const world = CM_GetWorldBounds();
+    if (point.x < world.min.x || point.x >= world.max.x ||
+        point.y < world.min.y || point.y >= world.max.y ||
+        !G_FowPointIsVisible(client->ps.number, &point) ||
+        !G_FowPointIsVisible(client->ps.number, &tree->s.origin2) ||
+        Vector2_distance(&point, &tree->s.origin2) <= tree->s.radius) return false;
+    float const distance = CM_DistanceToPathingFootprint(tree, &point);
+    if (!(distance > 0 && distance < FLT_MAX)) return false;
+
+    edict_t *unit = G_GetMainControllableUnit(client);
+    if (!unit || G_UnitIsStructure(unit)) return false;
+    FOR_SELECTED_UNITS(client, selected) if (selected != unit) return false;
+    return !G_TouchHasTreeOrder(unit) && !S_HarvestCanLumber(unit) && !S_WispHarvestCanLumber(unit);
+}
+
+static cstring_t G_TouchOrderCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
+    bool const point = argc == 4 && !strcmp(argv[0], "point");
+    gameClient_t *client = ent ? ent->client : NULL;
+    uint32_t number;
+
+    if ((!point && !(argc == 3 && !strcmp(argv[0], "select"))) ||
+        strcmp(argv[argc - 1], "touch") || !client || client->no_control ||
+        G_TargetModeActive(client) || client->menu.dragged_item || client->menu.build_project ||
+        S_SpellEntityTargetMode(ent)) return argv[0];
+
+    edict_t *unit = G_GetMainControllableUnit(client);
+    if (!unit || G_UnitIsStructure(unit)) return argv[0];
+    if (point) return "smartpoint";
+    if (!G_ParseEntityNumber(argv[1], &number)) return argv[0];
+
+    edict_t *target = &globals.edicts[number];
+    item_t const *item = G_ItemState(target);
+    if (item) return G_TouchWorldItem(client, target, item) ? "smart" : argv[0];
+    /* Neutral Passive includes public shops and scripted selection actors.
+     * Only selectable enemies are candidates for Smart's attack handling. */
+    if (target->s.player != PLAYER_NEUTRAL_PASSIVE &&
+        G_UnitCanBeSelected(client, target) && !G_UnitHasFlag(target, UNIT_FLAG_INVULNERABLE) &&
+        G_SelectionRelation(client->ps.number, target) == SELECT_RELATION_ENEMY)
+        return "smart";
+    return argv[0];
+}
+
+/* An out-of-range spell, including an item cast, walks via an ordinary
+ * Move. Match its live owner incarnation and goal just as the spell does;
+ * a spell projectile already in flight is not a pending order. */
+static bool G_TouchApproachingSpell(edict_t *hero) {
+    if (!hero->goalentity || !move_is_active_order_walk(hero)) return false;
+    FILTER_EDICTS(thinker, thinker->inuse && thinker->owner == hero &&
+                  thinker->think == S_SpellTargetApproachThink) {
+        if (thinker->goalentity == hero->goalentity && S_SpellChannelOwner(thinker) == hero)
+            return true;
+    }
+    return false;
+}
+
+/* A second model hit is a hint, never authority to replace a cursor, make
+ * a selection, or issue a ground order. Keep the original hit unless this
+ * is a redundant tap on the sole mobile hero and Smart can attack. */
+static bool G_TouchOverlapAttack(edict_t *ent, uint32_t first, uint32_t second) {
+    gameClient_t *client = ent ? ent->client : NULL;
+    if (!client || !client->connected || client->no_control || client->no_ui ||
+        client->ps.client_ui_state != CLIENT_UI_GAME || client->modal_flags ||
+        level.script_paused || level.modal_paused || level.quest_paused ||
+        G_TouchFocusFixed(client) || client->camera.target_controller || client->camera.pan.active ||
+        G_TargetModeActive(client) || client->menu.cmdbutton || client->menu.build_project ||
+        client->menu.dragged_item || client->menu.ability_item || client->menu.ability_code ||
+        client->menu.order_queued || client->menu.order_queue_chained ||
+        S_SpellEntityTargetMode(ent) || first == second) return false;
+
+    edict_t *hero = &globals.edicts[first], *target = &globals.edicts[second];
+    if (client->ps.number >= MAX_PLAYERS || hero->s.player != client->ps.number ||
+        (hero->svflags & SVF_NOCLIENT) || G_IsDeferredFree(hero) || !G_UnitCanBeSelected(client, hero) ||
+        !G_UnitShowsHeroShortcut(client, hero) || hero->data.UnitUI->hideHeroMinimap ||
+        !G_IsEntitySelected(client, hero) || G_GetMainControllableUnit(client) != hero ||
+        G_UnitIsStructure(hero) || G_IsItemShop(hero) || G_IsUnitShop(hero) ||
+        G_UnitHasFlag(hero, UNIT_FLAG_PAUSED) || G_UnitHasFlag(hero, UNIT_FLAG_SCRIPT_PAUSED) ||
+        !(hero->data.UnitBalance->speed > 0) || !S_UnitCanTranslate(hero) ||
+        S_GoldMineWorkerIsInside(hero) || !hero->orders || hero->orders->build_project ||
+        hero->orders->item_drop || (hero->goalentity && G_IsItem(hero->goalentity)) ||
+        G_UnitQueuedOrderCount(hero) || S_SpellIsChanneling(hero)) return false;
+    FOR_SELECTED_UNITS(client, selected) if (selected != hero) return false;
+
+    /* Keep the inactive-player exception in unit_smart_target_is_enemy:
+     * otherwise Smart may follow instead of attacking. */
+    uint32_t const owner = target->s.player;
+    if (owner >= MAX_PLAYERS || owner == PLAYER_NEUTRAL_PASSIVE ||
+        (owner < PLAYER_NEUTRAL_AGGRESSIVE && level.mapinfo &&
+         level.mapinfo->players[owner].playerType == kPlayerTypeNone) ||
+        (target->svflags & SVF_NOCLIENT) || (target->s.renderfx & RF_HIDDEN) ||
+        G_IsDeferredFree(target) || !G_UnitCanBeSelected(client, target) ||
+        G_UnitIsStructure(target) || G_IsItem(target) || G_IsDestructable(target) ||
+        G_IsItemShop(target) || G_IsUnitShop(target) || S_UnitInvulnerable(target) ||
+        G_SelectionRelation(client->ps.number, target) != SELECT_RELATION_ENEMY ||
+        S_UnitIsInvisibleToPlayer(target, client->ps.number) || !S_AttackCanTarget(hero, target))
+        return false;
+    return !G_TouchApproachingSpell(hero);
+}
+
+static bool G_TouchHitNumber(cstring_t text, uint32_t *number) {
+    if (!text || !*text) return false;
+    for (cstring_t p = text; *p; p++) if (*p < '0' || *p > '9') return false;
+    return G_ParseEntityNumber(text, number) && *number != 0;
+}
+
 void G_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     /* Completed single-player gameplay has no valid simulation commands.
      * Leave score-window interactions on the normal validated game-owned
@@ -3608,8 +3802,49 @@ void G_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             G_FlushPausedScoreTransition();
         return;
     }
+    /* A tap over a model may arrive before the client learns it needs a
+     * point. Explicit point-only callbacks take precedence over ordinary
+     * canopy taps. Never expose XY as extra entity IDs or queue flags. */
+    cstring_t touch_point[4], touch_hit[3];
+    if (argc >= 3 && !strcmp(argv[0], "select") && !strcmp(argv[2], "touch")) {
+        gameClient_t *client = ent ? ent->client : NULL;
+        uint32_t first = 0, second = 0;
+        if (argc == 7) {
+            if (!argv[5] || strcmp(argv[5], "over") || !G_TouchHitNumber(argv[1], &first) ||
+                !G_TouchHitNumber(argv[6], &second)) return;
+            argc = 5; /* never expose the hint as extra selection IDs or queue flags */
+        }
+        if (argc != 3 && (argc != 5 || !G_TouchCoordinate(argv[3]) || !G_TouchCoordinate(argv[4])))
+            return;
+        bool const point_only = client && client->menu.on_location_selected && !client->menu.on_entity_selected &&
+            !client->menu.dragged_item && !client->menu.build_project && !S_SpellEntityTargetMode(ent);
+        bool const canopy = !point_only && argc == 5 && G_TouchTreeCanopy(ent, argv);
+        if (point_only) {
+            uint32_t number;
+            if (argc != 5 || client->no_control || !G_GetMainControllableUnit(client) ||
+                !G_ParseEntityNumber(argv[1], &number)) return;
+            edict_t *target = &globals.edicts[number];
+            if (!target->inuse || G_IsDeferredFree(target) || (target->svflags & SVF_NOCLIENT) ||
+                (!G_UnitCanBeSelected(client, target) &&
+                 !G_TouchWorldItem(client, target, G_ItemState(target)))) return;
+        }
+        if (point_only || canopy) {
+            touch_point[0] = "point";
+            touch_point[1] = argv[3];
+            touch_point[2] = argv[4];
+            touch_point[3] = "touch";
+            argv = touch_point;
+        } else if (second && G_TouchOverlapAttack(ent, first, second)) {
+            touch_hit[0] = argv[0];
+            touch_hit[1] = argv[6];
+            touch_hit[2] = argv[2];
+            argv = touch_hit;
+        }
+        argc = canopy ? 4 : 3;
+    }
+    cstring_t const command = G_TouchOrderCommand(ent, argc, argv);
     for (clientCommand_t const *cmd = clientCommands; cmd->name; cmd++) {
-        if (!strcmp(cmd->name, argv[0])) {
+        if (!strcmp(cmd->name, command)) {
             uint32_t const player = ent && ent->client ? ent->client->ps.number : MAX_PLAYERS;
             cmd->func(ent, argc, argv);
             /* Load/leave commands may replace client storage; resolve the live

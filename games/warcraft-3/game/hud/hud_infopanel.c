@@ -1517,7 +1517,7 @@ void UI_WriteSingleInfo(edict_t *ent, gameClient_t *viewer) {
         ? ent->unit_state->proper_name
         : G_LevelString(G_UnitProfile(ent->class_id)->properNames);
     cstring_t unit_name = G_UnitName(ent->class_id);
-    bool const is_hero = balance->strength > 0 || balance->agility > 0 || balance->intelligence > 0;
+    bool const is_hero = G_BalanceIsHero(balance);
     uint32_t level = is_hero && ent->unit_state->hero.level > 0 ? ent->unit_state->hero.level
                                                  : MAX(1, balance->level);
     int32_t dice = ent->unit_state->attack1.numberOfDice;
@@ -1718,6 +1718,25 @@ static uint32_t SelectedUnits(gameClient_t *client, edict_t * *out, uint32_t max
     return G_GetOrderedSelectedUnits(client, out, max_out);
 }
 
+/* Shop stock has no fixed cells: G_GetShopButtons packs it in row order.
+ * On a mobile vendor those same cells may already be authored unit commands.
+ * Keep the unit layout and fill its holes in stock order, including disabled
+ * offers (which still draw a button). Both lists share the 4 x 3 limit. */
+static void UI_PlaceShopStock(gameCommandButton_t *buttons, uint8_t stock, uint8_t count) {
+    bool occupied[12] = {false};
+    uint8_t next = 0;
+    for (uint8_t i = stock; i < count; ++i) {
+        if (buttons[i].x < 4 && buttons[i].y < 3)
+            occupied[buttons[i].y * 4 + buttons[i].x] = true;
+    }
+    for (uint8_t cell = 0; cell < 12 && next < stock; ++cell) {
+        if (occupied[cell]) continue;
+        buttons[next].x = cell % 4;
+        buttons[next].y = cell / 4;
+        ++next;
+    }
+}
+
 void Get_Commands_f(edict_t *ent) {
     edict_t *selected = ent && ent->client ? G_GetMainSelectedUnit(ent->client) : NULL;
     gameClient_t *previous_ui_client;
@@ -1766,6 +1785,7 @@ void Get_Commands_f(edict_t *ent) {
             buttons[count] = unit_buttons[i];
             count++;
         }
+        if (shop_count && unit_count) UI_PlaceShopStock(buttons, shop_count, count);
     } else {
         count = G_GetCommandButtons(selected, buttons, 12);
     }
@@ -1960,12 +1980,66 @@ static void WriteInventoryTitle(void) {
     frame.flags.type = FT_STRING;
     frame.text = UI_GetString("INVENTORY");
     frame.color = MAKE(color32_t, 252, 222, 18, 255);
-    label.font = GI_FontIndex(&gi, "Fonts\\FRIZQT__.TTF", 11);
+    label.font = GI_FontIndex(&gi, Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), 11);
     label.textalignx = FONT_JUSTIFYCENTER;
     label.textaligny = FONT_JUSTIFYMIDDLE;
     UI_SetFrameRect(&frame, 0.516f, 0.4684375f, 0.071f, 0.01125f);
     UI_WriteProxyFrame(&frame, &label, sizeof(label));
 }
+
+#ifdef BZ_TESTS
+static int inventory_title_test_font(cstring_t name, uint32_t size) {
+    if (!name || size != 11) return 0;
+    if (!strcmp(name, "Fonts\\FRIZQT__.TTF")) return 1;
+    if (!strcmp(name, "Fonts\\Locale.ttf")) return 2;
+    if (!strcmp(name, "Fonts\\Override.ttf")) return 3;
+    return 0;
+}
+
+static int inventory_title_wire_font;
+static void inventory_title_test_write(pfWriteType_t type, void const *value) {
+    uiFrame_t const *frame = value;
+    if (type != PF_UIFRAME || !frame || frame->flags.type != FT_STRING ||
+        !frame->text || strcmp(frame->text, UI_GetString("INVENTORY")) ||
+        !frame->buffer.data || frame->buffer.size != sizeof(uiLabel_t)) return;
+    inventory_title_wire_font = ((uiLabel_t const *)frame->buffer.data)->font;
+}
+
+TEST(wc3_info_panel, inventory_title_uses_localized_master_font) {
+    int (*saved_font)(cstring_t, uint32_t) = game_test_media.FontIndex;
+    void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
+    stbIniCache_t theme = game.config.theme, skin = game.config.map_skin;
+    uint32_t number = ui_next_frame_number;
+    bool window = ui_window_writing;
+
+    game.config.theme = (stbIniCache_t){0};
+    game.config.map_skin = (stbIniCache_t){0};
+    game_test_media.FontIndex = inventory_title_test_font;
+    gi.Write = inventory_title_test_write;
+    ui_window_writing = false;
+
+    inventory_title_wire_font = 0;
+    WriteInventoryTitle();
+    T_EQ(inventory_title_wire_font, 1);
+    T_ASSERT(Stb_IniCacheLoadBuffer(&game.config.theme, "[Default]\nMasterFont=Fonts\\Locale.ttf\n"));
+    inventory_title_wire_font = 0;
+    WriteInventoryTitle();
+    T_EQ(inventory_title_wire_font, 2);
+    T_ASSERT(Stb_IniCacheLoadBuffer(&game.config.map_skin, "[CustomSkin]\nMasterFont=Fonts\\Override.ttf\n"));
+    inventory_title_wire_font = 0;
+    WriteInventoryTitle();
+    T_EQ(inventory_title_wire_font, 3);
+
+    Stb_IniCacheFree(&game.config.map_skin);
+    Stb_IniCacheFree(&game.config.theme);
+    game.config.theme = theme;
+    game.config.map_skin = skin;
+    ui_next_frame_number = number;
+    ui_window_writing = window;
+    gi.Write = saved_write;
+    game_test_media.FontIndex = saved_font;
+}
+#endif
 
 static void WriteInventory(edict_t *player, edict_t *ent, bool disabled) {
     gameInventoryItem_t items[MAX_INVENTORY];

@@ -140,6 +140,10 @@ void SV_BuildClientFrame(client_t *client) {
 #endif
 
     frame->ps = clent->client->ps;
+    /* The game can identify a sole viewer, but only the transport knows
+     * whether it is local. Strip the local hint before caching any delta. */
+    if (client->netchan.remote_address.type != NA_LOOPBACK)
+        frame->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS] &= ~CURSOR_INPUT_FIXED_FOCUS;
     frame->num_entities = 0;
     frame->framenum = sv.framenum;
     frame->valid = true;

@@ -8,10 +8,10 @@ extern player_t *currentplayer;
 
 static gameClient_t *G_CurrentCameraClient(cstring_t func) {
     (void)func;
-    if (!currentplayer) {
-        return NULL;
-    }
-    return G_GetPlayerClientByNumber(PLAYER_NUM(currentplayer));
+    /* A one-viewer local branch does not fan out the coroutine. Address
+     * the same mapped viewer as GetLocalPlayer, not an assumed slot 0. */
+    player_t *viewer = currentplayer ? currentplayer : G_SingleViewer();
+    return viewer ? G_GetPlayerClientByNumber(PLAYER_NUM(viewer)) : NULL;
 }
 
 static float G_CameraHorizontalToVerticalFov(float horizontal) {

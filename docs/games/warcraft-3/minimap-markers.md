@@ -172,8 +172,11 @@ colour.
 `UI_PLAYERSTAT_GAME_VARIANT`). `currentplayer` calls affect only that player's
 value; calls outside a local-player context update all clients. Values are
 clamped to the three WC3 states `0..2`. State `2` currently has the same minimap
-result as state `1`; retail's separate world-model recolouring for state `2` is
-not implemented by this marker work.
+result as state 1. In world views only, state 2 also maps normal player
+units' MDX TeamColor/TeamGlow layers through [TeamColorFilter]. Owners,
+player stats, ordinary tint, fog and the other two modes are unchanged.
+The renderer reads per-field map overrides before the base tables; a
+missing or invalid index preserves the authored slot.
 
 `Get/SetCreepCampFilterState` remains the pre-existing placeholder state. It is
 not moved into the minimap presentation stat because creep-camp aggregate
@@ -207,6 +210,23 @@ retail captures may refine them later without changing the snapshot contract.
 visual regression found during comparison: self contacts must stay white instead
 of using the local player's team colour.
 
+## Map-authored alternate art
+
+The two classic natives affect existing contacts; they do not create pings
+or independent icons. SetAltMinimapIcon registers a nonempty map asset by
+name for the active viewer (or everyone outside a local context). The name
+is saved per player and the image is rebound after load. UnitSetUsesAltIcon
+controls the per-unit opt-in. Returning to false preserves ordinary
+classification, including the neutral-building switch. No replacement
+bypasses visibility, death, hideOnMinimap or snapshot priority.
+
+The existing first entity-stat byte, formerly unused, binds a client image
+at player stat 30. Wire widths, flags and the three-bit contact field are
+unchanged. Skin, attachment and alert media are independent. The renderer
+uses the neutral footprint for the alternate texture and ignores missing or
+invalid media. Resource and hero contacts keep their own art. The client and
+renderer must be built together because renderEntity_t carries a new pointer.
+
 ## Layering with other minimap systems
 
 The gameplay minimap order is:
@@ -227,14 +247,13 @@ bits.
 The automatic-contact patch intentionally leaves unrelated or insufficiently
 verified systems separate:
 
-- ally-colour state `2` does not yet recolour world models;
+- world relation colours do not cover buildings, neutral owners, child
+  attachments, portrait views or particles, or reproduce a filter button;
 - Hero pulse timing/alpha is not retail-calibrated;
 - the server still has a hard snapshot capacity; if visible minimap contacts
   alone exceed it, the nearest prioritized set is retained;
 - creep-camp strategic markers and filter buttons are not rendered;
-- `CreateMinimapIcon*`, `DestroyMinimapIcon`, visibility/orphan lifetime,
-  `SetAltMinimapIcon`, and `UnitSetUsesAltIcon` are not implemented as live
-  minimap objects;
+- standalone icon creation, destruction and visibility/orphan lifetime are not implemented;
 - minimap waypoints are not implemented;
 - exact per-marker dimensions and overlap precedence can still be refined by
   like-for-like retail captures;

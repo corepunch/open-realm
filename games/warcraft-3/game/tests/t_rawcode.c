@@ -76,6 +76,7 @@ TEST(wc3_rawcode, reforged_creation_natives_accept_big_endian_ids) {
         "  local destructable d = BlzCreateDestructableWithSkinPitchRollColor('DTsb', 128.0, 128.0, 0.0, 0.0, 0.0, 1.0, 0, 'DTsb', PLAYER_COLOR_RED)\n"
         "  call BJassAssert(GetUnitTypeId(u) == 'hbar', \"unit rawcode\")\n"
         "  call BJassAssert(GetItemTypeId(i) == 'spro', \"item rawcode\")\n"
+        "  call BJassAssert(StringLength(GetDestructableName(d)) > 0, \"destructable name\")\n"
         "  call BJassAssert(GetDestructableTypeId(d) == 'DTsb', \"destructable rawcode\")\n"
         "endfunction\n"
     ));
@@ -162,4 +163,100 @@ TEST(wc3_rawcode, table_is_sorted_and_terminated) {
     T_ASSERT(count > 100);
 }
 
+
+TEST(wc3_jungle, random_creep_uses_current_rows_and_requested_level) {
+    /* Use an isolated level, and check the id on the script side of the
+     * rawcode boundary rather than comparing a JASS integer to MAKEFOURCC. */
+    uint32_t const id = MAKEFOURCC('h','f','o','o');
+    UnitData_t *data = (UnitData_t *)G_UnitData(id);
+    UnitBalance_t *balance = (UnitBalance_t *)G_UnitBalance(id);
+    UnitUI_t *ui = (UnitUI_t *)G_UnitUI(id);
+    T_ASSERT(data->id == id && balance->id == id && ui->id == id);
+    if (data->id != id || balance->id != id || ui->id != id) return;
+    UnitData_t const old_data = *data;
+    UnitBalance_t const old_balance = *balance;
+    UnitUI_t const old_ui = *ui;
+    data->race = "creeps";
+    balance->level = 77;
+    balance->tilesets = "*";
+    ui->hostilePal = false;
+    bool ok = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call BJassAssert(ChooseRandomCreep(77) == 'hfoo', \"creep id\")\n"
+        "  call BJassAssert(ChooseRandomCreep(78) == 0, \"unavailable level\")\n"
+        "  call BJassAssert(ChooseRandomCreep(0) == 0, \"invalid level\")\n"
+        "endfunction\n");
+    *data = old_data;
+    *balance = old_balance;
+    *ui = old_ui;
+    T_ASSERT(ok);
+}
+
+TEST(wc3_jungle, sparse_array_reads_are_typed_values_not_null_handles) {
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer array values\n"
+        "  real array weights\n"
+        "  boolean array flags\n"
+        "  unit array targets\n"
+        "endglobals\n"
+        "function ReadCount takes integer i returns integer\n"
+        "  return values[i]\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local integer i = 7\n"
+        "  call BJassAssert(values[i] == 0, \"sparse integer default\")\n"
+        "  call BJassAssert(0 == ReadCount(i), \"read through function\")\n"
+        "  call BJassAssert(weights[i] == 0., \"sparse real default\")\n"
+        "  call BJassAssert(flags[i] == false, \"sparse boolean default\")\n"
+        "  call BJassAssert(targets[i] == null, \"missing handle remains null\")\n"
+        "  if values[i] == 0 then\n"
+        "    set values[i] = values[i] + 1\n"
+        "  endif\n"
+        "  call BJassAssert(values[i] == 1 and values[i+1] == 0, \"no alias with adjacent entry\")\n"
+        "  set values[i] = 0\n"
+        "  call BJassAssert(values[i] == values[0], \"explicit and default zero agree\")\n"
+        "endfunction\n"));
+}
+
+TEST(wc3_jungle, current_order_tracks_execution_not_the_last_event) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  unit f = null\n"
+        "endglobals\n"
+        "function CheckAttack takes nothing returns nothing\n"
+        "  call BJassAssert(GetUnitCurrentOrder(f) == OrderId(\"attack\"), \"queued move has not started\")\n"
+        "endfunction\n"
+        "function CheckMove takes nothing returns nothing\n"
+        "  call BJassAssert(GetUnitCurrentOrder(f) == OrderId(\"move\"), \"move started\")\n"
+        "endfunction\n"
+        "function CheckIdle takes nothing returns nothing\n"
+        "  call BJassAssert(GetUnitCurrentOrder(f) == 0, \"no stale command while idle\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set f = CreateUnit(Player(0), 'hfoo', 0.0, 0.0, 0.0)\n"
+        "  call BJassAssert(IssuePointOrderById(f, 851983, 400.0, 0.0), \"attack move accepted\")\n"
+        "  call CheckAttack()\n"
+        "endfunction\n"));
+    edict_t *f = rawcode_find_unit(MAKEFOURCC('h','f','o','o'));
+    T_NOT_NULL(f);
+    if (!f) return;
+    T_ASSERT(G_IssueUnitPointOrder(f, "move", &MAKE(vec2_t, 720, 100), true, 0, 0));
+    T_EQ(G_UnitQueuedOrderCount(f), 1);
+    T_EQ(G_GetIssuedOrderId(f), G_OrderId("move"));
+    jass_callbyname(level.vm, "CheckAttack", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    jass_rterror_clear(level.vm);
+    unit_stand(f);
+    jass_callbyname(level.vm, "CheckMove", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    unit_stand(f);
+    jass_callbyname(level.vm, "CheckIdle", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    T_EQ(G_GetIssuedOrderId(f), G_OrderId("move"));
+}
 #endif /* BZ_TESTS */

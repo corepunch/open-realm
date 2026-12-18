@@ -16,10 +16,13 @@ bool G_UnitIsWorldActive(edict_t const *ent) {
 
 /* Drop a queued removal when another lifecycle path frees the same edict first. */
 static void G_CancelDeferredFree(edict_t *ent) {
-    FOR_LOOP(i, deferred_free_count) {
+    /* FOR_LOOP snapshots its bound. Re-examining a removed tail using
+     * that stale bound would decrement the live count a second time. */
+    for (uint32_t i = deferred_free_count; i > 0; ) {
+        --i;
         if (deferred_frees[i].ent != ent) continue;
-        deferred_frees[i] = deferred_frees[--deferred_free_count];
-        i--;
+        --deferred_free_count;
+        if (i != deferred_free_count) deferred_frees[i] = deferred_frees[deferred_free_count];
     }
 }
 
