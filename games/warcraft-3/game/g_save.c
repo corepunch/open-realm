@@ -176,8 +176,8 @@ static uint32_t const save_commit = MAKEFOURCC('W', '3', 'O', 'K');
 /* Browser version 12: harvest target identity and one-shot Return intent (native 152). */
 /* Browser version 13 uses waypoint generations for active Move (native 153). */
 /* Browser version 14: JASS rawcode integers are big-endian (native 154). */
-/* Browser version 15 persists allied and enemy start priorities (native 155). */
-static uint32_t const save_version = 15;
+/* Browser version 16 persists Patrol endpoints and active leg (native 156). */
+static uint32_t const save_version = 16;
 #else
 /* Version 137 appends Stampede channel, beast and blast callbacks to the save roster. */
 /* Version 138 registers the Lava Spawn split controller callback. */
@@ -197,7 +197,8 @@ static uint32_t const save_version = 15;
 /* Version 153 uses the ring serial for active Move waypoint identity. */
 /* Version 154 stores JASS rawcode integers big-endian, as scripts see them. */
 /* Version 155 persists both start-location priority tables. */
-static uint32_t const save_version = 155;
+/* Version 156 persists Patrol endpoints, active leg, and waypoint generation. */
+static uint32_t const save_version = 156;
 
 #endif
 
@@ -909,9 +910,12 @@ static field_t const order_fields[] = {
     TF(unitOrders_t, waygate_target, F_EDICT, 0, FIELD_NONE),
     TF(unitOrders_t, waygate_goal, F_EDICT, 0, FIELD_NONE),
     TF(unitOrders_t, attackmove_waypoint, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_a, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_b, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_target, F_EDICT, 0, FIELD_NONE),
+    TF(unitOrders_t, patrol_a, F_VECTOR),
+    TF(unitOrders_t, patrol_b, F_VECTOR),
+    TF(unitOrders_t, patrol_active, F_INT),
+    TF(unitOrders_t, patrol_to_b, F_INT),
+    TF(unitOrders_t, patrol_goal, F_EDICT, 0, FIELD_NONE),
+    TF(unitOrders_t, patrol_goal_serial, F_INT),
     TF(unitOrders_t, patrol_resume_a, F_VECTOR),
     TF(unitOrders_t, patrol_resume_b, F_VECTOR),
     TF(unitOrders_t, patrol_resume_to_b, F_INT),

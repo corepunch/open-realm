@@ -4,16 +4,15 @@
  * local continuation while accepted user commands execute at the leg boundary. */
 static void patrol_defer_after_queue(edict_t *ent) {
     unitOrders_t *orders = ent->orders;
-    orders->patrol_resume_a = orders->patrol_a->s.origin2;
-    orders->patrol_resume_b = orders->patrol_b->s.origin2;
-    orders->patrol_resume_to_b = orders->patrol_target == orders->patrol_b;
+    orders->patrol_resume_a = orders->patrol_a;
+    orders->patrol_resume_b = orders->patrol_b;
+    orders->patrol_resume_to_b = orders->patrol_to_b;
     orders->patrol_resume_owner_spawn = ent->spawn_time;
     orders->patrol_resume_pending = true;
 }
 
 bool G_ResumePatrolContinuation(edict_t *self) {
     unitOrders_t *orders;
-    edict_t *a, *b;
     bool to_b;
     if (!self || !self->inuse || M_IsDead(self) || !self->orders) return false;
     orders = self->orders;
@@ -22,14 +21,14 @@ bool G_ResumePatrolContinuation(edict_t *self) {
         orders->patrol_resume_pending = false;
         return false;
     }
-    a = Waypoint_add(&orders->patrol_resume_a);
-    b = Waypoint_add(&orders->patrol_resume_b);
-    if (!a || !b) return false;
     to_b = orders->patrol_resume_to_b;
     orders->patrol_resume_pending = false; /* consume exactly once */
-    orders->patrol_a = a;
-    orders->patrol_b = b;
-    orders->patrol_target = to_b ? b : a;
+    orders->patrol_a = orders->patrol_resume_a;
+    orders->patrol_b = orders->patrol_resume_b;
+    orders->patrol_active = true;
+    orders->patrol_to_b = to_b;
+    orders->patrol_goal = NULL;
+    orders->patrol_goal_serial = 0;
     orders->attackmove_waypoint = NULL;
     orders->follow_target = NULL;
     orders->follow_target_spawn_time = 0;
@@ -38,6 +37,17 @@ bool G_ResumePatrolContinuation(edict_t *self) {
 }
 
 static void ai_patrol_walk(edict_t *ent) {
+    if (!ent->orders->patrol_active) return;
+    if (!ent->orders->patrol_goal || !ent->orders->patrol_goal->route ||
+        ent->orders->patrol_goal->route->serial != ent->orders->patrol_goal_serial) {
+        vec2_t const *point = ent->orders->patrol_to_b ?
+            &ent->orders->patrol_b : &ent->orders->patrol_a;
+        ent->orders->patrol_goal = Waypoint_add(point);
+        if (!ent->orders->patrol_goal) return;
+        ent->orders->patrol_goal_serial = ent->orders->patrol_goal->route->serial;
+        ent->goalentity = ent->orders->patrol_goal;
+        move_reset_progress(ent);
+    }
     if (G_ShouldAcquireThisFrame(ent)) {
         edict_t *enemy = G_FindNearestEnemy(ent, G_AcquisitionRange(ent));
         if (enemy) {
@@ -53,14 +63,17 @@ static void ai_patrol_walk(edict_t *ent) {
         /* A leg boundary is the only point that may hand over ownership.
          * Keep original A/B, and resume toward the opposite endpoint after
          * all previously accepted user commands have completed. */
-        ent->orders->patrol_target = ent->orders->patrol_target == ent->orders->patrol_a
-            ? ent->orders->patrol_b : ent->orders->patrol_a;
+        ent->orders->patrol_to_b = !ent->orders->patrol_to_b;
         if (G_UnitQueuedOrderCount(ent)) {
             patrol_defer_after_queue(ent);
             if (G_UnitStartNextQueuedOrder(ent)) return;
             ent->orders->patrol_resume_pending = false; /* invalid queued entries */
         }
-        ent->goalentity = ent->orders->patrol_target;
+        ent->orders->patrol_goal = Waypoint_add(ent->orders->patrol_to_b ?
+            &ent->orders->patrol_b : &ent->orders->patrol_a);
+        if (!ent->orders->patrol_goal) return;
+        ent->orders->patrol_goal_serial = ent->orders->patrol_goal->route->serial;
+        ent->goalentity = ent->orders->patrol_goal;
         move_reset_progress(ent);
         return;
     }
@@ -77,7 +90,12 @@ static umove_t patrol_move_walk = { "walk", ai_patrol_walk, NULL, CAbilityPatrol
 void order_patrol_resume(edict_t *self) {
     if (S_GoldMineWorkerIsInside(self))
         return;
-    self->goalentity = self->orders->patrol_target;
+    if (!self->orders->patrol_active) return;
+    self->orders->patrol_goal = Waypoint_add(self->orders->patrol_to_b ?
+        &self->orders->patrol_b : &self->orders->patrol_a);
+    if (!self->orders->patrol_goal) return;
+    self->orders->patrol_goal_serial = self->orders->patrol_goal->route->serial;
+    self->goalentity = self->orders->patrol_goal;
     move_reset_progress(self);
     unit_setmove(self, &patrol_move_walk);
 }
@@ -88,9 +106,10 @@ void order_patrol(edict_t *self, edict_t *b) {
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = NULL;
     self->orders->patrol_resume_pending = false; /* a fresh Patrol replaces old continuation */
-    self->orders->patrol_a = Waypoint_add(&self->s.origin2);
-    self->orders->patrol_b = b;
-    self->orders->patrol_target = b;
+    self->orders->patrol_a = self->s.origin2;
+    self->orders->patrol_b = b->s.origin2;
+    self->orders->patrol_active = true;
+    self->orders->patrol_to_b = true;
     self->orders->follow_target = NULL;
     self->orders->holding_position = false;
     order_patrol_resume(self);

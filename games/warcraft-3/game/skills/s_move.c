@@ -2326,9 +2326,9 @@ void order_follow(edict_t *self, edict_t *target) {
     }
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = NULL;
-    self->orders->patrol_a = NULL;
-    self->orders->patrol_b = NULL;
-    self->orders->patrol_target = NULL;
+    self->orders->patrol_active = false;
+    self->orders->patrol_goal = NULL;
+    self->orders->patrol_goal_serial = 0;
     self->orders->follow_target = target;
     self->orders->follow_target_spawn_time = target->spawn_time;
     self->orders->holding_position = false;
@@ -2632,9 +2632,9 @@ void order_move(edict_t *self, edict_t *target) {
     self->goalentity = target;
     self->unit_state->attack_target_spawn_time = 0;
     self->orders->attackmove_waypoint = NULL;
-    self->orders->patrol_a = NULL;
-    self->orders->patrol_b = NULL;
-    self->orders->patrol_target = NULL;
+    self->orders->patrol_active = false;
+    self->orders->patrol_goal = NULL;
+    self->orders->patrol_goal_serial = 0;
     self->orders->follow_target = NULL;
     self->orders->holding_position = false;
 #ifdef WC3_DEBUG_BUILD

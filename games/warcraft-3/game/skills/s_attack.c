@@ -489,9 +489,9 @@ static void attack_finish_after_combat(edict_t *attacker, edict_t const *target,
         target && attacker->unit_state->attack_target_spawn_time == target->spawn_time,
         target ? Vector2_distance(&attacker->s.origin2, &target->s.origin2) : 0.0f,
         attacker->orders->attackmove_waypoint != NULL,
-        attacker->orders->patrol_a != NULL, attacker->orders->follow_target != NULL);
+        attacker->orders->patrol_active, attacker->orders->follow_target != NULL);
     if (reason && !strcmp(reason, "chase_unreachable") && attacker->orders &&
-        (attacker->orders->attackmove_waypoint || attacker->orders->patrol_a ||
+        (attacker->orders->attackmove_waypoint || attacker->orders->patrol_active ||
          attacker->orders->follow_target) && target) {
         attacker->orders->failed_chase_target = (edict_t *)target;
         attacker->orders->failed_chase_target_spawn = target->spawn_time;
@@ -508,7 +508,7 @@ static void attack_finish_after_combat(edict_t *attacker, edict_t const *target,
         attacker->wait = 0;
         return;
     }
-    if (attacker->orders->patrol_a) {
+    if (attacker->orders->patrol_active) {
         order_patrol_resume(attacker);
     } else if (attacker->orders->attackmove_waypoint) {
         order_attackmove(attacker, attacker->orders->attackmove_waypoint);
@@ -1333,7 +1333,7 @@ static void ai_attack_walk(edict_t *ent) {
          * return to the still-owned Patrol/Follow/Attack Move destination. */
         if (ent->movement && ent->movement->flow_unreachable &&
             ent->movement->flow_generation && ent->orders &&
-            (ent->orders->patrol_a || ent->orders->attackmove_waypoint ||
+            (ent->orders->patrol_active || ent->orders->attackmove_waypoint ||
              ent->orders->follow_target)) {
             if (!ent->orders->chase_unreachable_since)
                 ent->orders->chase_unreachable_since = level.time ? level.time : 1;
@@ -1417,7 +1417,9 @@ bool S_OrderAttack(edict_t *self, edict_t *target) {
         return false;
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = NULL;
-    self->orders->patrol_a = self->orders->patrol_b = self->orders->patrol_target = NULL;
+    self->orders->patrol_active = false;
+    self->orders->patrol_goal = NULL;
+    self->orders->patrol_goal_serial = 0;
     self->orders->follow_target = NULL;
     self->orders->follow_target_spawn_time = 0;
     self->orders->patrol_resume_pending = false;
@@ -1657,7 +1659,9 @@ bool S_OrderAttackGround(edict_t *unit, vec2_t const *point) {
     waypoint = Waypoint_add(point);
     if (!waypoint) return false;
     unit->orders->attackmove_waypoint = NULL;
-    unit->orders->patrol_a = unit->orders->patrol_b = unit->orders->patrol_target = NULL;
+    unit->orders->patrol_active = false;
+    unit->orders->patrol_goal = NULL;
+    unit->orders->patrol_goal_serial = 0;
     unit->orders->follow_target = NULL;
     unit->orders->holding_position = false;
     if (unit->movement) unit->movement->group_speed = 0.0f;
@@ -1735,9 +1739,9 @@ void order_attackmove(edict_t *self, edict_t *waypoint) {
         return;
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = waypoint;
-    self->orders->patrol_a = NULL;
-    self->orders->patrol_b = NULL;
-    self->orders->patrol_target = NULL;
+    self->orders->patrol_active = false;
+    self->orders->patrol_goal = NULL;
+    self->orders->patrol_goal_serial = 0;
     self->orders->follow_target = NULL;
     self->orders->holding_position = false;
     self->goalentity = waypoint;

@@ -6665,9 +6665,50 @@ SAVE_PTR_LVALUE_TEST(field_cargo_round_trip, "cargo->units", G_GetCargo(unit)->u
 SAVE_COMPONENT_PTR_FIELD_TEST(field_item_carrier_round_trip, item, G_GetItem, carrier, 0)
 SAVE_PTR_FIELD_TEST(field_ground_next_round_trip, "ground_next", ground_next, 0)
 SAVE_PTR_FIELD_TEST(field_attackmove_waypoint_round_trip, "orders->attackmove_waypoint", orders->attackmove_waypoint, 0)
-SAVE_PTR_FIELD_TEST(field_patrol_a_round_trip, "orders->patrol_a", orders->patrol_a, 0)
-SAVE_PTR_FIELD_TEST(field_patrol_b_round_trip, "orders->patrol_b", orders->patrol_b, 0)
-SAVE_PTR_FIELD_TEST(field_patrol_target_round_trip, "orders->patrol_target", orders->patrol_target, 0)
+TEST(wc3_save, patrol_state_round_trip) {
+    uint32_t const formats[] = { 24, 25 };
+
+    FOR_LOOP(i, sizeof(formats) / sizeof(formats[0])) {
+        PATHSTR filename, name;
+        vec2_t const endpoint = { 640.0f, 192.0f };
+        edict_t *unit, *goal;
+        uint32_t goal_serial;
+
+        setup_test_world();
+        reset_entities();
+        ((mapInfo_t *)level.mapinfo)->fileFormat = formats[i];
+        snprintf(name, sizeof(name), "wc3-save-patrol-state-%u.bin", (unsigned)formats[i]);
+        snprintf(filename, sizeof(filename), "%s", Test_TempPath(name));
+        unit = alloc_test_unit(MAKEFOURCC('h', 'p', 'e', 'a'), 32.0f, 48.0f);
+        order_patrol(unit, Waypoint_add(&endpoint));
+        T_ASSERT(unit->orders->patrol_active);
+        T_ASSERT(unit->orders->patrol_to_b);
+        T_NOT_NULL(unit->orders->patrol_goal);
+        if (!unit->orders->patrol_goal) continue;
+        goal = unit->orders->patrol_goal;
+        goal_serial = unit->orders->patrol_goal_serial;
+
+        T_ASSERT(WriteGame(filename));
+        unit->orders->patrol_active = false;
+        unit->orders->patrol_to_b = false;
+        unit->orders->patrol_a = (vec2_t){ 0.0f, 0.0f };
+        unit->orders->patrol_b = (vec2_t){ 0.0f, 0.0f };
+        unit->orders->patrol_goal = NULL;
+        unit->orders->patrol_goal_serial = 0;
+        T_ASSERT(ReadGame(filename));
+
+        T_ASSERT(unit->orders->patrol_active);
+        T_ASSERT(unit->orders->patrol_to_b);
+        T_FEQ(unit->orders->patrol_a.x, 32.0f, 0.001f);
+        T_FEQ(unit->orders->patrol_a.y, 48.0f, 0.001f);
+        T_FEQ(unit->orders->patrol_b.x, endpoint.x, 0.001f);
+        T_FEQ(unit->orders->patrol_b.y, endpoint.y, 0.001f);
+        T_ASSERT(unit->orders->patrol_goal == goal);
+        T_EQ(unit->orders->patrol_goal_serial, goal_serial);
+        T_ASSERT(unit->goalentity == goal);
+        remove(filename);
+    }
+}
 SAVE_PTR_FIELD_TEST(field_goal_entity_round_trip, "goalentity", goalentity, 0)
 SAVE_PTR_FIELD_TEST(field_item_drop_round_trip, "orders->item_drop", orders->item_drop, 0)
 SAVE_COMPONENT_PTR_FIELD_TEST(field_spell_item_round_trip, channel, G_GetChannel, source_item, 0)
