@@ -321,6 +321,13 @@ static bool G_BuildCommandButtonState(edict_t *ent, cstring_t code, bool researc
     } else {
         base_code = code;
     }
+    /* Attribute Bonus (Ihid / DataD) can contribute a passive without
+     * consuming a command slot. Keep the learn menu independent. */
+    if (!research && ability_code == MAKEFOURCC('A','a','m','k')) {
+        uint32_t const alias = FS_SLKKey(code);
+        uint32_t const rank = G_UnitAbilityLevel(ent, alias);
+        if (S_SpellData(alias, MAX(1u, rank), 4) != 0.0f) return false;
+    }
     art_code = G_CommandArtCode(ent, code);
     if (!ability && strlen(code) == 4) {
         ItemData_t const *stock_item = G_ItemData(ability_code);
@@ -1120,7 +1127,7 @@ uint8_t G_GetCommandButtons(edict_t *ent, gameCommandButton_t *buttons, uint8_t 
     FOR_LOOP(i, (ent->unit_state ? ARRAY_COUNT(ent->unit_state->overrides.added) : 0)) {
         char abil[5] = {0};
         uint32_t const code = ent->unit_state->overrides.added[i];
-        if (!code) continue;
+        if (!code || ent->unit_state->overrides.from_book[i]) continue;
         memcpy(abil, &code, 4);
         if (G_IsImplementedAbility(abil) && G_ActorHasSkill(ent, abil))
             G_AddAbilityCommandButtons(ent, buttons, max_buttons, &count, abil);

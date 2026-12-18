@@ -37,6 +37,9 @@
 #include "jass/jass.h"
 #include "hud/score_screen_table.h"
 #include <stdarg.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 struct game_export globals;
 struct game_import gi;
@@ -650,6 +653,16 @@ void G_SetTimeOfDay(float value) {
     level.timeofday.pending_valid = true;
 }
 
+float G_GetTimeOfDayScale(void) {
+    return level.timeofday.scale_set ? level.timeofday.scale : 1.0f;
+}
+
+void G_SetTimeOfDayScale(float scale) {
+    if (!isfinite(scale) || scale < 0.0f) return;
+    level.timeofday.scale = scale;
+    level.timeofday.scale_set = true;
+}
+
 void G_SuspendTimeOfDay(bool suspended) {
     level.timeofday.suspended = suspended;
 }
@@ -753,7 +766,7 @@ void G_UpdateTimeOfDay(void) {
             level.timeofday.pending_valid = false;
         } else if (!level.timeofday.suspended) {
             level.timeofday.elapsed = fmodf(
-                level.timeofday.elapsed + (float)FRAMETIME / 1000.0f,
+                level.timeofday.elapsed + ((float)FRAMETIME / 1000.0f) * G_GetTimeOfDayScale(),
                 day_length);
         }
     }
@@ -953,6 +966,8 @@ static void InitConstants(void) {
     InitMiscValueDefault("AgiDefenseBase", &game.constants.agiDefenseBase, -2.0f);
     InitMiscValueDefault("StrHitPointBonus", &game.constants.strHitPointBonus, 25.0f);
     InitMiscValueDefault("IntManaBonus", &game.constants.intManaBonus, 15.0f);
+    InitMiscValueDefault("IntRegenBonus", &game.constants.intRegenBonus, 0.05f);
+    InitMiscValueDefault("StrRegenBonus", &game.constants.strRegenBonus, 0.05f);
     InitMiscValueDefault("AgiAttackSpeedBonus", &game.constants.agiAttackSpeedBonus, 0.02f);
     InitMiscValueDefault("DefendDeflection", &defend_deflection, 1.0f);
     game.constants.defendDeflection = defend_deflection != 0.0f;
@@ -1027,6 +1042,7 @@ static void G_RunJassTests(cstring_t script, cstring_t entry) {
         .natives            = jass_funcs,
         .rawcodes           = jass_rawcodes,
         .GetPlayerByNumber  = G_GetPlayerByNumber,
+        .SingleViewer = G_SingleViewer,
         .TimerCoroutineValid = G_TimerCoroutineValid,
     ));
 
@@ -1198,15 +1214,27 @@ static vec3_t G_MakeCameraOrigin(gameClient_t *client, float x, float y, float z
     return (vec3_t){ x, y, base + z_offset };
 }
 
+/* SetCameraBounds may deliberately collapse the target rectangle to a line
+ * or a point. A zero runtime box on a map with W3I bounds is an origin lock,
+ * including after a load; only the all-zero, unconfigured world is unbounded. */
+static bool G_HasCameraBounds(box2_t const *bounds) {
+    if (bounds->min.x || bounds->min.y || bounds->max.x || bounds->max.y) return true;
+    if (!level.mapinfo) return false;
+    FOR_LOOP(i, 8) {
+        if (level.mapinfo->cameraBounds.bounds[i]) return true;
+    }
+    return false;
+}
+
 vec2_t G_ClampCameraPosition(gameClient_t *client, vec2_t const *position) {
     vec2_t clamped = position ? *position : (vec2_t){ 0, 0 };
     box2_t bounds = level.camera_bounds;
 
     (void)client;
-    if (!position) return clamped;
-    if (bounds.max.x > bounds.min.x)
+    if (!position || !G_HasCameraBounds(&bounds)) return clamped;
+    if (bounds.max.x >= bounds.min.x)
         clamped.x = MAX(bounds.min.x, MIN(bounds.max.x, clamped.x));
-    if (bounds.max.y > bounds.min.y)
+    if (bounds.max.y >= bounds.min.y)
         clamped.y = MAX(bounds.min.y, MIN(bounds.max.y, clamped.y));
     return clamped;
 }
@@ -1398,6 +1426,131 @@ static clientCameraPreference_t *G_CameraPreference(gameClient_t const *client) 
     return &level.camera_preferences[client->ps.number];
 }
 
+/* This local control mode is opt-in and only meaningful with one iOS viewer.
+ * Use map player identity, not lobby slot zero or a global player index. */
+static touchCamera_t *G_LocalTouchCamera(gameClient_t const *client) {
+#if defined(__APPLE__) && TARGET_OS_IOS
+    clientCameraPreference_t *preference = G_CameraPreference(client);
+    if (!preference || !client->connected || !gi.CvarString) return NULL;
+    cstring_t enabled = gi.CvarString("wc3_touch_follow", "0");
+    if (enabled && atoi(enabled) && G_SingleViewer() == &client->ps) return &preference->touch;
+#else
+    (void)client;
+#endif
+    return NULL;
+}
+
+/* Use precisely the same configured-bounds predicate as camera clamping.
+ * An unset rectangle, a single constrained axis or an origin of zero alone
+ * does not imply that a local pan is impossible. */
+bool G_TouchFocusFixed(gameClient_t const *client) {
+    box2_t const *bounds = &level.camera_bounds;
+    if (bounds->min.x != bounds->max.x || bounds->min.y != bounds->max.y ||
+        !G_HasCameraBounds(bounds) || !G_LocalTouchCamera(client) ||
+        client->ps.client_ui_state != CLIENT_UI_GAME) return false;
+    cstring_t orders = gi.CvarString("cl_touch_orders", "0");
+    return orders && atoi(orders);
+}
+
+/* Hero-shaped shop buttons and immobile selection/respawn proxies need not
+ * be gameplay Heroes. Require the owner's active, visible, mobile shortcut. */
+static bool G_TouchCameraHero(gameClient_t *client, edict_t const *unit) {
+    return unit && unit->s.player == client->ps.number && G_UnitShowsHeroShortcut(client, unit) &&
+        !(unit->svflags & SVF_NOCLIENT) && !M_IsDead(unit) && !unit->data.UnitUI->hideHeroMinimap &&
+        unit->data.UnitBalance->speed > 0.0f && !(unit->aiflags & AI_IMMOBILE);
+}
+
+static bool G_TouchCameraBlocked(gameClient_t const *client) {
+    return client->no_control || client->ps.client_ui_state != CLIENT_UI_GAME ||
+        client->camera.target_controller || client->camera.pan.active ||
+        (G_Time() < client->camera.end_time &&
+         (client->camera.old_state.position.x != client->camera.state.position.x ||
+          client->camera.old_state.position.y != client->camera.state.position.y));
+}
+
+/* Automatic focus is not an explicit move of the alert decision point.
+ * The UI sound picker uses the same random stream as gameplay; an extra
+ * (or suppressed) advisor alert can otherwise change combat or JASS rolls.
+ * A manual focus, script, or controller takes precedence immediately. */
+vec2_t G_AttackAlertFocus(gameClient_t const *client) {
+    vec2_t const current = client->camera.state.position;
+    touchCamera_t const *touch = G_LocalTouchCamera(client);
+    /* A previous passive displacement remains on screen after the subject
+     * dies. Its alert point belongs to the viewer, not the entity lifetime. */
+    if (touch && !touch->detached && !G_TouchCameraBlocked(client)) {
+        vec2_t const previous = G_ClampCameraPosition(NULL, &touch->focus);
+        if (current.x == previous.x && current.y == previous.y)
+            return G_ClampCameraPosition(NULL, &touch->alert_focus);
+    }
+    return current;
+}
+
+static touchCamera_t G_TouchCameraAt(gameClient_t const *client, edict_t const *hero) {
+    return (touchCamera_t){ .entity = hero->s.number, .spawn_time = hero->spawn_time,
+                            .focus = client->camera.state.position,
+                            .alert_focus = G_AttackAlertFocus(client) };
+}
+
+bool G_HasTouchCameraHero(gameClient_t *client, edict_t const *hero) {
+    return G_LocalTouchCamera(client) && G_TouchCameraHero(client, hero);
+}
+
+/* Bind an explicit selection immediately, without moving the view. A later
+ * pan or manual focus in this very same input batch must win the race with
+ * the end-of-frame sample. Repeated focus on the same unit is not a shortcut. */
+void G_BindTouchCameraFocus(gameClient_t *client, edict_t const *hero) {
+    touchCamera_t *touch = G_LocalTouchCamera(client);
+    if (touch && hero && (touch->entity != hero->s.number || touch->spawn_time != hero->spawn_time) &&
+        G_TouchCameraHero(client, hero))
+        *touch = G_TouchCameraAt(client, hero);
+}
+
+/* Consume the shortcut without stealing a scripted lock, including a second
+ * tap or the release of a portrait that happens to be the script's subject. */
+bool G_ResumeTouchCamera(gameClient_t *client, edict_t *target) {
+    touchCamera_t *touch = G_LocalTouchCamera(client);
+    if (!touch || !G_TouchCameraHero(client, target) || !G_IsEntitySelected(client, target)) return false;
+    if (!G_TouchCameraBlocked(client)) *touch = G_TouchCameraAt(client, target);
+    return true;
+}
+
+void G_UpdateTouchCamera(gameClient_t *client, edict_t *hero) {
+    touchCamera_t *touch = G_LocalTouchCamera(client);
+    if (!touch) return;
+    if (touch->entity) {
+        edict_t *prior = touch->entity < globals.num_edicts ? g_edicts + touch->entity : NULL;
+        if (!G_TouchCameraHero(client, prior) || prior->spawn_time != touch->spawn_time) {
+            /* Drop identity immediately, not the viewer's last authored
+             * alert origin. A new subject still starts attached. */
+            touch->entity = touch->spawn_time = 0;
+        }
+    }
+    if (!G_TouchCameraHero(client, hero) || !G_IsEntitySelected(client, hero)) return;
+    if (touch->entity != hero->s.number) *touch = G_TouchCameraAt(client, hero);
+    if (touch->detached || G_TouchCameraBlocked(client)) return;
+
+    vec2_t const previous = G_ClampCameraPosition(client, &touch->focus);
+    vec2_t const current = client->camera.state.position;
+    vec2_t const next = G_ClampCameraPosition(client, &hero->s.origin2);
+    /* An external XY change (including an instantaneous JASS pan or a
+     * completed interpolation) owns the view. Rejoin only when explicitly
+     * focused on this Hero again, not on the next tick of a cutscene. */
+    if ((current.x != previous.x || current.y != previous.y) &&
+        (current.x != next.x || current.y != next.y)) return;
+    if (current.x != previous.x || current.y != previous.y) touch->alert_focus = current;
+    touch->focus = next;
+    if (current.x == next.x && current.y == next.y) return;
+    /* The regular camera sample precedes movement. Publish final XY after
+     * collision resolution, retaining the sampled terrain-relative offset,
+     * lens, angles, shake and scalar interpolation clocks. Never issue an
+     * order or install a JASS target controller. */
+    float const offset = client->ps.vieworigin.z - client->camera.target_height;
+    client->camera.old_state.position = client->camera.state.position = next;
+    client->ps.vieworigin = G_MakeCameraOrigin(client, next.x, next.y, offset);
+    edict_t *viewer = G_GetPlayerEntityByNumber(client->ps.number);
+    if (viewer) viewer->s.origin = client->ps.vieworigin;
+}
+
 /* The player controller has no model; its focus and orbit still belong to the game. */
 static void G_ClientInput(edict_t *ent, inputCmd_t const *cmd) {
     gameClient_t *client;
@@ -1424,6 +1577,10 @@ static void G_ClientInput(edict_t *ent, inputCmd_t const *cmd) {
     } else {
         vec2_t pos = cmd->action == BZ_INPUT_FOCUS ? cmd->focus
             : input_move_focus(cmd, &client->ps, atof(gi.CvarString("cl_camera_scroll_speed", "1400")));
+        /* Minimap and two-finger panning both send FOCUS. Unlike a pinch,
+         * manual XY input detaches until a Hero shortcut or a new Hero. */
+        touchCamera_t *touch = G_LocalTouchCamera(client);
+        if (touch) touch->detached = true;
         G_ClientSetCameraPosition(ent, &pos);
     }
 }
@@ -1845,6 +2002,7 @@ static void G_RunFrame(void) {
 
     level.framenum++;
     level.time = gi.GetTime();
+    G_AgeTextTags();
 
     G_StartScripts();
     G_UpdateTimeOfDay();
@@ -1949,6 +2107,19 @@ gameClient_t *G_GetPlayerClientByNumber(uint32_t number) {
     }
     return &game.clients[MAX_PLAYERS-1];
 //    return NULL;
+}
+
+/* A lobby slot and its map player number need not coincide. Only a
+ * single connected viewer supplies a unique GetLocalPlayer() value. */
+player_t *G_SingleViewer(void) {
+    player_t *viewer = NULL;
+    if (!game.clients) return NULL;
+    FOR_LOOP(i, game.max_clients) {
+        if (!game.clients[i].connected) continue;
+        if (viewer) return NULL;
+        viewer = &game.clients[i].ps;
+    }
+    return viewer;
 }
 
 player_t *G_GetPlayerByNumber(uint32_t number) {
@@ -2157,6 +2328,8 @@ void G_SetClientConnected(edict_t *player, bool connected) {
     if (!player || !player->client) return;
     player->client->connected = connected;
     if (!connected) {
+        clientCameraPreference_t *preference = G_CameraPreference(player->client);
+        if (preference) preference->touch = (touchCamera_t){0};
         player->client->quest_dialog_open = false;
         player->client->modal_flags = 0;
         G_ClearUnitShortcutVitals(player->client);
@@ -2411,6 +2584,14 @@ wc3MinimapContact_t G_WC3_MinimapMarkerForEntity(edict_t const *ent, entityState
     return WC3_MINIMAP_CONTACT_UNIT;
 }
 
+/* A script can hide a destructable by creating it with scale zero.
+ * Keep the object and its handle, but don't spend a snapshot slot on a
+ * model the generic client would otherwise normalize to full scale. */
+static bool G_CanSeeSnapshotEntity(uint32_t player, edict_t const *ent) {
+    if (ent && ent->s.scale == 0.0f && G_GetDestructable(ent)) return false;
+    return G_FowPlayerCanSeeEntity(player, ent);
+}
+
 static bool G_IsSnapshotPriorityEntity(uint32_t player, edict_t const *ent) {
     entityState_t state;
     if (!ent) return false;
@@ -2450,6 +2631,13 @@ static void G_CustomizeEntity(uint32_t player, edict_t const *ent, entityState_t
     }
     wc3MinimapContact_t const minimap_marker = G_WC3_MinimapMarkerForEntity(ent, state);
     state->effect_flags = wc3_minimap_contact_set(state->effect_flags, minimap_marker);
+    /* The optional image is independent of hover, skin, ally colour and
+     * snapshot priority. Keep hidden, resource and hero contacts unchanged. */
+    bool const can_replace = minimap_marker == WC3_MINIMAP_CONTACT_UNIT ||
+                             minimap_marker == WC3_MINIMAP_CONTACT_BUILDING ||
+                             minimap_marker == WC3_MINIMAP_CONTACT_NEUTRAL_BUILDING;
+    state->stats[ENT_GAME_IMAGE_STAT] = can_replace && G_UnitHasFlag(ent, UNIT_FLAG_USES_ALT_ICON)
+        ? UI_PLAYERSTAT_GAME_IMAGE : 0;
 
     bool const hoverable = (ent->svflags & SVF_MONSTER) &&
         !(ent->svflags & SVF_DEADMONSTER) &&
@@ -3537,7 +3725,7 @@ struct game_export *GetGameAPI(struct game_import *import) {
     globals.PrepareMap = G_PrepareMap;
     globals.ClientBegin = G_ClientBegin;
     globals.ClientDisconnect = G_ClientDisconnect;
-    globals.CanSeeEntity = G_FowPlayerCanSeeEntity;
+    globals.CanSeeEntity = G_CanSeeSnapshotEntity;
     globals.IsSnapshotPriorityEntity = G_IsSnapshotPriorityEntity;
     globals.CustomizeEntity = G_CustomizeEntity;
     globals.WriteClientDatagram = G_WriteClientDatagram;

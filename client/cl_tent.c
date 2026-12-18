@@ -3,6 +3,7 @@
 #define MAX_MISSILES 64
 #define MAX_SPELL_IMPACTS 32
 #define MAX_FLOATING_TEXTS 128     /* entries; fits 100 WC3 tags plus transient labels without dropping script text */
+#define TEXT_TAG_SHADOW_X 3.0f /* logical pixels; also reserved by column measurement */
 #define MAX_ENTITY_INDICATORS 32     /* entries; repeated calls for one entity reuse its slot */
 #define ENTITY_INDICATOR_LOOKUP_SIZE 64 /* power-of-two, at most half filled */
 #define FLOATING_TEXT_CAPACITY 128 /* bytes including terminator; JASS texttags can contain full labels */
@@ -417,12 +418,129 @@ static void CL_AddSpellImpacts(void) {
     }
 }
 
+typedef struct {
+    vec2_t anchor, size;
+    float scale;
+    uint16_t slot, group;
+    bool multiline;
+} columnTag_t;
+
+static vec2_t CL_ColumnTagSize(columnTag_t *entry) {
+    if (!(entry->size.y > 0)) {
+        floatingText_t const *tag = &tents.texts[entry->slot];
+        entry->size = re.GetTextSize(&MAKE(drawText_t,
+            .font = cl.fonts[tag->font], .text = tag->text, .textWidth = SCR_UICanvasWidth()));
+    }
+    return entry->size;
+}
+
+static void CL_JoinTagScale(columnTag_t *tags, uint32_t count, uint32_t group, uint32_t merge, float fit) {
+    /* Coincident layers and spaces below half size cannot define readable text. */
+    if (!(fit >= 0.5f && fit < 1.0f)) return;
+    tags[group].scale = MIN(fit, MIN(tags[group].scale, tags[merge].scale));
+    if (group != merge) {
+        FOR_LOOP(k, count) if (tags[k].group == merge) tags[k].group = group;
+    }
+}
+
+/* A fully transparent, stationary pick surface may be a script control:
+ * geometry and input can be separate entities. Never fit to ordinary actors,
+ * moving units, hidden objects or non-selectable decoration. */
+static float CL_ColumnControlFit(columnTag_t *upper, columnTag_t *lower, float pixel_x) {
+    if (!cl.viewDef.entities || !cl.viewDef.num_entities) return 1;
+    float const pitch = lower->anchor.y - upper->anchor.y;
+    vec2_t const a = CL_ColumnTagSize(upper), b = CL_ColumnTagSize(lower);
+    float const width = MAX(a.x, b.x);
+    if (!(width > 0) || pitch > a.y + b.y) return 1;
+    float fit = 1;
+    FOR_LOOP(i, cl.viewDef.num_entities) {
+        renderEntity_t const *e = &cl.viewDef.entities[i];
+        if (!e->number || e->number >= MAX_CLIENT_ENTITIES || !e->model ||
+            !(e->flags & RF_UNIT) || (e->flags & (RF_HIDDEN | RF_NOT_SELECTABLE)) ||
+            !e->tint_valid || e->tint.a) continue;
+        centity_t const *cent = &cl.ents[e->number];
+        if (cent->prev.origin.x != cent->current.origin.x ||
+            cent->prev.origin.y != cent->current.origin.y ||
+            cent->prev.origin.z != cent->current.origin.z) continue;
+        vec2_t center;
+        if (!SCR_ProjectWorldPoint(&e->origin, &center) ||
+            center.y < upper->anchor.y || center.y > lower->anchor.y) continue;
+        float const dx = center.x - MAX(upper->anchor.x, lower->anchor.x);
+        if (dx <= 0) continue;
+        /* Project the selection circle on the ground, with one column pitch
+         * reserved even for controls that suppress their selection circle. */
+        float margin = pitch;
+        if (e->radius > 0) {
+            vec2_t x, y;
+            vec3_t rx = e->origin, ry = e->origin;
+            rx.x += e->radius;
+            ry.y += e->radius;
+            if (SCR_ProjectWorldPoint(&rx, &x) && SCR_ProjectWorldPoint(&ry, &y))
+                margin = MAX(margin, hypotf(x.x - center.x, y.x - center.x));
+        }
+        /* Leave the horizontal shadow and one pixel of sampling clearance. */
+        float const ratio = (dx - margin - (TEXT_TAG_SHADOW_X + 1.0f) * pixel_x) / width;
+        if (ratio >= 0.5f) fit = MIN(fit, ratio);
+    }
+    return fit;
+}
+
+/* World anchors project with the camera; labels are in UI units. Vertical
+ * fitting requires two multiline tags. A static heading and its single-line
+ * status can also share a horizontal limit at a stationary pick surface. */
+static void CL_FitTextTagColumns(float *scales, float pixel_x, float pixel_y) {
+    columnTag_t tags[MAX_FLOATING_TEXTS];
+    uint32_t count = 0;
+
+    if (!re.GetTextSize || cl.playerstate.number >= 32) return;
+    FOR_LOOP(i, MAX_FLOATING_TEXTS) {
+        floatingText_t const *tag = &tents.texts[i];
+        vec2_t anchor;
+        if (!tag->active || !tag->is_texttag || !tag->permanent ||
+            tag->attached_entity != UINT32_MAX || tag->velocity_x || tag->velocity_y ||
+            !tag->color.a || !(tag->visible_clients & (1u << cl.playerstate.number)) ||
+            !tag->font || !cl.fonts[tag->font]) continue;
+        if (!SCR_ProjectWorldPoint(&tag->origin, &anchor)) continue;
+        tags[count] = MAKE(columnTag_t, .anchor = anchor, .slot = i, .group = count, .scale = 1.0f,
+            .multiline = strchr(tag->text, '\n') || strstr(tag->text, "|n") || strstr(tag->text, "|N"));
+        count++;
+    }
+    FOR_LOOP(i, count) {
+        columnTag_t *a = &tags[i], *next = NULL;
+        if (!a->multiline && !cl.viewDef.num_entities) continue;
+        FOR_LOOP(j, count) {
+            columnTag_t *b = &tags[j];
+            floatingText_t const *left = &tents.texts[a->slot], *right = &tents.texts[b->slot];
+            if (b->anchor.y <= a->anchor.y || left->font != right->font ||
+                left->origin.x != right->origin.x || fabsf(a->anchor.x - b->anchor.x) > pixel_x) continue;
+            if (!next || b->anchor.y < next->anchor.y) next = b;
+            if (!a->multiline || !b->multiline) continue;
+            /* Each block grows upward, with the shadow below its own anchor. */
+            float const room = b->anchor.y - a->anchor.y - pixel_y;
+            float const height = CL_ColumnTagSize(b).y;
+            if (height > room && room > 0)
+                CL_JoinTagScale(tags, count, a->group, b->group, room / height);
+        }
+        if (next && (a->multiline || !next->multiline) && next->anchor.y - a->anchor.y > pixel_y) {
+            float const fit = CL_ColumnControlFit(a, next, pixel_x);
+            CL_JoinTagScale(tags, count, a->group, next->group, fit);
+        }
+    }
+    FOR_LOOP(i, count) scales[tags[i].slot] = tags[tags[i].group].scale;
+}
+
 /* Draw generic world labels after the 3D frame so they remain presentation
  * overlays while still projecting from a stable world-space spawn point. */
 void CL_DrawTEnts(void) {
     size2_t const window = re.GetWindowSize();
     float const pixel_x = window.width ? SCR_UICanvasWidth() / (float)window.width : 0.0f;
     float const pixel_y = window.height ? UI_BASE_HEIGHT / (float)window.height : 0.0f;
+    /* Three logical points at phone density are wider than a narrow
+     * glyph. Keep the existing limit for measurement, moving and unit tags. */
+    int const fixed_offset = Cvar_Integer("cl_texttag_shadow_x", 3);
+    float const static_shadow = MAX(1.0f, MIN(TEXT_TAG_SHADOW_X, fixed_offset));
+    float tag_scales[MAX_FLOATING_TEXTS] = { 0 };
+    CL_FitTextTagColumns(tag_scales, pixel_x, pixel_y);
 
     FOR_LOOP(i, MAX_FLOATING_TEXTS) {
         floatingText_t *text = &tents.texts[i];
@@ -464,21 +582,30 @@ void CL_DrawTEnts(void) {
         color.a = (uint8_t)(color.a * MAX(0.0f, MIN(1.0f, alpha)));
         shadow = MAKE(color32_t, 0, 0, 0, color.a);
 
-        /* Warsmash's built-in gain labels are left-origin text with a small
-         * dark drop shadow; the game, not this generic client path, supplies
-         * resource-specific colour/font/timing. */
-        rect = MAKE(rect_t, screen.x + 3.0f * pixel_x, screen.y + 1.0f * pixel_y,
+        /* A keyed tag grows upward from its lower-left world anchor. Let
+         * the renderer align the full text block, including hard breaks;
+         * one-shot labels keep their top-left origin. */
+        uiFontJustificationV_t const valign = text->is_texttag ? FONT_JUSTIFYBOTTOM : FONT_JUSTIFYTOP;
+        float const top = text->is_texttag ? screen.y - UI_BASE_HEIGHT : screen.y;
+        float const tag_scale = tag_scales[i] > 0.0f ? tag_scales[i] : 1.0f;
+        uint8_t const fit_flags = tag_scale < 1.0f ? DRAW_TEXT_SCALE_GLYPHS : 0;
+        float const shadow_x = text->is_texttag && text->permanent &&
+            text->attached_entity == UINT32_MAX && !text->velocity_x && !text->velocity_y
+            ? static_shadow : TEXT_TAG_SHADOW_X;
+        rect = MAKE(rect_t, screen.x + shadow_x * pixel_x, top + 1.0f * pixel_y,
                     SCR_UICanvasWidth(), UI_BASE_HEIGHT);
         re.DrawText(&MAKE(drawText_t,
             .font = cl.fonts[text->font], .text = text->text, .rect = rect,
             .color = shadow, .textWidth = SCR_UICanvasWidth(),
-            .halign = FONT_JUSTIFYLEFT, .valign = FONT_JUSTIFYTOP));
+            .lineHeight = tag_scale, .flags = fit_flags | DRAW_TEXT_FIXED_COLOR,
+            .halign = FONT_JUSTIFYLEFT, .valign = valign));
         rect.x = screen.x;
-        rect.y = screen.y;
+        rect.y = top;
         re.DrawText(&MAKE(drawText_t,
             .font = cl.fonts[text->font], .text = text->text, .rect = rect,
             .color = color, .textWidth = SCR_UICanvasWidth(),
-            .halign = FONT_JUSTIFYLEFT, .valign = FONT_JUSTIFYTOP));
+            .lineHeight = tag_scale, .flags = fit_flags,
+            .halign = FONT_JUSTIFYLEFT, .valign = valign));
     }
 }
 
@@ -515,8 +642,325 @@ static void test_start_deform(terrainDeform_t const *deformation) { test_deform 
 static void test_stop_deform(uint32_t id, uint32_t fade_ms) { test_deform_stop_id = id; test_deform_stop_fade = fade_ms; }
 static void test_stop_all_deforms(void) { test_deform_stop_alls++; }
 
+static drawText_t test_tag_draws[4];
+static uint32_t test_tag_draw_count;
+
+static size2_t test_tag_window(void) { return MAKE(size2_t, 1200, 900); }
+
+static void test_tag_capture(drawText_t const *draw) {
+    if (test_tag_draw_count < 4) test_tag_draws[test_tag_draw_count] = *draw;
+    test_tag_draw_count++;
+}
+
+TEST(client_tent, texttag_uses_bottom_left_world_anchor) {
+    floatingText_t saved_texts[MAX_FLOATING_TEXTS];
+    refExport_t const saved_re = re;
+    mat4_t const projection = cl.viewDef.viewProjectionMatrix;
+    rect_t const viewport = cl.viewDef.viewport, scissor = cl.viewDef.scissor;
+    uint32_t const player = cl.playerstate.number;
+    font_t const *saved_font = cl.fonts[1];
+    float const x = SCR_UICanvasWidth() * 0.5f, y = UI_BASE_HEIGHT * 0.5f;
+    floatingText_t const label = {
+        .active = true, .font = 1, .permanent = true, .is_texttag = true,
+        .text = "|cFF00FFFF首行|r\n第二行|n末行",
+        .visible_clients = 1u, .attached_entity = UINT32_MAX,
+    };
+
+    memcpy(saved_texts, tents.texts, sizeof(saved_texts));
+    memset(tents.texts, 0, sizeof(tents.texts));
+    tents.texts[0] = label;
+    tents.texts[1] = label;
+    tents.texts[1].is_texttag = false; /* independent one-shot label */
+    cl.playerstate.number = 0;
+    cl.fonts[1] = (font_t const *)&projection; /* opaque to capture */
+    memset(&cl.viewDef.viewProjectionMatrix, 0, sizeof(projection));
+    cl.viewDef.viewProjectionMatrix.v[15] = 1.0f;
+    cl.viewDef.viewport = cl.viewDef.scissor = MAKE(rect_t, 0, 0, 1, 1);
+    test_tag_draw_count = 0;
+    re.GetWindowSize = test_tag_window;
+    re.DrawText = test_tag_capture;
+    CL_DrawTEnts();
+    re = saved_re;
+    cl.viewDef.viewProjectionMatrix = projection;
+    cl.viewDef.viewport = viewport;
+    cl.viewDef.scissor = scissor;
+    cl.fonts[1] = saved_font;
+    cl.playerstate.number = player;
+    memcpy(tents.texts, saved_texts, sizeof(saved_texts));
+
+    T_EQ(test_tag_draw_count, 4u);
+    FOR_LOOP(i, 4) {
+        drawText_t const *draw = &test_tag_draws[i];
+        bool const shadow = (i % 2) == 0;
+        T_EQ(draw->halign, FONT_JUSTIFYLEFT);
+        T_EQ(!!(draw->flags & DRAW_TEXT_FIXED_COLOR), shadow);
+        T_FEQ(draw->rect.x, x + (shadow ? 3.0f * SCR_UICanvasWidth() / 1200.0f : 0), 0.00001f);
+        if (i < 2) {
+            T_EQ(draw->valign, FONT_JUSTIFYBOTTOM);
+            T_FEQ(draw->rect.y + draw->rect.h, y + (shadow ? UI_BASE_HEIGHT / 900.0f : 0), 0.00001f);
+        } else {
+            T_EQ(draw->valign, FONT_JUSTIFYTOP);
+            T_FEQ(draw->rect.y, y + (shadow ? UI_BASE_HEIGHT / 900.0f : 0), 0.00001f);
+        }
+    }
+}
+
+/* A synthetic font supplies measured layout height (NOT assumed glyph size).
+ * Put the lower label in slot zero so draw order cannot dictate the fit. */
+static vec2_t test_tag_measure(drawText_t const *d) {
+    float const rows = strchr(d->text, '\n') ? 3.0f : 2.0f;
+    float const factor = (d->flags & DRAW_TEXT_SCALE_GLYPHS) ? d->lineHeight : 1.0f;
+    return MAKE(vec2_t, 0.15f * factor, rows * UI_BASE_HEIGHT * 0.025f * factor);
+}
+
+TEST(client_tent, texttag_static_multiline_column_fits) {
+    floatingText_t saved_texts[MAX_FLOATING_TEXTS];
+    refExport_t const saved_re = re;
+    mat4_t const projection = cl.viewDef.viewProjectionMatrix;
+    rect_t const viewport = cl.viewDef.viewport, scissor = cl.viewDef.scissor;
+    uint32_t const player = cl.playerstate.number;
+    font_t const *saved_font = cl.fonts[1];
+    float const pixel = UI_BASE_HEIGHT / (float)test_tag_window().height;
+    float const gap = UI_BASE_HEIGHT * 0.04f;
+    float const fit = (gap - pixel) / (UI_BASE_HEIGHT * 0.05f);
+    floatingText_t const lower = {
+        .active = true, .font = 1, .permanent = true, .is_texttag = true,
+        .text = "甲乙|n丙丁", .color = COLOR32_WHITE, .origin = { 0, -0.08f, 0 },
+        .visible_clients = 1u, .attached_entity = UINT32_MAX
+    };
+    floatingText_t const upper = {
+        .active = true, .font = 1, .permanent = true, .is_texttag = true,
+        .text = "|cFF00FFFF一|r\n二\n三", .color = COLOR32_WHITE,
+        .visible_clients = 1u, .attached_entity = UINT32_MAX
+    };
+
+    memcpy(saved_texts, tents.texts, sizeof(saved_texts));
+    memset(tents.texts, 0, sizeof(tents.texts));
+    cl.playerstate.number = 0;
+    cl.fonts[1] = (font_t const *)&projection; /* opaque to capture */
+    memset(&cl.viewDef.viewProjectionMatrix, 0, sizeof(projection));
+    cl.viewDef.viewProjectionMatrix.v[0] = cl.viewDef.viewProjectionMatrix.v[5] =
+        cl.viewDef.viewProjectionMatrix.v[15] = 1.0f;
+    cl.viewDef.viewport = cl.viewDef.scissor = MAKE(rect_t, 0, 0, 1, 1);
+    re.GetWindowSize = test_tag_window;
+    re.GetTextSize = test_tag_measure;
+    re.DrawText = test_tag_capture;
+
+    FOR_LOOP(order, 2) {
+        tents.texts[order] = lower;
+        tents.texts[1 - order] = upper;
+        test_tag_draw_count = 0;
+        CL_DrawTEnts();
+        T_EQ(test_tag_draw_count, 4u);
+        FOR_LOOP(i, 4) {
+            drawText_t const *d = &test_tag_draws[i];
+            bool const shadow = !(i % 2);
+            T_ASSERT(d->flags & DRAW_TEXT_SCALE_GLYPHS);
+            T_EQ(!!(d->flags & DRAW_TEXT_FIXED_COLOR), shadow);
+            T_FEQ(d->lineHeight, fit, 0.00001f);
+            T_EQ(d->valign, FONT_JUSTIFYBOTTOM);
+            T_STREQ(d->text, i / 2 == order ? lower.text : upper.text);
+            T_FEQ(d->rect.y + d->rect.h, UI_BASE_HEIGHT * 0.5f +
+                  (i / 2 == order ? gap : 0) + (shadow ? pixel : 0), 0.00001f);
+        }
+        drawText_t const *a = &test_tag_draws[order * 2 + 1];
+        drawText_t const *b = &test_tag_draws[(1 - order) * 2];
+        float const top = a->rect.y + a->rect.h - test_tag_measure(a).y;
+        T_ASSERT(top + 0.00001f >= b->rect.y + b->rect.h);
+    }
+
+    /* No font collapse for coincident/nearly coincident labels, no cross-column
+     * fitting or intervention in single lines, private, moving or transient tags. */
+    FOR_LOOP(which, 11) {
+        tents.texts[0] = lower;
+        tents.texts[1] = upper;
+        switch (which) {
+        case 0: tents.texts[1].origin.y = lower.origin.y; break;
+        case 1: tents.texts[1].origin.y = lower.origin.y + 0.001f; break;
+        case 2: tents.texts[1].origin.x = 0.5f; break;
+        case 3: tents.texts[1].origin.y = 0.3f; break;
+        case 4: tents.texts[1].visible_clients = 2u; break;
+        case 5: tents.texts[1].velocity_y = 0.1f; break;
+        case 6: tents.texts[1].permanent = false; break;
+        case 7: tents.texts[1].is_texttag = false; break;
+        case 8: tents.texts[1].attached_entity = 0; break;
+        case 9: memcpy(tents.texts[1].text, "single", sizeof("single")); break;
+        case 10: tents.texts[1].color.a = 0; break;
+        }
+        test_tag_draw_count = 0;
+        CL_DrawTEnts();
+        T_ASSERT(test_tag_draw_count >= 2u && test_tag_draw_count <= 4u);
+        FOR_LOOP(i, test_tag_draw_count)
+            T_ASSERT(!(test_tag_draws[i].flags & DRAW_TEXT_SCALE_GLYPHS));
+    }
+    re = saved_re;
+    cl.viewDef.viewProjectionMatrix = projection;
+    cl.viewDef.viewport = viewport;
+    cl.viewDef.scissor = scissor;
+    cl.fonts[1] = saved_font;
+    cl.playerstate.number = player;
+    memcpy(tents.texts, saved_texts, sizeof(saved_texts));
+}
+
+static vec2_t test_tag_control_measure(drawText_t const *d) {
+    float const scale = d->flags & DRAW_TEXT_SCALE_GLYPHS ? d->lineHeight : 1.0f;
+    bool const multi = strchr(d->text, '\n') != NULL;
+    return MAKE(vec2_t, (strcmp(d->text, "status") ? 0.15f : 0.07f) * scale,
+                (multi ? 3.0f : 1.0f) * UI_BASE_HEIGHT * 0.025f * scale);
+}
+
+static void test_tag_control_pair(bool single) {
+    floatingText_t saved_texts[MAX_FLOATING_TEXTS];
+    refExport_t const saved_re = re;
+    viewDef_t const view = cl.viewDef;
+    centity_t const saved_entity = cl.ents[1];
+    uint32_t const player = cl.playerstate.number;
+    font_t const *saved_font = cl.fonts[1];
+    floatingText_t upper = {
+        .active = true, .font = 1, .permanent = true, .is_texttag = true,
+        .text = "|cFF00FFFF一|r\n二\n三", .color = COLOR32_WHITE,
+        .visible_clients = 1u, .attached_entity = UINT32_MAX
+    };
+    if (single) memcpy(upper.text, "Long heading", sizeof("Long heading"));
+    floatingText_t lower = upper;
+    memcpy(lower.text, "status", sizeof("status"));
+    lower.origin.y = -0.08f;
+    memcpy(saved_texts, tents.texts, sizeof(saved_texts));
+    memset(tents.texts, 0, sizeof(tents.texts));
+    cl.playerstate.number = 0;
+    cl.fonts[1] = (font_t const *)&view; /* opaque to capture */
+    memset(&cl.viewDef.viewProjectionMatrix, 0, sizeof(mat4_t));
+    cl.viewDef.viewProjectionMatrix.v[0] = cl.viewDef.viewProjectionMatrix.v[5] =
+        cl.viewDef.viewProjectionMatrix.v[15] = 1.0f;
+    cl.viewDef.viewport = cl.viewDef.scissor = MAKE(rect_t, 0, 0, 1, 1);
+    re.GetWindowSize = test_tag_window;
+    re.GetTextSize = test_tag_control_measure;
+    re.DrawText = test_tag_capture;
+    float const saved_width = CL_TestSwapCanvasWidth(UI_BASE_WIDTH);
+    float const half = SCR_UICanvasWidth() * 0.5f;
+    float const pitch = UI_BASE_HEIGHT * 0.04f;
+    renderEntity_t target;
+    cl.viewDef.entities = &target;
+    cl.viewDef.num_entities = 1;
+    FOR_LOOP(which, 17) {
+        /* A localized warning above a single status. It clears a
+         * stationary transparent pick target, not a passing or idle actor. */
+        bool const reverse = which == 1;
+        tents.texts[reverse] = upper;
+        tents.texts[!reverse] = lower;
+        target = MAKE(renderEntity_t, .origin = { 0.125f / half, -0.04f, 0 },
+                      .model = (model_t const *)&view, .flags = RF_UNIT,
+                      .tint_valid = true, .number = 1, .radius = -1.0f);
+        memset(&cl.ents[1], 0, sizeof(cl.ents[1]));
+        switch (which) {
+        case 2: target.tint.a = 255; break;
+        case 3: target.flags |= RF_HIDDEN; break;
+        case 4: target.flags |= RF_NOT_SELECTABLE; break;
+        case 5: target.origin.y = 0.01f; break;
+        case 6: target.origin.x = -target.origin.x; break;
+        case 7: target.origin.x *= 2.0f; break;
+        case 8: target.origin.x *= 0.25f; break;
+        case 9: target.tint_valid = false; break;
+        case 10: target.flags = 0; break;
+        case 11: target.number = 0; break;
+        case 12: break; /* movement below */
+        case 13: target.radius = 0.032f / half; break;
+        case 14: tents.texts[1].origin.x += 0.25f; break; /* unrelated label */
+        case 15: tents.texts[1].origin.y = -0.3f; break; /* separate rows */
+        case 16: tents.texts[0].velocity_x = 0.1f; break; /* ordinary moving label */
+        }
+        cl.ents[1].current.origin = cl.ents[1].prev.origin = target.origin;
+        if (which == 12) cl.ents[1].prev.origin.x += 0.1f;
+        test_tag_draw_count = 0;
+        CL_DrawTEnts();
+        T_EQ(test_tag_draw_count, 4u);
+        FOR_LOOP(i, 4) {
+            drawText_t const *d = &test_tag_draws[i];
+            T_EQ(!!(d->flags & DRAW_TEXT_SCALE_GLYPHS), (which < 2 || which == 13));
+            T_STREQ(d->text, i / 2 == reverse ? upper.text : lower.text);
+            if (which < 2 || which == 13) {
+                float const margin = which == 13 ? 0.032f : pitch;
+                T_ASSERT(d->lineHeight > 0.55f);
+                T_FEQ(d->lineHeight, test_tag_draws[0].lineHeight, 0.00001f);
+                T_ASSERT(d->rect.x + test_tag_control_measure(d).x <= half + 0.125f - margin + 0.00001f);
+            }
+        }
+    }
+    CL_TestSwapCanvasWidth(saved_width);
+    re = saved_re;
+    cl.viewDef = view;
+    cl.ents[1] = saved_entity;
+    cl.fonts[1] = saved_font;
+    cl.playerstate.number = player;
+    memcpy(tents.texts, saved_texts, sizeof(saved_texts));
+}
+
+TEST(client_tent, texttag_static_column_preserves_click_targets) {
+    test_tag_control_pair(false);
+}
+
+TEST(client_tent, texttag_single_line_pair_preserves_click_targets) {
+    test_tag_control_pair(true);
+}
+
+TEST(client_tent, texttag_phone_shadow_does_not_print_a_second_copy) {
+    floatingText_t saved_texts[MAX_FLOATING_TEXTS];
+    refExport_t const saved_re = re;
+    viewDef_t const saved_view = cl.viewDef;
+    uint32_t const player = cl.playerstate.number;
+    font_t const *saved_font = cl.fonts[1];
+    int const old_shadow = Cvar_Integer("cl_texttag_shadow_x", 3);
+    floatingText_t const stationary = {
+        .active = true, .font = 1, .permanent = true, .is_texttag = true,
+        .text = "Name 10", .color = COLOR32_WHITE,
+        .visible_clients = 1u, .attached_entity = UINT32_MAX
+    };
+    memcpy(saved_texts, tents.texts, sizeof(saved_texts));
+    memset(tents.texts, 0, sizeof(tents.texts));
+    cl.playerstate.number = 0;
+    cl.fonts[1] = (font_t const *)&saved_view;
+    memset(&cl.viewDef, 0, sizeof(cl.viewDef));
+    cl.viewDef.viewProjectionMatrix.v[15] = 1.0f;
+    cl.viewDef.viewport = cl.viewDef.scissor = MAKE(rect_t, 0, 0, 1, 1);
+    re.GetWindowSize = test_tag_window;
+    re.DrawText = test_tag_capture;
+    re.GetTextSize = NULL;
+    float const old_width = CL_TestSwapCanvasWidth(UI_BASE_WIDTH);
+    float const px = SCR_UICanvasWidth() / (float)test_tag_window().width;
+    T_ASSERT(px > 0.0001f);
+    float const py = UI_BASE_HEIGHT / (float)test_tag_window().height;
+    FOR_LOOP(which, 8) {
+        tents.texts[0] = stationary;
+        Cvar_SetValue("cl_texttag_shadow_x", which == 1 ? 3 : which == 6 ? 12 : which == 7 ? -1 : 1);
+        switch (which) {
+        case 2: tents.texts[0].is_texttag = false; break;
+        case 3: tents.texts[0].velocity_x = 0.1f; break;
+        case 4: tents.texts[0].permanent = false; break;
+        case 5: tents.texts[0].attached_entity = 0; break;
+        }
+        test_tag_draw_count = 0;
+        CL_DrawTEnts();
+        drawText_t const *a = &test_tag_draws[0], *b = &test_tag_draws[1];
+        T_EQ(test_tag_draw_count, 2u);
+        fprintf(stderr, "TAGOFFSET case=%u width=%.3f requested=%d dx=%.3f dy=%.3f\n",
+                which, SCR_UICanvasWidth(), Cvar_Integer("cl_texttag_shadow_x", 3),
+                (a->rect.x - b->rect.x) / px, (a->rect.y - b->rect.y) / py);
+        T_FEQ(a->rect.x - b->rect.x, (which == 0 || which == 7 ? 1.0f : 3.0f) * px, 0.00001f);
+        T_FEQ(a->rect.y - b->rect.y, py, 0.00001f);
+        T_ASSERT((a->flags & DRAW_TEXT_FIXED_COLOR) && !(b->flags & DRAW_TEXT_FIXED_COLOR));
+    }
+    CL_TestSwapCanvasWidth(old_width);
+    Cvar_SetValue("cl_texttag_shadow_x", old_shadow);
+    re = saved_re;
+    cl.viewDef = saved_view;
+    cl.fonts[1] = saved_font;
+    cl.playerstate.number = player;
+    memcpy(tents.texts, saved_texts, sizeof(saved_texts));
+}
+
 TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     uint8_t buf[256];
+    char label[128];
     sizeBuf_t sb = { .data = buf, .maxsize = sizeof(buf) };
     floatingText_t saved_texts[MAX_FLOATING_TEXTS];
     vec3_t const pos = { 12.0f, 34.0f, 56.0f };
@@ -525,6 +969,8 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     memcpy(saved_texts, tents.texts, sizeof(saved_texts));
     memset(tents.texts, 0, sizeof(tents.texts));
     cl.time = 400;
+    memset(label, 'A', 124);
+    memcpy(label + 124, "尾", 4);
     MSG_WriteByte(&sb, TE_TEXT_TAG);
     MSG_WriteShort(&sb, 4);
     MSG_WriteLong(&sb, 19);
@@ -533,7 +979,7 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     MSG_WritePos(&sb, &pos);
     MSG_WriteLong(&sb, -1);
     MSG_WriteFloat(&sb, 40.0f);
-    MSG_WriteString(&sb, "150!");
+    MSG_WriteString(&sb, label);
     MSG_WriteLong(&sb, (int32_t)0xff0000ffu);
     MSG_WriteShort(&sb, 2);
     MSG_WriteLong(&sb, 2000);
@@ -547,7 +993,7 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     T_ASSERT(tents.texts[0].is_texttag);
     T_EQ(tents.texts[0].texttag_id, 4u);
     T_EQ(tents.texts[0].texttag_generation, 19u);
-    T_STREQ(tents.texts[0].text, "150!");
+    T_STREQ(tents.texts[0].text, label);
     T_EQ(tents.texts[0].visible_clients, 3u);
     T_EQ(tents.texts[0].attached_entity, UINT32_MAX);
     T_FEQ(tents.texts[0].height_offset, 40.0f, 0.001f);

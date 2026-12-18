@@ -10,6 +10,9 @@
 
 edict_t *alloc_test_unit(uint32_t class_id, float x, float y);
 void setup_test_world(void);
+void CM_SetupTestPathmap(uint32_t width, uint32_t height, uint8_t const *cells);
+void CM_SetupTestWorldBounds(box2_t const *bounds);
+void CM_ProcessPathJobs(uint32_t work_budget);
 void reset_entities(void);
 bool run_test_jass(cstring_t src);
 slkTestData_t *parse_slk_string(char const *slk_text);
@@ -306,6 +309,118 @@ TEST(wc3_items, spawned_world_item_starts_on_authored_stand_frame) {
 
     T_ASSERT(item->s.model > 0);
     T_EQ(item->s.frame, 333);
+}
+
+/* An item is a widget. Read its authored life before and inside the pickup
+ * trigger, including for a powerup awaiting end-of-event cleanup. */
+TEST(wc3_items, jass_item_life_at_spawn_and_powerup_pickup) {
+    char const items[] =
+        "ID;PWXL;N;EBB;Y3;X5\n"
+        "C;Y1;X1;K\"itemID\"\nC;Y1;X2;K\"file\"\nC;Y1;X3;K\"itemClass\"\nC;Y1;X4;K\"HP\"\nC;Y1;X5;K\"powerup\"\n"
+        "C;Y2;X1;K\"ihl1\"\nC;Y2;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y2;X3;K\"Purchasable\"\nC;Y2;X4;K137\nC;Y2;X5;K\"TRUE\"\n"
+        "C;Y3;X1;K\"ihl2\"\nC;Y3;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y3;X3;K\"Charged\"\nE\n";
+    setup_test_world();
+    slkTestData_t *rows = parse_slk_string(items), *old = G_SetSLKRows("ItemData", rows);
+    T_NOT_NULL(old);
+    if (!old) { free_slk_rows(rows); return; }
+    T_EQ(G_ItemData(FS_SLKKey("ihl1"))->HP, 137);
+    bool const ready = run_test_jass(
+        "native GetManipulatedItem takes nothing returns item\n"
+        "globals\n"
+        "  real readLife = -1.\n"
+        "endglobals\n"
+        "function recordItemLife takes nothing returns nothing\n"
+        "  set readLife = GetWidgetLife(GetManipulatedItem())\n"
+        "endfunction\n"
+        "function verifyLife takes nothing returns nothing\n"
+        "  call BJassAssert(readLife == 137., \"pickup event lost item life\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  local item a = CreateItem('ihl1', 64., 64.)\n"
+        "  local item b = CreateItem('ihl2', 96., 64.)\n"
+        "  call BJassAssert(a != null and b != null, \"test item creation\")\n"
+        "  call BJassAssert(GetItemType(a) == ConvertItemType(4), \"itemClass alias\")\n"
+        "  call BJassAssert(GetWidgetLife(b) == 0., \"do not invent absent HP\")\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(3), EVENT_PLAYER_UNIT_PICKUP_ITEM, null)\n"
+        "  call TriggerAddAction(t, function recordItemLife)\n"
+        "  call BJassAssert(GetWidgetLife(a) == 137., \"authored HP missing at spawn\")\n"
+        "endfunction\n");
+    T_ASSERT(ready);
+    edict_t *item = NULL;
+    FOR_LOOP(i, globals.num_edicts) {
+        if (g_edicts[i].inuse && g_edicts[i].class_id == FS_SLKKey("ihl1")) item = &g_edicts[i];
+    }
+    T_NOT_NULL(item);
+    if (item) {
+        T_FEQ(item->health.max_value, 137, 0.001f);
+        T_FEQ(item->health.value, 137, 0.001f);
+    }
+    if (ready && item) {
+        edict_t *hero = make_item_test_inventory_unit(64, 64);
+        hero->s.player = 3;
+        T_ASSERT(G_PickupItem(hero, item));
+        T_ASSERT(G_ItemState(item) && G_ItemState(item)->pending_use_removal);
+        G_RunEvents();
+        jass_runevents(level.vm);
+        jass_callbyname(level.vm, "verifyLife", true);
+        jass_runevents(level.vm);
+        T_ASSERT(!jass_rterror_pending(level.vm));
+        G_RunConsumedItemFrees();
+        T_ASSERT(!G_IsItem(item));
+    }
+    G_SetSLKRows("ItemData", old);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_items, jass_item_life_script_override_survives_save) {
+    char const items[] =
+        "ID;PWXL;N;EBB;Y2;X5\n"
+        "C;Y1;X1;K\"itemID\"\nC;Y1;X2;K\"file\"\nC;Y1;X3;K\"class\"\nC;Y1;X4;K\"HP\"\nC;Y1;X5;K\"uses\"\n"
+        "C;Y2;X1;K\"ihl3\"\nC;Y2;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y2;X3;K\"Charged\"\nC;Y2;X4;K89\nC;Y2;X5;K3\nE\n";
+    cstring_t path = Test_TempPath("wc3-item-widget-life.bin");
+    setup_test_world();
+    slkTestData_t *rows = parse_slk_string(items), *old = G_SetSLKRows("ItemData", rows);
+    T_NOT_NULL(old);
+    if (!old) { free_slk_rows(rows); return; }
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local item a = CreateItem('ihl3', 64., 64.)\n"
+        "  call BJassAssert(a != null, \"charged item creation\")\n"
+        "  call SetWidgetLife(a, 247.)\n"
+        "  call BJassAssert(GetWidgetLife(a) == 247., \"unit-only life cap must not clamp items\")\n"
+        "  call SetItemPawnable(a, true)\n"
+        "endfunction\n"));
+    edict_t *item = NULL;
+    FOR_LOOP(i, globals.num_edicts) {
+        if (g_edicts[i].inuse && g_edicts[i].class_id == FS_SLKKey("ihl3")) item = &g_edicts[i];
+    }
+    T_NOT_NULL(item);
+    if (item) {
+        uint32_t const index = item->s.number;
+        T_FEQ(item->health.max_value, 89, 0.001f);
+        T_FEQ(item->health.value, 247, 0.001f);
+        T_EQ(G_ItemCharges(item), 3);
+        bool const written = WriteGame(path);
+        T_ASSERT(written);
+        if (written) {
+            item->health.value = 1;
+            item->health.max_value = 2;
+            bool const loaded = ReadGame(path);
+            T_ASSERT(loaded);
+            if (loaded) {
+                item = &g_edicts[index];
+                T_ASSERT(G_IsItem(item));
+                T_FEQ(item->health.value, 247, 0.001f);
+                T_FEQ(item->health.max_value, 89, 0.001f);
+                T_EQ(G_ItemCharges(item), 3);
+                T_ASSERT(G_ItemState(item) && G_ItemState(item)->pawnable_set && G_ItemState(item)->pawnable);
+            }
+            remove(path);
+        }
+    }
+    G_SetSLKRows("ItemData", old);
+    free_slk_rows(rows);
 }
 
 TEST(wc3_items, spawn_initializes_scroll_charges_from_item_data) {
@@ -2972,6 +3087,109 @@ TEST(wc3_items, selected_neutral_shop_shows_and_clears_authored_patron_arrow) {
     G_TestPopAbilityConfig();
 }
 
+/* Capture the command layer itself: a successful server-side purchase alone
+ * does not guarantee the player can click a covered command. */
+static struct {
+    int x[12], y[12];
+    unsigned count;
+    bool move, stock;
+} mobile_shop_card;
+
+static void capture_mobile_shop(pfWriteType_t type, void const *value) {
+    uiFrame_t const *frame = value;
+    if (type != PF_UIFRAME || !frame || frame->flags.type != FT_COMMANDBUTTON) return;
+    unsigned const i = mobile_shop_card.count++;
+    if (i >= 12) return;
+    mobile_shop_card.x[i] = frame->points.x[FPP_MIN].offset;
+    mobile_shop_card.y[i] = frame->points.y[FPP_MIN].offset;
+    if (!frame->onclick) return;
+    if (!strcmp(frame->onclick, "button CmdMove")) mobile_shop_card.move = true;
+    if (!strcmp(frame->onclick, "button nmer")) mobile_shop_card.stock = true;
+}
+
+TEST(wc3_items, mobile_shop_keeps_stock_and_move_separately_clickable) {
+    void (*old_write)(pfWriteType_t, void const *) = gi.Write;
+    setup_test_world();
+    edict_t *player = &g_edicts[0];
+    gameClient_t *client = player->client;
+    client->ps.number = 0;
+    client->ps.stats[PLAYERSTATE_RESOURCE_GOLD] = 1000;
+    client->ps.stats[PLAYERSTATE_RESOURCE_LUMBER] = 500;
+    client->ps.stats[PLAYERSTATE_RESOURCE_FOOD_CAP] = 20;
+    make_unit_shop_patron(100, 0, 0);
+    edict_t *shop = make_unit_test_shop(0, 0);
+    shop->s.player = 0;
+    T_ASSERT(G_AddUnitStock(shop, MAKEFOURCC('n','m','e','r'), 1, 1));
+    G_SelectEntity(client, shop);
+    memset(&mobile_shop_card, 0, sizeof(mobile_shop_card));
+    gi.Write = capture_mobile_shop;
+    Get_Commands_f(player);
+    gi.Write = old_write;
+    T_ASSERT(mobile_shop_card.move);
+    T_ASSERT(mobile_shop_card.stock);
+    T_ASSERT(mobile_shop_card.count >= 2 && mobile_shop_card.count <= 12);
+    FOR_LOOP(i, MIN(12u, mobile_shop_card.count)) {
+        FOR_LOOP(j, i) {
+            T_ASSERT(mobile_shop_card.x[i] != mobile_shop_card.x[j] ||
+                     mobile_shop_card.y[i] != mobile_shop_card.y[j]);
+        }
+    }
+}
+
+/* Custom sale actions can consume the purchased unit before reading its name.
+ * Only this event's own sold unit remains readable, not other pending frees. */
+TEST(wc3_items, mobile_shop_removed_sale_identity_lasts_only_for_its_action) {
+    setup_test_world();
+    edict_t *player = &g_edicts[0];
+    gameClient_t *client = player->client;
+    client->ps.number = 0;
+    client->ps.stats[PLAYERSTATE_RESOURCE_GOLD] = 1000;
+    client->ps.stats[PLAYERSTATE_RESOURCE_LUMBER] = 500;
+    client->ps.stats[PLAYERSTATE_RESOURCE_FOOD_CAP] = 20;
+    make_unit_shop_patron(100, 0, 0);
+    edict_t *shop = make_unit_test_shop(0, 0);
+    T_ASSERT(G_AddUnitStock(shop, MAKEFOURCC('n','m','e','r'), 1, 1));
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  hashtable ht = null\n"
+        "  integer soldType = 0\n"
+        "  string soldName = \"\"\n"
+        "endglobals\n"
+        "function on_sale takes nothing returns nothing\n"
+        "  local unit other = CreateUnit(Player(0), 'hpea', 64., 0., 0.)\n"
+        "  call SaveUnitHandle(ht, 1, 1, GetSoldUnit())\n"
+        "  call SaveUnitHandle(ht, 1, 2, other)\n"
+        "  call RemoveUnit(other)\n"
+        "  call RemoveUnit(LoadUnitHandle(ht, 1, 1))\n"
+        "  set soldType = GetUnitTypeId(LoadUnitHandle(ht, 1, 1))\n"
+        "  set soldName = GetUnitName(LoadUnitHandle(ht, 1, 1))\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 1, 2) == null, \"unrelated removed unit revived\")\n"
+        "  call BJassAssert(LoadItemHandle(ht, 1, 1) == null, \"removed unit aliased as item\")\n"
+        "endfunction\n"
+        "function verify_sale takes nothing returns nothing\n"
+        "  call BJassAssert(soldType == 'nmer', \"missing sold type after RemoveUnit\")\n"
+        "  call BJassAssert(soldName == GetObjectName('nmer'), \"missing sold name after RemoveUnit\")\n"
+        "  call BJassAssert(LoadUnitHandle(ht, 1, 1) == null, \"removed unit escaped callback\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  set ht = InitHashtable()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(PLAYER_NEUTRAL_PASSIVE), EVENT_PLAYER_UNIT_SELL, null)\n"
+        "  call TriggerAddAction(t, function on_sale)\n"
+        "endfunction\n"));
+    T_ASSERT(G_ShopPurchaseUnit(player, shop, MAKEFOURCC('n','m','e','r')));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    jass_callbyname(level.vm, "verify_sale", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    G_RunDeferredFrees();
+    jass_callbyname(level.vm, "verify_sale", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
+
 TEST(wc3_items, neutral_unit_shop_runtime_stock_override_is_immediate_and_replenishes) {
     edict_t *player;
     gameClient_t *client;
@@ -3006,6 +3224,68 @@ TEST(wc3_items, neutral_unit_shop_runtime_stock_override_is_immediate_and_replen
 
     G_RemoveUnitStock(shop, MAKEFOURCC('n','m','e','r'));
     T_EQ(G_GetShopButtons(&params), 0);
+}
+
+/* Dynamic sale slots belong to Asud. A profile entry (or a change to its
+ * stock count) is not one of the runtime types added by a map. */
+TEST(wc3_items, dynamic_unit_stock_does_not_lose_slots_to_profile_buttons) {
+    uint32_t const fixed = MAKEFOURCC('n','m','e','r');
+    uint32_t const first = MAKEFOURCC('h','p','e','a');
+    uint32_t const second = MAKEFOURCC('h','f','o','o');
+    setup_test_world();
+    edict_t *shop = make_unit_test_shop(0, 0);
+    G_SetStockSlots(shop, false, 1);
+    T_ASSERT(G_AddUnitStock(shop, fixed, 2, 2));
+    T_ASSERT(G_AddUnitStock(shop, first, 1, 1));
+    T_ASSERT(G_ShopSellsUnit(shop, fixed));
+    T_ASSERT(G_ShopSellsUnit(shop, first));
+    T_ASSERT(G_AddUnitStock(shop, first, 2, 2));
+    T_ASSERT(!G_AddUnitStock(shop, second, 1, 1));
+    G_RemoveUnitStock(shop, fixed);
+    T_ASSERT(!G_AddUnitStock(shop, second, 1, 1));
+    T_ASSERT(G_AddUnitStock(shop, fixed, 1, 1));
+    G_RemoveUnitStock(shop, first);
+    T_ASSERT(G_AddUnitStock(shop, second, 1, 1));
+    T_ASSERT(G_ShopSellsUnit(shop, second));
+    T_ASSERT(!G_ShopSellsUnit(shop, first));
+    G_SetStockSlots(shop, false, 0);
+    T_ASSERT(!G_AddUnitStock(shop, first, 1, 1));
+}
+
+TEST(wc3_items, dynamic_unit_stock_excludes_unavailable_types_per_buyer) {
+    uint32_t const id = MAKEFOURCC('n','m','e','r');
+    gameCommandButton_t buttons[12];
+    setup_test_world();
+    edict_t *player = &g_edicts[0];
+    gameClient_t *client = player->client;
+    client->ps.number = 0;
+    client->ps.stats[PLAYERSTATE_RESOURCE_GOLD] = 500;
+    client->ps.stats[PLAYERSTATE_RESOURCE_LUMBER] = 100;
+    client->ps.stats[PLAYERSTATE_RESOURCE_FOOD_CAP] = 10;
+    make_unit_shop_patron(100, 0, 0);
+    edict_t *shop = make_unit_test_shop(0, 0);
+    shopItemButtonsParams_t view = { .client = client, .shop = shop, .buttons = buttons, .max_buttons = 12 };
+    T_ASSERT(G_AddUnitStock(shop, id, 1, 1));
+    T_EQ(G_GetShopButtons(&view), 1);
+    T_ASSERT(!buttons[0].disabled);
+    G_SetPlayerTechMaxAllowed(client, id, 0);
+    T_EQ(G_GetShopButtons(&view), 0);
+    T_ASSERT(!G_ShopPurchaseUnit(player, shop, id));
+    T_EQ(G_GetStock(shop)->units[0].current, 1);
+    T_EQ(client->ps.stats[PLAYERSTATE_RESOURCE_GOLD], 500);
+    T_EQ(client->ps.stats[PLAYERSTATE_RESOURCE_LUMBER], 100);
+    T_EQ(client->ps.stats[PLAYERSTATE_RESOURCE_FOOD_USED], 0);
+    /* The shared stock was not removed. Other players can still see it. */
+    view.client = G_GetPlayerClientByNumber(1);
+    T_NOT_NULL(view.client);
+    if (view.client) T_EQ(G_GetShopButtons(&view), 1);
+    view.client = client;
+    G_SetPlayerTechMaxAllowed(client, id, -1);
+    T_EQ(G_GetShopButtons(&view), 1);
+    T_ASSERT(G_ShopPurchaseUnit(player, shop, id));
+    T_EQ(G_GetShopButtons(&view), 1);
+    T_ASSERT(buttons[0].disabled);
+    T_EQ(G_GetStock(shop)->units[0].current, 0);
 }
 
 TEST(wc3_items, neutral_unit_shop_stock_delay_and_replenishment_are_shared) {
@@ -3550,6 +3830,97 @@ TEST(wc3_items, blizzard_unit_and_widget_drop_item_create_world_loot) {
     }
 }
 
+/* The fixture common.j omits these declarations. Use the native ABI, not a
+ * script replacement; ConvertItemType(4) is ITEM_TYPE_PURCHASABLE. */
+TEST(wc3_items, jass_item_pawnable_defaults_and_overrides) {
+    char const items[] =
+        "ID;PWXL;N;EBB;Y3;X4\n"
+        "C;Y1;X1;K\"itemID\"\nC;Y1;X2;K\"file\"\nC;Y1;X3;K\"class\"\nC;Y1;X4;K\"pawnable\"\n"
+        "C;Y2;X1;K\"ip01\"\nC;Y2;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y2;X3;K\"Purchasable\"\nC;Y2;X4;K\"TRUE\"\n"
+        "C;Y3;X1;K\"ip02\"\nC;Y3;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y3;X3;K\"Purchasable\"\nC;Y3;X4;K\"FALSE\"\nE\n";
+    setup_test_world();
+    slkTestData_t *rows = parse_slk_string(items), *old = G_SetSLKRows("ItemData", rows);
+    T_NOT_NULL(old);
+    if (!old) { free_slk_rows(rows); return; }
+    T_ASSERT(G_ItemData(FS_SLKKey("ip01"))->pawnable);
+    T_ASSERT(!G_ItemData(FS_SLKKey("ip02"))->pawnable);
+    T_ASSERT(run_test_jass(
+        "native IsItemPawnable takes item whichItem returns boolean\n"
+        "native RemoveItem takes item whichItem returns nothing\n"
+        "function main takes nothing returns nothing\n"
+        "  local item a = CreateItem('ip01', 64., 64.)\n"
+        "  local item b = CreateItem('ip02', 96., 64.)\n"
+        "  local item other = CreateItem('ip01', 128., 64.)\n"
+        "  call BJassAssert(a != null and b != null and other != null, \"test item creation\")\n"
+        "  call BJassAssert(GetItemType(a) == ConvertItemType(4) and GetItemType(b) == ConvertItemType(4), \"purchasable class\")\n"
+        "  call BJassAssert(IsItemPawnable(a) and not IsItemPawnable(b), \"authored defaults\")\n"
+        "  call SetItemPawnable(a, false)\n"
+        "  call SetItemPawnable(b, true)\n"
+        "  call BJassAssert(not IsItemPawnable(a) and IsItemPawnable(b), \"both override directions\")\n"
+        "  call BJassAssert(IsItemPawnable(other), \"no cross-instance override\")\n"
+        "  call SetItemPawnable(a, true)\n"
+        "  call BJassAssert(IsItemPawnable(a), \"latest override wins\")\n"
+        "  call RemoveItem(a)\n"
+        "  call SetItemPawnable(a, true)\n"
+        "  call SetItemPawnable(null, true)\n"
+        "  call BJassAssert(not IsItemPawnable(a) and not IsItemPawnable(null), \"invalid handles\")\n"
+        "endfunction\n"));
+    G_SetSLKRows("ItemData", old);
+    free_slk_rows(rows);
+}
+
+/* The queued pickup callback must see the actual item, including ability-less
+ * powerups retained until event dispatch. No resource or map logic here. */
+TEST(wc3_items, jass_item_pawnable_in_pickup_event) {
+    static ItemData_t const normal = { .file = "test.mdx", .itemClass = "Purchasable", .pawnable = true };
+    static ItemData_t const powerup = { .file = "test.mdx", .itemClass = "Purchasable", .powerup = true };
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "native IsItemPawnable takes item whichItem returns boolean\n"
+        "native GetManipulatedItem takes nothing returns item\n"
+        "native RemoveItem takes item whichItem returns nothing\n"
+        "globals\n"
+        "  integer seen = 0\n"
+        "endglobals\n"
+        "function readPickup takes nothing returns nothing\n"
+        "  local item picked = GetManipulatedItem()\n"
+        "  if GetItemType(picked) == ConvertItemType(4) then\n"
+        "    if IsItemPawnable(picked) then\n"
+        "      set seen = seen * 10 + 1\n"
+        "    else\n"
+        "      set seen = seen * 10 + 2\n"
+        "    endif\n"
+        "    call RemoveItem(picked)\n"
+        "  endif\n"
+        "endfunction\n"
+        "function verifyPickup takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 12, \"both item flags read in pickup order\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(3), EVENT_PLAYER_UNIT_PICKUP_ITEM, null)\n"
+        "  call TriggerAddAction(t, function readPickup)\n"
+        "endfunction\n"));
+    edict_t *hero = make_item_test_inventory_unit(64, 64);
+    hero->s.player = 3;
+    edict_t *a = make_item_test_world_item(FS_SLKKey("ip03"), 64, 64);
+    edict_t *b = make_item_test_world_item(FS_SLKKey("ip04"), 64, 64);
+    a->data.ItemData = &normal;
+    b->data.ItemData = &powerup;
+    T_ASSERT(G_PickupItem(hero, a));
+    T_ASSERT(G_PickupItem(hero, b));
+    T_EQ(G_InventoryItem(hero, 0), a);
+    T_ASSERT(G_ItemState(b) && G_ItemState(b)->pending_use_removal);
+    G_RunEvents();
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    T_ASSERT(!G_IsItem(a) && !G_IsItem(b));
+    T_NULL(G_InventoryItem(hero, 0));
+    jass_callbyname(level.vm, "verifyPickup", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
+
 TEST(wc3_items, jass_set_item_drop_id_stores_unit_rawcode) {
     edict_t *item = NULL;
     edict_t *unit;
@@ -3623,6 +3994,38 @@ TEST(wc3_items, drop_restores_same_item_to_world) {
     T_ASSERT(!(item->s.renderfx & RF_HIDDEN));
     T_ASSERT(!(item->svflags & SVF_NOCLIENT));
     T_NOT_NULL(item->area.prev);
+}
+
+TEST(wc3_items, touch_order_world_item_enters_inventory_and_neutral_shop_stays_selectable) {
+    char number[16];
+    cstring_t select[] = { "select", number, "touch" };
+    reset_entities();
+    setup_test_world();
+    edict_t *player = &g_edicts[0];
+    gameClient_t *client = player->client;
+    edict_t *hero = make_item_test_inventory_unit(0, 0);
+    edict_t *item = make_item_test_world_item(MAKEFOURCC('r','a','t','f'), ITEM_PICKUP_RANGE - 1, 0);
+    edict_t *shop = make_item_test_shop(100, 0);
+    client->cursor_signal = false;
+    memset(&client->menu, 0, sizeof(client->menu));
+    hero->s.player = client->ps.number;
+    hero->svflags |= SVF_MONSTER;
+    shop->svflags |= SVF_MONSTER;
+    G_SelectEntity(client, hero);
+    snprintf(number, sizeof(number), "%u", (unsigned)item->s.number);
+    G_ClientCommand(player, 3, select);
+    T_ASSERT(G_GetMainSelectedUnit(client) == hero);
+    T_ASSERT(hero->goalentity == item);
+    T_NULL(G_InventoryItem(hero, 0));
+    T_ASSERT(hero->currentmove && hero->currentmove->think);
+    hero->currentmove->think(hero);
+    T_ASSERT(G_InventoryItem(hero, 0) == item);
+    T_ASSERT(G_CanUseItemShop(client, shop));
+    snprintf(number, sizeof(number), "%u", (unsigned)shop->s.number);
+    G_ClientCommand(player, 3, select);
+    T_ASSERT(G_GetMainSelectedUnit(client) == shop);
+    T_ASSERT(G_InventoryItem(hero, 0) == item);
+    T_NULL(hero->goalentity);
 }
 
 TEST(wc3_items, pickup_order_waits_for_simulation_tick) {
@@ -3704,6 +4107,191 @@ TEST(wc3_items, pickup_order_moves_and_revalidates_item) {
     T_NULL(unit->goalentity);
     T_NULL(G_InventoryItem(unit, 0));
     T_STREQ(unit->currentmove->animation, "stand");
+}
+
+/* A point route can cut the corner even when the moving carrier cannot.
+ * Exercise the complete order, including collision and range validation. */
+TEST(wc3_items, pickup_routes_carrier_around_static_corner) {
+    enum { CELLS = 64 };
+    uint8_t cells[CELLS * CELLS] = {0};
+    setup_test_world();
+    for (int y = 32; y < 40; ++y)
+        for (int x = 8; x < 32; ++x)
+            cells[x + y * CELLS] = 0x02;
+    CM_SetupTestPathmap(CELLS, CELLS, cells);
+    CM_SetupTestWorldBounds(&MAKE(box2_t, .min = {0, 0}, .max = {2048, 2048}));
+
+    edict_t *unit = make_item_test_inventory_unit(1041, 988);
+    edict_t *item = make_item_test_world_item(MAKEFOURCC('r','a','t','f'), 350, 1569);
+    vec2_t const target = item->s.origin2;
+    unit->unitinfo.MoveSpeed = 320.0f;
+    uint8_t const flags = M_UnitStaticPathingFlags(unit);
+    T_ASSERT(!CM_LineIsPathableForRadiusFlags(&unit->s.origin2, &target, unit->collision, flags));
+    T_ASSERT(G_OrderPickupItem(unit, item));
+    for (int i = 0; i < 120 && G_GetItem(item)->in_world; ++i) {
+        vec2_t const start = unit->s.origin2;
+        T_ASSERT(unit->goalentity == item);
+        T_ASSERT(!G_InventoryItem(unit, 0));
+        T_ASSERT(unit->currentmove && unit->currentmove->think);
+        level.time += FRAMETIME;
+        CM_ProcessPathJobs(4096);
+        unit->currentmove->think(unit);
+        T_ASSERT(CM_LineIsPathableForRadiusFlags(&start, &unit->s.origin2, unit->collision, flags));
+        T_ASSERT(Vector2_distance(&start, &unit->s.origin2) <= unit_movedistance(unit) + 0.001f);
+        if (Vector2_distance(&start, &target) > ITEM_PICKUP_RANGE)
+            T_ASSERT(G_GetItem(item)->in_world);
+    }
+    T_ASSERT(!G_GetItem(item)->in_world);
+    T_ASSERT(Vector2_distance(&unit->s.origin2, &target) <= ITEM_PICKUP_RANGE);
+    T_ASSERT(G_InventoryItem(unit, 0) == item);
+    T_NULL(unit->goalentity);
+}
+
+/* A carrier must be capable of retaliating for this test to exercise
+ * the interruption, not just a harmless damage notification. */
+TEST(wc3_items, pickup_survives_damage_but_not_a_new_attack_order) {
+    static UnitWeapons_t const weapons = { .attacksEnabled = 1 };
+    setup_test_world();
+    edict_t *unit = make_item_test_inventory_unit(0, 0);
+    edict_t *attacker = make_item_test_inventory_unit(0, 128);
+    edict_t *first = make_item_test_world_item(MAKEFOURCC('r','a','t','f'), ITEM_PICKUP_RANGE + 6, 0);
+    edict_t *second = make_item_test_world_item(MAKEFOURCC('r','a','t','f'), ITEM_PICKUP_RANGE + 200, 0);
+    unit->s.player = 0;
+    attacker->s.player = PLAYER_NEUTRAL_AGGRESSIVE;
+    unit->svflags |= SVF_MONSTER;
+    attacker->svflags |= SVF_MONSTER;
+    unit->targtype = attacker->targtype = TARG_GROUND;
+    unit->data.UnitWeapons = &weapons;
+    unit->unit_state->attack1.type = ATK_NORMAL;
+    unit->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    T_ASSERT(S_AttackCanTarget(unit, attacker));
+    T_ASSERT(G_OrderPickupItem(unit, first));
+    umove_t *const pickup = unit->currentmove;
+    T_Damage(unit, attacker, 9);
+    T_FEQ(unit->health.value, 91.0f, 0.001f);
+    T_ASSERT(unit->currentmove == pickup);
+    T_ASSERT(unit->goalentity == first);
+    T_ASSERT(G_GetItem(first)->in_world);
+    for (int i = 0; i < 8 && unit->currentmove == pickup; ++i) {
+        level.time += FRAMETIME;
+        pickup->think(unit);
+    }
+    T_ASSERT(G_InventoryItem(unit, 0) == first);
+
+    /* Once idle, an otherwise identical hit must still provoke retaliation. */
+    T_Damage(unit, attacker, 9);
+    T_FEQ(unit->health.value, 82.0f, 0.001f);
+    T_ASSERT(unit->goalentity == attacker);
+    T_ASSERT(unit->currentmove && unit->currentmove->proc == CAbilityAttack);
+
+    T_ASSERT(G_OrderPickupItem(unit, second));
+    T_ASSERT(unit->goalentity == second);
+    T_ASSERT(S_OrderAttack(unit, attacker));
+    T_ASSERT(unit->goalentity == attacker);
+    T_ASSERT(unit->currentmove && unit->currentmove->proc == CAbilityAttack);
+    T_ASSERT(G_GetItem(second)->in_world);
+}
+
+/* Positive widget HP alone is not a unit death lifecycle. Exercise an
+ * item-enabled mask and bypass the order layer with direct damage too. */
+TEST(wc3_items, widget_life_does_not_enable_unit_combat) {
+    static ItemData_t const powerup = { .file = "test.mdx", .powerup = true };
+    setup_test_world();
+    edict_t *a = make_item_test_inventory_unit(0, 0);
+    edict_t *b = make_item_test_inventory_unit(64, 0);
+    edict_t *item = make_item_test_world_item(FS_SLKKey("spro"), 32, 0);
+    a->s.player = 0;
+    b->s.player = 1;
+    a->svflags |= SVF_MONSTER;
+    b->svflags |= SVF_MONSTER;
+    a->targtype = b->targtype = TARG_GROUND;
+    a->unit_state->attack1.type = ATK_NORMAL;
+    a->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND | WC3_TARGET_FLAG_ITEM;
+    item->health.max_value = item->health.value = 37.0f;
+    T_ASSERT(G_IsItem(item) && !item->die);
+    T_ASSERT(S_AttackCanTarget(a, b));
+    T_ASSERT(S_AttackHitAllowed(a, b, b));
+    T_ASSERT(!S_AttackCanTarget(a, item));
+    T_ASSERT(!S_AttackHitAllowed(a, b, item));
+    unsigned const before = level.events.write;
+    bool const queued = T_DamageReal(item, a, 1.0f);
+    bool const scripted = T_ScriptDamage(item, a, 1.0f, NULL, NULL);
+    T_ASSERT(!queued && !scripted);
+    T_EQ(level.events.write, before);
+    T_FEQ(item->health.value, 37, 0.001f);
+    T_NULL(item->combatentity);
+    T_NULL(a->combatentity);
+    /* A failed non-lethal probe already proves the regression. Do not drive a
+     * broken baseline into its known null die callback. */
+    if (queued || scripted) return;
+    T_ASSERT(!T_DamageReal(item, a, 100.0f));
+    T_ASSERT(!T_ScriptDamage(item, a, 100.0f, NULL, NULL));
+    T_ASSERT(G_IsItem(item) && G_ItemState(item)->in_world);
+    T_ASSERT(G_PickupItem(b, item));
+    T_ASSERT(!T_DamageReal(item, a, 100.0f));
+    T_EQ(G_InventoryItem(b, 0), item);
+    T_FEQ(item->health.value, 37, 0.001f);
+    edict_t *used = make_item_test_world_item(FS_SLKKey("ig02"), 32, 0);
+    used->data.ItemData = &powerup;
+    used->health.max_value = used->health.value = 23.0f;
+    T_ASSERT(G_PickupItem(b, used));
+    T_ASSERT(G_ItemState(used) && G_ItemState(used)->pending_use_removal);
+    T_ASSERT(!T_ScriptDamage(used, a, 100.0f, NULL, NULL));
+    T_FEQ(used->health.value, 23, 0.001f);
+    T_ASSERT(G_ItemState(used) && G_ItemState(used)->pending_use_removal);
+}
+
+TEST(wc3_items, widget_life_explicit_zero_survives_save) {
+    char const items[] =
+        "ID;PWXL;N;EBB;Y2;X3\n"
+        "C;Y1;X1;K\"itemID\"\nC;Y1;X2;K\"file\"\nC;Y1;X3;K\"HP\"\n"
+        "C;Y2;X1;K\"ig01\"\nC;Y2;X2;K\"TestUI\\Models\\anim_pulse.mdx\"\nC;Y2;X3;K73\nE\n";
+    cstring_t path = Test_TempPath("wc3-item-widget-zero.bin");
+    setup_test_world();
+    slkTestData_t *rows = parse_slk_string(items), *old = G_SetSLKRows("ItemData", rows);
+    T_NOT_NULL(old);
+    if (!old) { free_slk_rows(rows); return; }
+    bool const ready = run_test_jass(
+        "globals\n"
+        "  item sample = null\n"
+        "endglobals\n"
+        "function verifyZero takes nothing returns nothing\n"
+        "  call BJassAssert(sample != null and GetWidgetLife(sample) == 0., \"do not substitute the default HP for an explicit zero\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  set sample = CreateItem('ig01', 64., 64.)\n"
+        "  call BJassAssert(sample != null, \"create item\")\n"
+        "  call SetWidgetLife(sample, 39.)\n"
+        "  call BJassAssert(GetWidgetLife(sample) == 39., \"positive item write\")\n"
+        "  call SetWidgetLife(sample, 0.)\n"
+        "  call verifyZero()\n"
+        "endfunction\n");
+    T_ASSERT(ready);
+    edict_t *item = NULL;
+    FOR_LOOP(i, globals.num_edicts) {
+        if (g_edicts[i].inuse && g_edicts[i].class_id == FS_SLKKey("ig01")) item = &g_edicts[i];
+    }
+    T_ASSERT(item && G_IsItem(item) && item->data.ItemData->HP == 73);
+    if (ready && item) {
+        uint32_t const index = item->s.number;
+        bool const written = WriteGame(path);
+        T_ASSERT(written);
+        if (written) {
+            item->health.value = 12;
+            bool const loaded = ReadGame(path);
+            T_ASSERT(loaded);
+            if (loaded) {
+                T_ASSERT(G_IsItem(&g_edicts[index]));
+                T_FEQ(g_edicts[index].health.value, 0, 0.001f);
+                jass_callbyname(level.vm, "verifyZero", true);
+                jass_runevents(level.vm);
+                T_ASSERT(!jass_rterror_pending(level.vm));
+            }
+            remove(path);
+        }
+    }
+    G_SetSLKRows("ItemData", old);
+    free_slk_rows(rows);
 }
 
 TEST(wc3_items, point_drop_waits_for_simulation_tick) {
@@ -3822,7 +4410,7 @@ TEST(wc3_items, targeted_give_to_inventory_unit_finishes_on_tick) {
     T_NULL(source->goalentity);
 }
 
-TEST(wc3_items, inventory_drag_select_entity_queues_handoff) {
+static void inventory_drag_select_entity_queues_handoff_case(bool touch) {
     void (*saved_write)(pfWriteType_t, void const *) = gi.Write;
     void (*saved_unicast)(edict_t *) = gi.unicast;
     edict_t *source, *recipient, *item, *clent;
@@ -3845,7 +4433,8 @@ TEST(wc3_items, inventory_drag_select_entity_queues_handoff) {
     G_ClientCommand(clent, 2, drag);
     T_ASSERT(client->menu.dragged_item == item);
     snprintf(target_number, sizeof(target_number), "%u", recipient->s.number);
-    G_ClientCommand(clent, 2, select);
+    if (touch) G_ClientCommand(clent, 5, (cstring_t[]){ "select", target_number, "touch", "320", "120" });
+    else G_ClientCommand(clent, 2, select);
     T_ASSERT(source->orders->item_drop == item);
     T_ASSERT(source->goalentity == recipient);
     T_ASSERT(G_InventoryItem(source, 0) == item);
@@ -3854,6 +4443,14 @@ TEST(wc3_items, inventory_drag_select_entity_queues_handoff) {
     T_ASSERT(G_InventoryItem(recipient, 0) == item);
     gi.Write = saved_write;
     gi.unicast = saved_unicast;
+}
+
+TEST(wc3_items, inventory_drag_select_entity_queues_handoff) {
+    inventory_drag_select_entity_queues_handoff_case(false);
+}
+
+TEST(wc3_items, touch_order_dragged_item_goes_to_recipient) {
+    inventory_drag_select_entity_queues_handoff_case(true);
 }
 
 TEST(wc3_items, targeted_give_to_stationary_container) {
@@ -4771,6 +5368,96 @@ TEST(wc3_items, missing_item_data_does_not_make_item_droppable) {
     T_ASSERT(!G_ItemDroppable(item));
 }
 
+/* Two same-type automatic pickups arrive for one hero before the same script
+ * pass. The first pickup action removes its item; the second leaves it live.
+ * Conditions still run at dispatch. Only the live source may start USE actions. */
+TEST(wc3_items, powerup_pickup_removal_prunes_only_its_pending_auto_uses) {
+    static ItemData_t const rune = {
+        .abilList = "AIgo", .level = 1, .powerup = true, .usable = true, .perishable = true, .uses = 1
+    };
+    setup_test_world();
+    bool const ready = run_test_jass(
+        "native GetManipulatedItem takes nothing returns item\n"
+        "native RemoveItem takes item whichItem returns nothing\n"
+        "native SetUnitUserData takes unit whichUnit, integer data returns nothing\n"
+        "globals\n"
+        "  unit carrier\n"
+        "  integer checked = 0\n"
+        "  integer trace = 0\n"
+        "endglobals\n"
+        "function checkUse takes nothing returns boolean\n"
+        "  set checked = checked + 1\n"
+        "  call SetUnitUserData(carrier, checked)\n"
+        "  return GetItemLevel(GetManipulatedItem()) == 1\n"
+        "endfunction\n"
+        "function recordStep takes integer n returns nothing\n"
+        "  set trace = trace * 10 + n\n"
+        "  call SetUnitUserData(carrier, trace)\n"
+        "endfunction\n"
+        "function onPickup takes nothing returns nothing\n"
+        "  local item it = GetManipulatedItem()\n"
+        "  call recordStep(GetItemUserData(it))\n"
+        "  if GetItemUserData(it) == 1 then\n"
+        "    call RemoveItem(it)\n"
+        "  endif\n"
+        "endfunction\n"
+        "function onPlayerUse takes nothing returns nothing\n"
+        "  if GetItemUserData(GetManipulatedItem()) == 2 then\n"
+        "    call recordStep(3)\n"
+        "  else\n"
+        "    call recordStep(8)\n"
+        "  endif\n"
+        "endfunction\n"
+        "function onUnitUse takes nothing returns nothing\n"
+        "  if GetItemUserData(GetManipulatedItem()) == 2 then\n"
+        "    call recordStep(4)\n"
+        "  else\n"
+        "    call recordStep(9)\n"
+        "  endif\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger pickup = CreateTrigger()\n"
+        "  local trigger playerUse = CreateTrigger()\n"
+        "  local trigger unitUse = CreateTrigger()\n"
+        "  set carrier = CreateUnit(Player(0), 'Hpal', 64., 64., 0.)\n"
+        "  call TriggerRegisterPlayerUnitEvent(pickup, Player(0), EVENT_PLAYER_UNIT_PICKUP_ITEM, null)\n"
+        "  call TriggerAddAction(pickup, function onPickup)\n"
+        "  call TriggerRegisterPlayerUnitEvent(playerUse, Player(0), EVENT_PLAYER_UNIT_USE_ITEM, null)\n"
+        "  call TriggerAddCondition(playerUse, Condition(function checkUse))\n"
+        "  call TriggerAddAction(playerUse, function onPlayerUse)\n"
+        "  call TriggerRegisterUnitEvent(unitUse, carrier, ConvertUnitEvent(87))\n"
+        "  call TriggerAddCondition(unitUse, Condition(function checkUse))\n"
+        "  call TriggerAddAction(unitUse, function onUnitUse)\n"
+        "endfunction\n");
+    T_ASSERT(ready);
+    if (!ready) return;
+    edict_t *hero = NULL;
+    FOR_LOOP(i, globals.num_edicts) {
+        edict_t *ent = &g_edicts[i];
+        if (ent->inuse && ent->class_id == FS_SLKKey("Hpal") && ent->s.player == 0) { hero = ent; break; }
+    }
+    T_NOT_NULL(hero);
+    if (!hero) return;
+    edict_t *first = make_item_test_world_item(FS_SLKKey("pgol"), 64, 64);
+    edict_t *second = make_item_test_world_item(FS_SLKKey("pgol"), 72, 64);
+    first->data.ItemData = second->data.ItemData = &rune;
+    G_GetItem(first)->user_data = 1;
+    G_GetItem(second)->user_data = 2;
+    T_ASSERT(G_PickupItem(hero, first));
+    T_ASSERT(G_PickupItem(hero, second));
+    T_ASSERT(G_GetItem(first)->pending_use_removal && G_GetItem(second)->pending_use_removal);
+    G_RunEvents();
+    T_EQ(hero->user_data, 4); /* Both conditions saw both items before actions. */
+    T_ASSERT(G_IsItem(first) && G_IsItem(second));
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    T_ASSERT(!G_IsItem(first) && G_IsItem(second));
+    /* 1,2: pickups; 3,4: live player/unit uses. 8/9 report stale dispatch. */
+    T_EQ(hero->user_data, 1234);
+    G_RunConsumedItemFrees();
+    T_ASSERT(!G_IsItem(first) && !G_IsItem(second));
+}
+
 TEST(wc3_items, consumed_perishable_keeps_manipulated_item_through_sleep) {
     static ItemData_t soul_data = { .perishable = true, .droppable = true, .file = "test.mdx" };
     edict_t *carrier = NULL;
@@ -5210,4 +5897,85 @@ TEST(wc3_items, rune_rebirth_requires_original_monster_identity) {
     free_slk_rows(rows);
 }
 
+
+TEST(wc3_jungle, script_only_powerup_exposes_charges_until_pickup_callback) {
+    static ItemData_t token = { .abilList = "_", .powerup = true, .perishable = true, .uses = 1 };
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer copied = -1\n"
+        "endglobals\n"
+        "function OnPickup takes nothing returns nothing\n"
+        "  set copied = GetItemCharges(GetManipulatedItem())\n"
+        "endfunction\n"
+        "function CheckPickup takes nothing returns nothing\n"
+        "  call BJassAssert(copied == 3, \"pickup trigger must see the actual stack\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), EVENT_PLAYER_UNIT_PICKUP_ITEM, null)\n"
+        "  call TriggerAddAction(t, function OnPickup)\n"
+        "endfunction\n"));
+    edict_t *unit = make_item_test_inventory_unit(0, 0);
+    edict_t *item = make_item_test_world_item(MAKEFOURCC('s','h','w','d'), 40, 0);
+    unit->s.player = 0;
+    item->data.ItemData = &token;
+    G_SetItemCharges(item, 3);
+    T_ASSERT(G_PickupItem(unit, item));
+    T_ASSERT(G_GetItem(item)->pending_use_removal);
+    T_ASSERT(!G_CanPickupItem(unit, item));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "CheckPickup", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+    G_RunConsumedItemFrees();
+    T_ASSERT(!item->inuse || !G_GetItem(item));
+}
+
+TEST(wc3_jungle, use_trigger_can_restore_last_charge_without_second_pickup) {
+    static ItemData_t charge = { .abilList = "_", .perishable = true, .uses = 1 };
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "globals\n"
+        "  integer seen = 0\n"
+        "endglobals\n"
+        "function OnUse takes nothing returns nothing\n"
+        "  local item it = GetManipulatedItem()\n"
+        "  call SetItemCharges(it, GetItemCharges(it)+1)\n"
+        "endfunction\n"
+        "function OnReceive takes nothing returns nothing\n"
+        "  set seen = seen+1\n"
+        "endfunction\n"
+        "function VerifyUse takes nothing returns nothing\n"
+        "  call BJassAssert(seen == 1, \"restoring charges is not a new pickup\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  local trigger t = CreateTrigger()\n"
+        "  local trigger p = CreateTrigger()\n"
+        "  call TriggerRegisterPlayerUnitEvent(t, Player(0), EVENT_PLAYER_UNIT_USE_ITEM, null)\n"
+        "  call TriggerAddAction(t, function OnUse)\n"
+        "  call TriggerRegisterPlayerUnitEvent(p, Player(0), EVENT_PLAYER_UNIT_PICKUP_ITEM, null)\n"
+        "  call TriggerAddAction(p, function OnReceive)\n"
+        "endfunction\n"));
+    edict_t *unit = make_item_test_inventory_unit(0, 0);
+    edict_t *item = make_item_test_world_item(MAKEFOURCC('s','p','r','o'), 30, 0);
+    unit->s.player = 0;
+    item->data.ItemData = &charge;
+    G_SetItemCharges(item, 1);
+    T_ASSERT(G_AddItemToSlot(unit, item, 1));
+    G_CompleteItemUse(unit, item);
+    T_NULL(G_InventoryItem(unit, 1));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    G_RunConsumedItemFrees();
+    T_ASSERT(G_InventoryItem(unit, 1) == item);
+    T_EQ(G_ItemCharges(item), 1);
+    T_ASSERT(!G_CanPickupItem(unit, item));
+    G_RunEvents();
+    jass_runevents(level.vm);
+    jass_callbyname(level.vm, "VerifyUse", true);
+    jass_runevents(level.vm);
+    T_ASSERT(!jass_rterror_pending(level.vm));
+}
 #endif /* BZ_TESTS */

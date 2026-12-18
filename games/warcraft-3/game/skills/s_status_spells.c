@@ -42,7 +42,7 @@ static void status_execute(edict_t *caster, spellTarget_t st, abilityitem_t cons
  * Ubertip="Reduces movement speed by <Acri,DataA1,%>%, attack rate by <Acri,DataB1,%>%, and damage by <Acri,DataC1,%>% of a target enemy unit. |nLasts <Acri,Dur1> seconds."
  */
 static bool cripple_validate(edict_t *caster, spellTarget_t st, abilityitem_t const *spell) {
-    return st.entity && S_SpellIsAliveTarget(st.entity) && S_SpellIsEnemy(caster, st.entity) &&
+    return spell && S_SpellIsAliveTarget(st.entity) && S_SpellAllowsDebuffTarget(spell->code, caster, st.entity) &&
         status_can_allocate(caster, st.entity, spell);
 }
 

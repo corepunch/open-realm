@@ -1296,9 +1296,17 @@ void S_EnableAbility(edict_t *ent, uint32_t code) {
 }
 
 void S_DisableAbility(edict_t *ent, uint32_t code) {
+    S_DisableGrantedAbility(ent, code, 1);
+}
+
+void S_DisableGrantedAbility(edict_t *ent, uint32_t code, uint32_t rank) {
     if (ent && ent->unit_state && ent->unit_state->autocast == code) G_SetUnitAutocast(ent, code, false);
     abilityitem_t item = S_AbilityItem(code);
     abilityCall_t call = MAKE(abilityCall_t, .item = &item);
+    /* The grant slot has gone by now. Only the life-bonus procedure
+     * needs its last rank; keep every other disable payload unchanged. */
+    if (rank > 1 && item.ability && item.ability->proc == CAbilityMaxLifeBonus)
+        call.level = rank;
     if (item.ability) S_AbilityMessage(ent, A_DISABLE, &call);
 }
 

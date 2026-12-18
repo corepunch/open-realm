@@ -46,6 +46,17 @@ The missing contract was not a trigger-queue or coroutine failure: OpenRealm's c
 
 `G_IssueUnitTargetOrder()` publishes accepted movement/combat/repair target orders at submission time. The event source preserves the selected target for `GetOrderTarget()`, `GetOrderTargetUnit()`, and `GetOrderTargetDestructable()`. Shift-queued target orders likewise publish once at insertion rather than again when they execute.
 
+## Owner-issued numeric replays
+
+Scripts may use `IssueNeutralImmediateOrderById`, `IssueNeutralPointOrderById`, or
+`IssueNeutralTargetOrderById` to restore an order on their own mobile unit.
+Argument 3 preserves numeric order IDs at the JASS boundary. Only a canonical,
+non-neutral owner and a live non-structure actor can enter the normal order
+router. Targets must be live units or eligible Smart pickup items. The router
+owns acceptance, current order state and event publication, so a replay does
+not synthesize a second event. This does not implement neutral shopping, shared
+control, construction, or FourCC order text. See `wc3_jungle.owned_neutral_order*`.
+
 ## Known limitations
 
 - The numeric order table intentionally covers the established movement orders and stock spell orders that OpenRealm can route through its implemented spell pipeline; it is not yet Warcraft's complete order catalog. Unknown/custom four-character order strings retain the historical FourCC fallback. Build orders use the structure rawcode directly.

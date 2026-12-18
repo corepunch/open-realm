@@ -141,6 +141,147 @@ TEST(wc3_order_lifecycle, patrol_shift_move_has_finite_handoff_and_continuation)
     T_EQ(G_UnitQueuedOrderCount(unit), 0u);
 }
 
+/* The ID maps to Patrol, but an entity target is not a pair of patrol
+ * points or an implicit Move. Until there is an entity owner, rejection
+ * must not silently release Hold or overwrite the accepted order. */
+TEST(wc3_order_lifecycle, rejected_target_patrol_keeps_hold) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(450, 0);
+    cstring_t const patrol = G_OrderId2String(851990);
+    unitOrder_t active;
+    T_STREQ(patrol, "patrol");
+    T_ASSERT(unit_issueimmediateorder(unit, "holdposition"));
+    T_ASSERT(unit->orders->holding_position);
+    T_ASSERT(!unit_issuetargetorder(unit, patrol, ally));
+    T_ASSERT(unit->orders->holding_position);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "holdposition");
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("holdposition"));
+    T_NULL(unit->orders->follow_target);
+    T_NULL(unit->orders->patrol_a);
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    T_ASSERT(!unit->orders->holding_position);
+    T_ASSERT(unit->orders->follow_target == ally);
+}
+
+/* Exercise real A/B arrival, FIFO handoff, rejection and continuation.
+ * A refused unqueued command must not cancel either owner. */
+TEST(wc3_order_lifecycle, rejected_target_patrol_keeps_fifo_and_continuation) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(450, 0);
+    vec2_t const b = {600, 0}, c = {850, 20}, d = {950, 40};
+    T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 0, 0));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &c, true, 0, 0));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &d, true, 0, 0));
+    unit->s.origin2 = unit->orders->patrol_b->s.origin2;
+    unit->s.origin.x = b.x;
+    unit->s.origin.y = b.y;
+    unit->currentmove->think(unit);
+    T_ASSERT(unit->orders->patrol_resume_pending);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, c.x, 0.01f);
+    T_ASSERT(!unit_issuetargetorder(unit, "patrol", ally));
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_ASSERT(unit->orders->patrol_resume_pending);
+    T_FEQ(unit->goalentity->s.origin2.x, c.x, 0.01f);
+    unit_stand(unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, d.x, 0.01f);
+    unit_stand(unit);
+    T_ASSERT(unit->currentmove->proc == CAbilityPatrol);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, 0.0f, 0.01f);
+}
+
+/* The same admission rule applies to other orders without a target
+ * handler. A valid non-Shift replacement still supersedes queued work. */
+TEST(wc3_order_lifecycle, rejected_target_wrong_shape_keeps_shift_until_replacement) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(450, 0);
+    vec2_t const first = {300, 0}, next = {620, 0};
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &first, false, 0, 0));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &next, true, 0, 0));
+    T_ASSERT(!G_IssueUnitTargetOrder(unit, "holdposition", ally, true, 0));
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_ASSERT(!G_IssueUnitTargetOrder(unit, "holdposition", ally, false, 0));
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, first.x, 0.01f);
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "move", ally, false, 0));
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_ASSERT(unit->orders->follow_target == ally);
+}
+
+/* The script target-order API bypasses the CmdMove menu callback. A
+ * rejected Move cannot silently tear down the last accepted intent. */
+TEST(wc3_order_lifecycle, refused_move_target_retains_hold) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *enemy = review_order_unit(100, 1);
+    level.alliances[0][1] = 0;
+    T_ASSERT(unit_issueimmediateorder(unit, "holdposition"));
+    T_ASSERT(!unit_issuetargetorder(unit, G_OrderId2String(851986), enemy));
+    T_ASSERT(unit->orders->holding_position);
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("holdposition"));
+    T_NULL(unit->orders->follow_target);
+}
+
+TEST(wc3_order_lifecycle, refused_move_target_keeps_point_and_queued_successor) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *enemy = review_order_unit(100, 1);
+    vec2_t const first = { 400, 0 }, next = { 800, 0 };
+    level.alliances[0][1] = 0;
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &first, false, 0, 0));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &next, true, 0, 0));
+    T_ASSERT(!unit_issuetargetorder(unit, "move", enemy));
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, first.x, 0.01f);
+    unit_stand(unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_NOT_NULL(unit->goalentity);
+    T_FEQ(unit->goalentity->s.origin2.x, next.x, 0.01f);
+}
+
+TEST(wc3_order_lifecycle, refused_move_target_dead_leader_not_accepted_by_old_pointer) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(500, 0);
+    edict_t *enemy = review_order_unit(100, 1);
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "attack", enemy, true, 0));
+    G_SetHealth(ally, 0);
+    T_ASSERT(unit->orders->follow_target == ally && M_IsDead(ally));
+    T_ASSERT(!unit_issuetargetorder(unit, "move", ally));
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("attack"));
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    unit->currentmove->think(unit);
+    T_NULL(unit->orders->follow_target);
+    T_ASSERT(unit->goalentity == enemy && unit->currentmove->proc == CAbilityAttack);
+}
+
+TEST(wc3_order_lifecycle, refused_move_target_accepts_valid_neutral_structure_category) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *shop = review_order_unit(500, 0);
+    shop->s.player = PLAYER_NEUTRAL_PASSIVE;
+    level.alliances[0][PLAYER_NEUTRAL_PASSIVE] |= 1u << ALLIANCE_PASSIVE;
+    shop->targtype = TARG_STRUCTURE;
+    G_SetUnitFlag(shop, UNIT_FLAG_INVULNERABLE, true);
+    T_ASSERT(!G_UnitIsStructure(shop) && S_UnitInvulnerable(shop));
+    T_ASSERT(unit_issueimmediateorder(unit, "holdposition"));
+    T_ASSERT(unit_issuetargetorder(unit, G_OrderId2String(851986), shop));
+    T_ASSERT(!unit->orders->holding_position);
+    T_ASSERT(unit->orders->follow_target == shop && unit->goalentity == shop);
+    T_EQ(unit->orders->follow_target_spawn_time, shop->spawn_time);
+}
+
 /* No queued successor: ordinary Patrol continues alternating A/B. A blocked
  * intermediate route is never a successful endpoint crossing. */
 TEST(wc3_order_lifecycle, patrol_no_queue_reverses_only_on_real_arrival) {
@@ -233,6 +374,118 @@ TEST(wc3_order_lifecycle, follow_combat_resumes_live_target_then_rejects_reused_
     T_NULL(unit->orders->follow_target);
     T_EQ(G_UnitQueuedOrderCount(unit), 0u);
     T_FEQ(unit->goalentity->s.origin2.x, c.x, 0.01f);
+}
+
+/* Use an actual enabled acquisition tick and a weapon-eligible enemy.
+ * A queued replacement changes the last issued order, not the active one. */
+static bool move_follow_scan_ready(edict_t *unit, edict_t *enemy) {
+    for (unsigned tick = 0; tick < 10 && !G_ShouldAcquireThisFrame(unit); ++tick)
+        level.time += FRAMETIME;
+    return G_ShouldAcquireThisFrame(unit) &&
+           G_FindNearestEnemy(unit, G_AcquisitionRange(unit)) == enemy;
+}
+
+TEST(wc3_order_lifecycle, move_follow_active_order_ignores_enemy_until_queued_attack) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(900, 0);
+    edict_t *enemy = review_order_unit(160, 1);
+    unitOrder_t active;
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "attack", enemy, true, 0));
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("attack"));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "move");
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    ally->spawn_time++;
+    unit->currentmove->think(unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+    T_NULL(unit->orders->follow_target);
+}
+
+TEST(wc3_order_lifecycle, move_follow_stationary_does_not_acquire_and_can_resume) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(40, 0);
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    edict_t *enemy = review_order_unit(160, 1);
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+    ally->s.origin2.x = 900;
+    unit->currentmove->think(unit);
+    T_NOT_NULL(unit->movement);
+    T_ASSERT(unit->orders->follow_target == ally && unit->goalentity == ally);
+    T_ASSERT(unit_issuetargetorder(unit, "attack", enemy));
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+    T_NULL(unit->orders->follow_target);
+}
+
+TEST(wc3_order_lifecycle, move_follow_stationary_takes_damage_without_auto_retaliation) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(40, 0);
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    edict_t *enemy = review_order_unit(160, 1);
+    float const before = unit->health.value;
+    T_Damage(unit, enemy, 1);
+    T_ASSERT(unit->health.value < before && !M_IsDead(unit));
+    T_ASSERT(unit->orders->follow_target == ally);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+    T_NULL(unit->movement);
+}
+
+TEST(wc3_order_lifecycle, move_follow_smart_still_acquires_even_with_move_queued) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(900, 0);
+    edict_t *enemy = review_order_unit(160, 1);
+    unitOrder_t active;
+    T_ASSERT(unit_issuetargetorder(unit, "smart", ally));
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "move", ally, true, 0));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "smart");
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_ASSERT(unit->orders->follow_target == ally);
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+}
+
+TEST(wc3_order_lifecycle, move_follow_stationary_smart_still_retaliates) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(40, 0);
+    T_ASSERT(unit_issuetargetorder(unit, "smart", ally));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    edict_t *enemy = review_order_unit(160, 1);
+    float const before = unit->health.value;
+    T_Damage(unit, enemy, 1);
+    T_ASSERT(unit->health.value < before && !M_IsDead(unit));
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+}
+
+TEST(wc3_order_lifecycle, move_follow_point_patrol_still_acquires) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *enemy = review_order_unit(160, 1);
+    vec2_t const point = { 900, 0 };
+    T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &point, false, 0, 0));
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_NOT_NULL(unit->orders->patrol_target);
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
 }
 
 TEST(wc3_order_lifecycle, stationary_follow_retains_intent_without_travel_scratch) {

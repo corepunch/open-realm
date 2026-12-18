@@ -458,6 +458,7 @@ typedef enum {
 
 enum {
     ENT_PLAYER,
+    ENT_GAME_IMAGE_STAT = ENT_PLAYER, /* reserved byte: optional per-entity binding to the game image stat */
     ENT_HEALTH,
     ENT_MANA,
     ENT_CARGO, /* packed low nibble=count, high nibble=capacity for world cargo occupancy UI */
@@ -575,7 +576,10 @@ typedef enum {
     UI_PLAYERSTAT_CURSOR_IMAGE, /* registered game-owned cursor image; zero clears it */
     UI_PLAYERSTAT_CURSOR_FLAGS, /* generic pointer input policies */
     UI_PLAYERSTAT_CINEMATIC_PORTRAIT_MODEL = 29, /* full 16-bit registered model index; 0 = none */
+    UI_PLAYERSTAT_GAME_IMAGE = 30, /* local game-owned image index or zero */
 } UIPLAYERSTAT;
+_Static_assert(UI_PLAYERSTAT_GAME_IMAGE < MAX_STATS, "image stat must be delivered in the player delta");
+_Static_assert(ENT_STAT_COUNT == sizeof(uint32_t), "entity stat pack must stay one word");
 
 typedef enum {
     /* uiFrame_t.stat is NFT_BYTE on the wire. Keep generic special bindings
@@ -630,7 +634,9 @@ _Static_assert(UI_PLAYERSTAT_ENV_PHASE != UI_PLAYERSTAT_CINEMATIC_PORTRAIT_COLOR
 enum {
     CURSOR_INPUT_MINIMAP_POINT = 1u << 0,
     /* This target mode consumes world points even when a scene entity is hit. */
-    CURSOR_INPUT_LOCATION_POINT = 1u << 1
+    CURSOR_INPUT_LOCATION_POINT = 1u << 1,
+    /* Local snapshot only: script owns both camera focus axes, not zoom or targeting. */
+    CURSOR_INPUT_FIXED_FOCUS = 1u << 2
 };
 
 _Static_assert(UI_PLAYERSTAT_CURSOR_FLAGS < MAX_STATS,

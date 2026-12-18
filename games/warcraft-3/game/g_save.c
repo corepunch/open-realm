@@ -12,6 +12,7 @@
 #undef far
 #undef near
 #else
+#include <limits.h>
 #include <unistd.h>
 #endif
 #ifdef BZ_TESTS
@@ -177,7 +178,11 @@ static uint32_t const save_commit = MAKEFOURCC('W', '3', 'O', 'K');
 /* Browser version 13 uses waypoint generations for active Move (native 153). */
 /* Browser version 14: JASS rawcode integers are big-endian (native 154). */
 /* Browser version 15 persists allied and enemy start priorities (native 155). */
-static uint32_t const save_version = 15;
+/* Browser version 16 mirrors native 156. */
+/* Browser version 18 mirrors native 158. */
+/* Browser version 19 mirrors native 159. */
+/* Browser version 20 mirrors native 160. */
+static uint32_t const save_version = 20;
 #else
 /* Version 137 appends Stampede channel, beast and blast callbacks to the save roster. */
 /* Version 138 registers the Lava Spawn split controller callback. */
@@ -197,7 +202,12 @@ static uint32_t const save_version = 15;
 /* Version 153 uses the ring serial for active Move waypoint identity. */
 /* Version 154 stores JASS rawcode integers big-endian, as scripts see them. */
 /* Version 155 persists both start-location priority tables. */
-static uint32_t const save_version = 155;
+/* Version 156 persists trigger counters, enlarged multiboards and spell book ranks. */
+/* Version 157 persists day rate, timer lifetime, real damage, shell remainder and grant ranks. */
+/* Version 158 separates passive skill attribute contributions from item bonuses. */
+/* Version 159 expands saved texttag labels from 96 to 128 bytes. */
+/* Version 160 persists the per-viewer map icon path and uses native handicap multipliers. */
+static uint32_t const save_version = 160;
 
 #endif
 
@@ -470,6 +480,7 @@ static field_t const save_game_event_fields[] = {
     F(gameevent_s, source_spawn_tracked, F_INT),
     F(gameevent_s, sold_unit, F_EDICT, 0, FIELD_NONE),
     F(gameevent_s, sold_unit_spawn_time, F_INT),
+    F(gameevent_s, damage, F_FLOAT),
     F(gameevent_s, value, F_INT),
     F(gameevent_s, point, F_VECTOR),
     F(gameevent_s, has_point, F_INT),
@@ -481,6 +492,8 @@ static field_t const save_game_event_fields[] = {
 };
 
 static field_t const trigger_fields[] = {
+    F(gtrigger_s, eval_count, F_INT),
+    F(gtrigger_s, exec_count, F_INT),
     F(gtrigger_s, disabled, F_INT),
     F(gtrigger_s, actions, F_FUNCTION_LIST),
     F(gtrigger_s, conditions, F_FUNCTION_LIST),
@@ -491,6 +504,8 @@ static field_t const timer_fields[] = {
     F(gtimer_s, duration, F_INT),
     F(gtimer_s, remaining, F_INT),
     F(gtimer_s, generation, F_INT),
+    F(gtimer_s, lifetime, F_INT),
+    F(gtimer_s, destroyed, F_INT),
     F(gtimer_s, periodic, F_INT),
     F(gtimer_s, paused, F_INT),
     F(gtimer_s, running, F_INT),
@@ -638,6 +653,8 @@ static field_t const level_fields[] = {
     F(level_locals, stock.unit_slots, F_INT),
     F(level_locals, timeofday.elapsed, F_FLOAT),
     F(level_locals, timeofday.pending, F_FLOAT),
+    F(level_locals, timeofday.scale, F_FLOAT),
+    F(level_locals, timeofday.scale_set, F_INT),
     F(level_locals, timeofday.pending_valid, F_INT),
     F(level_locals, timeofday.suspended, F_INT),
     F(level_locals, timeofday.false_time.hour, F_INT),
@@ -806,6 +823,8 @@ static field_t const cargo_fields[] = {
 
 static field_t const abilities_fields[] = {
     TFC(edictAbilities_s, added, F_INT, MAX_ABILITIES, added_count),
+    TFC(edictAbilities_s, added_level, F_INT, MAX_ABILITIES, added_count),
+    TFC(edictAbilities_s, from_book, F_INT, MAX_ABILITIES, added_count),
     TFC(edictAbilities_s, removed, F_INT, MAX_ABILITIES, removed_count),
     TFC(edictAbilities_s, permanent, F_INT, MAX_ABILITIES, permanent_count),
     { NULL, 0, 0, 0, 0, 0 }
@@ -1112,6 +1131,7 @@ static field_t const locust_member_fields[] = {
 
 /* Status sources survive saves by entity index; all scalar payload/timing fields remain in the raw record. */
 static field_t const status_fields[] = {
+    TF(heroabilitystatus_t, absorb_remainder, F_FLOAT),
     TF(heroabilitystatus_t, instance_id, F_INT),
     TF(heroabilitystatus_t, stack_policy, F_INT),
     TF(heroabilitystatus_t, source, F_EDICT, 0, FIELD_NONE),
@@ -1146,6 +1166,9 @@ static field_t const unit_state_fields[] = {
     TF(unitState_t, permanent_armor_bonus, F_FLOAT),
     TF(unitState_t, temporary_armor_bonus, F_FLOAT),
     TF(unitState_t, permanent_health_bonus, F_FLOAT),
+    TF(unitState_t, skill_bonus_agi, F_INT),
+    TF(unitState_t, skill_bonus_intel, F_INT),
+    TF(unitState_t, skill_bonus_str, F_INT),
     TF(unitState_t, temporary_health_bonus, F_FLOAT),
     TF(unitState_t, temporary_mana_bonus, F_FLOAT),
     TF(unitState_t, health_regen_bonus, F_FLOAT),
@@ -1409,6 +1432,7 @@ static bool RestoreRegistrySlots(uint32_t groups, uint32_t timers, uint32_t trig
         triggers > MAX_TRIGGERS || events > MAX_EVENTS)
         return false;
     if (!G_EnsureJassGroupSlots(groups)) return false;
+    level.free_timer_count = 0; /* Rebuild from the restored VM, not the previous match. */
     while (level.num_timers < timers) if (!G_AllocJassTimer()) return false;
     while (level.num_triggers < triggers) if (!G_AllocJassTrigger()) return false;
     /* Event slots are a fixed serialized table. Preserve holes and retired
@@ -2203,7 +2227,11 @@ static bool WriteHashtableEntry(FILE *f, hashtableEntry_t const *e) {
         if (!SaveBytes(f, e->handle_type, sizeof(e->handle_type))) return false;
         if (e->value.handle && e->handle_type[0]) {
             uint32_t id = 0;
-            if (G_SaveJassHandle(e->handle_type, e->value.handle, &id)) handle_id = (int)id;
+            jassHandleDomain_t domain;
+            if (G_SaveJassHandle(e->handle_type, e->value.handle, &id) &&
+                JassHandleDomain(e->handle_type, &domain) &&
+                (domain != JASS_HANDLE_ENTITY || e->edict_lifetime == G_EdictLifetime(id)))
+                handle_id = (int)id;
             /* Stale or unsupported nested handles become null; keep the type string. */
         }
         return SaveBytes(f, &handle_id, sizeof(handle_id));
@@ -2237,6 +2265,8 @@ static bool ReadHashtableEntry(FILE *f, hashtableEntry_t *e) {
             return true;
         }
         e->value.handle = G_LoadJassHandle(e->handle_type, (uint32_t)handle_id);
+        if (e->value.handle && domain == JASS_HANDLE_ENTITY)
+            e->edict_lifetime = G_EdictLifetime((uint32_t)handle_id);
         return true;
     }
     default:
@@ -2271,8 +2301,7 @@ static bool ReadHashtables(FILE *f) {
     FOR_LOOP(i, MAX_HASHTABLES) {
         hashtable_t *table = &level.hashtables[i];
         uint32_t count = 0;
-        if (table->entries) { gi.MemFree(table->entries); table->entries = NULL; }
-        table->num_entries = table->capacity = 0;
+        G_ClearHashtableEntries(table);
         if (!table->inuse) continue;
         if (!LoadBytes(f, &count, sizeof(count)) || count > MAX_HASHTABLE_ENTRIES) {
             fprintf(stderr, "WC3 LoadGame: failed at hashtable %u header\n", (unsigned)i);
@@ -2313,10 +2342,32 @@ static bool WriteWebRelocationHashes(FILE *f, edict_t const *ent) {
 }
 #endif
 
+/* A passive iPhone follow moved the published view, not the scripted
+ * attack-alert origin. The local follow session is not saved. Persist the
+ * authored sample in both existing records so a fresh signon does not
+ * silently adopt the last Hero position as the alert origin. */
+static bool SavePassiveCameraSample(gameClient_t const *client, vec3_t *origin, float *height) {
+    vec2_t const current = client->camera.state.position;
+    vec2_t const authored = G_AttackAlertFocus(client);
+    if (current.x == authored.x && current.y == authored.y) return false;
+    /* Only undo a complete automatic sample. Never flatten a pending pan
+     * or change the lens, field interpolation times or the live camera. */
+    if (client->camera.old_state.position.x != current.x ||
+        client->camera.old_state.position.y != current.y ||
+        client->ps.vieworigin.x != current.x || client->ps.vieworigin.y != current.y)
+        return false;
+    *origin = G_MakeServerOrigin(authored.x, authored.y, 0.0f);
+    if (height) *height = origin->z;
+    origin->z += client->ps.vieworigin.z - client->camera.target_height;
+    return true;
+}
+
 static bool WriteEdict(FILE *f, edict_t const *ent) {
     edict_t temp = *ent;
     field_t const *field;
 
+    if (ent->client && ent == G_GetPlayerEntityByNumber(ent->client->ps.number))
+        SavePassiveCameraSample(ent->client, &temp.s.origin, NULL);
     ClearRuntimeFields(&temp, edict_fields, FIELD_RUNTIME);
     for (field = edict_fields; field->name; field++)
         if (!WriteField1(field, (uint8_t *)&temp)) return false;
@@ -2341,6 +2392,11 @@ static bool WriteClient(FILE *f, gameClient_t const *client) {
         return false;
     }
     *temp = *client;
+    temp->ps.stats[UI_PLAYERSTAT_GAME_IMAGE] = 0;
+    if (SavePassiveCameraSample(client, &temp->ps.vieworigin, &temp->camera.target_height)) {
+        temp->camera.old_state.position = temp->camera.state.position =
+            (vec2_t){temp->ps.vieworigin.x, temp->ps.vieworigin.y};
+    }
 
     /* Client pointers and callbacks are process-owned; text storage remains inline in GAMECLIENT. */
     ClearRuntimeFields(temp, client_fields, FIELD_RUNTIME);
@@ -2374,6 +2430,8 @@ static bool ReadClient(FILE *f, gameClient_t *client, int *target) {
     if (!LoadBytes(f, temp, sizeof(*temp)) || !LoadBytes(f, target, sizeof(*target)) ||
         !LoadBytes(f, &disabled_count, sizeof(disabled_count))) goto done;
     if (*target < -1 || *target >= (int)globals.max_edicts) goto done;
+    if (!memchr(temp->alt_minimap_icon, 0, sizeof(temp->alt_minimap_icon))) goto done;
+    temp->ps.stats[UI_PLAYERSTAT_GAME_IMAGE] = 0;
     if (!DisabledAbilityBytes(disabled_count, &disabled_bytes)) {
         fprintf(stderr, "WC3 LoadGame: invalid disabled ability count %u\n", (unsigned)disabled_count);
         goto done;
@@ -2646,10 +2704,20 @@ static bool ReadPools(FILE *f) {
     return true;
 }
 
+/* Device/container paths are host filesystem paths, not MPQ identifiers.
+ * Leave serialized map/path sizes unchanged. */
+#if defined(_WIN32)
+typedef char saveTemporaryPath_t[MAX_PATH];
+#elif defined(PATH_MAX)
+typedef char saveTemporaryPath_t[PATH_MAX];
+#else
+typedef PATHSTR saveTemporaryPath_t;
+#endif
+
 /* Full-game saves are replace-on-commit. A failed serialization must never
  * truncate the previous good save. The temporary file is created in the same
  * directory so rename is atomic on supported POSIX filesystems. */
-static FILE *G_OpenSaveTemporary(cstring_t filename, PATHSTR temporary) {
+static FILE *G_OpenSaveTemporary(cstring_t filename, saveTemporaryPath_t temporary) {
     FILE *f = NULL;
     if (!filename || !*filename) return NULL;
 #ifdef _WIN32
@@ -2667,7 +2735,14 @@ static FILE *G_OpenSaveTemporary(cstring_t filename, PATHSTR temporary) {
     f = fopen(temporary, "w+b");
     if (!f) DeleteFileA(temporary);
 #else
-    if (snprintf(temporary, MAX_PATHLEN, "%s.tmpXXXXXX", filename) >= MAX_PATHLEN) return NULL;
+    /* A short independent name also works when the target basename is
+     * close to NAME_MAX. Use its exact parent for the final atomic rename. */
+    static char const suffix[] = ".wc3-XXXXXX";
+    cstring_t slash = strrchr(filename, '/');
+    size_t const directory_bytes = slash ? (size_t)(slash - filename) + 1u : 0;
+    if (directory_bytes > sizeof(saveTemporaryPath_t) - sizeof(suffix)) return NULL;
+    memcpy(temporary, filename, directory_bytes);
+    memcpy(temporary + directory_bytes, suffix, sizeof(suffix));
     int fd = mkstemp(temporary);
     if (fd < 0) return NULL;
     f = fdopen(fd, "w+b");
@@ -2677,7 +2752,7 @@ static FILE *G_OpenSaveTemporary(cstring_t filename, PATHSTR temporary) {
 }
 
 bool WriteGame(cstring_t filename) {
-    PATHSTR temporary = { 0 };
+    saveTemporaryPath_t temporary = { 0 };
     FILE *f = NULL;
     saveHeader_t header = {
         .magic = save_magic, .version = save_version, .edict_size = sizeof(edict_t), .num_edicts = globals.num_edicts,
@@ -2823,6 +2898,8 @@ bool ReadGame(cstring_t filename) {
         current_nonregion_event_slots[i] = event->inuse &&
             event->type != EVENT_GAME_ENTER_REGION && event->type != EVENT_GAME_LEAVE_REGION;
     }
+    /* A pending in-frame text append cannot span a restore. */
+    memset(level.timed_text_batches, 0, sizeof(level.timed_text_batches));
     if (!ReadMappedFields(f, level_fields, (uint8_t *)&level)) {
         fprintf(stderr, "WC3 LoadGame: failed at level state\n"); fclose(f); return false;
     }
@@ -2927,6 +3004,7 @@ bool ReadGame(cstring_t filename) {
      * restored authoritative scene fog before client-side presentation resumes. */
     G_EnvironmentFogPublish();
     G_WaterBaseColorPublish();
+    FOR_LOOP(i, game.max_clients) G_BindAltMinimapIcon(&game.clients[i]);
     /* Client-side decoders are presentation state, not part of the save file.
      * Re-emit the restored semantic music state for clients that remained
      * connected across the load. */
@@ -2959,6 +3037,38 @@ failed_entities:
 
 #ifdef BZ_TESTS
 edict_t *alloc_test_unit(uint32_t class_id, float x, float y);
+
+static int save_alt_icon_slot;
+static int save_alt_icon_index(cstring_t name) {
+    return !strcmp(name, "roundtrip.blp") ? save_alt_icon_slot : 0;
+}
+
+TEST(wc3_save, alt_minimap_icon_rebinds_saved_asset_not_media_slot) {
+    extern player_t *currentplayer;
+    extern bool run_test_jass(cstring_t);
+    cstring_t const filename = Test_TempPath("wc3-alt-image-roundtrip.bin");
+    reset_entities(); setup_test_world();
+    player_t *const saved_player = currentplayer;
+    int (*saved_image)(cstring_t) = game_test_media.ImageIndex;
+    game_test_media.ImageIndex = save_alt_icon_index;
+    currentplayer = NULL;
+    save_alt_icon_slot = 311;
+    bool const set = run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  call SetAltMinimapIcon(\"roundtrip.blp\")\n"
+        "endfunction\n");
+    uint16_t const before = game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    bool const wrote = WriteGame(filename);
+    save_alt_icon_slot = 514;
+    bool const read = wrote && ReadGame(filename);
+    if (wrote) remove(filename);
+    uint16_t const after = game.clients[0].ps.stats[UI_PLAYERSTAT_GAME_IMAGE];
+    currentplayer = saved_player;
+    game_test_media.ImageIndex = saved_image;
+    T_ASSERT(set && wrote && read);
+    T_EQ(before, 311);
+    T_EQ(after, 514);
+}
 
 TEST(wc3_save, post_load_signon_preserves_saved_camera) {
     cstring_t const filename = Test_TempPath("wc3-camera-roundtrip.bin");
@@ -3433,6 +3543,36 @@ fail:
     return false;
 }
 
+TEST(wc3_save, texttag_full_payload_round_trips_and_rejects_short_format) {
+    cstring_t filename = Test_TempPath("texttag-full.bin");
+    cstring_t old_filename = Test_TempPath("texttag-short-format.bin");
+    char map[sizeof(((saveHeader_t *)0)->map_path)], label[128];
+#ifdef __EMSCRIPTEN__
+    uint32_t const previous_version = 18;
+#else
+    uint32_t const previous_version = 158;
+#endif
+    setup_test_world();
+    reset_entities();
+    texttag_t *tag = G_AllocTextTag();
+    T_NOT_NULL(tag);
+    if (!tag) return;
+    memset(label, 'A', 124);
+    memcpy(label + 124, "尾", 4);
+    tag->has_text = true;
+    strlcpy(tag->text, label, sizeof(tag->text));
+    T_ASSERT(WriteGame(filename));
+    T_ASSERT(write_save_fixture_header(filename, old_filename, previous_version, sizeof(edict_t)));
+    strlcpy(tag->text, "untouched", sizeof(tag->text));
+    T_ASSERT(!G_GetSaveMap(old_filename, map, sizeof(map)));
+    T_ASSERT(!ReadGame(old_filename));
+    T_STREQ(level.texttags[0].text, "untouched");
+    T_ASSERT(ReadGame(filename));
+    T_STREQ(level.texttags[0].text, label);
+    remove(filename);
+    remove(old_filename);
+}
+
 TEST(wc3_save, rejects_previous_combat_cargo_format_before_restoring_world) {
     cstring_t filename = Test_TempPath("save-current-format.bin");
     cstring_t old_filename = Test_TempPath("save-previous-combat-cargo-format.bin");
@@ -3668,6 +3808,25 @@ TEST(wc3_save, cargo_unload_rejects_foreign_goal_pointer) {
     unit->orders->cargo_unload_goal = NULL;
     remove(filename);
 }
+
+#ifndef _WIN32
+/* A valid sandbox path can exceed the engine's map-name limit. A suffix
+ * appended to this basename would also exceed the usual NAME_MAX. */
+TEST(wc3_save, long_sandbox_path_preserves_atomic_overwrite) {
+    char name[251];
+    memset(name, 'a', sizeof(name));
+    memcpy(name + sizeof(name) - 5, ".bin", 5);
+    cstring_t filename = Test_TempPath(name);
+    reset_entities();
+    setup_test_world();
+    T_ASSERT(strlen(filename) >= MAX_PATHLEN);
+    T_ASSERT(WriteGame(filename));
+    T_ASSERT(ReadGame(filename));
+    T_ASSERT(WriteGame(filename));
+    T_ASSERT(ReadGame(filename));
+    T_EQ(remove(filename), 0);
+}
+#endif
 
 TEST(wc3_save, failed_overwrite_preserves_previous_committed_save) {
     cstring_t filename = Test_TempPath("save-preserves-prior-commit.bin");

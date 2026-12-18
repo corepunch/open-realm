@@ -78,6 +78,7 @@ struct jass_context {
     edict_t *filter_unit; /* GetFilterUnit; GetTriggerUnit keeps the trigger's unit */
     edict_t *soldUnit;
     uint32_t soldUnitSpawnTime;
+    float eventDamage;
     int32_t eventValue;
     int32_t eventType;
     uint32_t dialog_id, dialog_button_id;
@@ -133,7 +134,11 @@ jassContext_t const *jass_getcontext(jass_t *j);
 bool jass_calltriggerevent(jass_t *j, trigger_t *trigger, gameEvent_t const *event);
 jass_t *jass_getroot(jass_t *j);
 bool jass_isrunning(jass_t *j);
+/* Enumerate values without interpreting or dereferencing native light handles. */
+typedef void (*jassValueVisitor_t)(handle_t value, void *data);
+void jass_visit_values(jass_t *j, jassValueVisitor_t visit, void *data);
 bool jass_context_references_entity(jass_t *j, edict_t const *ent);
+void jass_cancel_pending_powerup_uses(jass_t *j, edict_t const *item);
 void jass_haltevents(jass_t *j);
 bool jass_calltrigger(jass_t *j, trigger_t *trigger, edict_t *unit, edict_t *source);
 bool jass_calltriggerwithvalue(jass_t *j, trigger_t *trigger, edict_t *unit, edict_t *source, int32_t eventValue);

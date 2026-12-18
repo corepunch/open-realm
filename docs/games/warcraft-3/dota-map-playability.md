@@ -215,7 +215,13 @@ Each `HT_HANDLE` entry stores the JASS type string (`unit`, `item`, `player`,
 domain (`location`, `lightning`, `image`, `ubersplat`, and other VM-owned
 payloads) log once to stderr and restore as null rather than writing a raw
 address. Stale/removed units become null, matching the group/unit handle
-rule. Save format version **31** introduced the registry `inuse` bits to the level
+rule. An entity reference keeps a runtime allocation lifetime as well as the
+slot. A corpse that still occupies its slot remains accessible; once that slot
+is reused, the old table entry still exists but reads and saves as null. A
+live reference is rebound on load. This does not change numeric GetHandleId
+keys, the key type, or any bytes in the save schema.
+
+Save format version **31** introduced the registry `inuse` bits to the level
 field stream plus a per-slot entry payload **after edicts**, so nested unit/item
 handles resolve against restored `inuse` bits (production `SV_Map` runs `main()`
 before `ReadGame`). See [Save/Load](save-load.md).

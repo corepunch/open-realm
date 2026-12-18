@@ -280,8 +280,11 @@ static void G_ExecuteEvent(gameEvent_t *evt) {
                  *    it (e.g. Naga_Victory_Check counts the dying naga). */
                 if (e->type == evt->type) {
                     bool direct = subject && e->subject == subject;
+                    bool const selection = evt->type == EVENT_PLAYER_UNIT_SELECTED ||
+                                           evt->type == EVENT_PLAYER_UNIT_DESELECTED;
                     bool owner_match = subject &&
-                        e->subject == G_GetPlayerEntityByNumber(subject->s.player);
+                        e->subject == G_GetPlayerEntityByNumber(selection && evt->dialog_player
+                            ? evt->dialog_player - 1 : subject->s.player);
                     int32_t quest_trigger_ordinal = e->trigger
                         ? (int32_t)(e->trigger - level.triggers) : -1L;
                     if (misha_summon_event) {
@@ -566,16 +569,20 @@ void G_RunEvents(void) {
     events_running = false;
 }
 
-/* Retail runs EVENT_UNIT_DAMAGED before the damage lands, and maps rely on it to save a unit from a
- * lethal hit. Only a handler bound to this very unit needs that order; everything else stays queued. */
-void G_RunDamagedHandlersNow(edict_t *target) {
-    bool direct = false;
-    for (uint32_t event_index = 0; event_index < G_EventRegistryHighWater(); ++event_index) {
-        event_t *evt = &level.events.handlers[event_index];
-        if (!evt->inuse) continue;
-        if (evt->type == EVENT_UNIT_DAMAGED && evt->subject == target) { direct = true; break; }
-    }
-    if (direct) G_RunEvents();
+/* Use a local event for pre-damage notifications. Recursively flushing
+ * level.events would re-enter the parent event or drain unrelated work.
+ * Keep identity checks and trigger ownership in the normal dispatcher. */
+void G_RunDamagedHandlersNow(edict_t *target, edict_t *source, float damage) {
+    gameEvent_t hit = {
+        .type = EVENT_UNIT_DAMAGED,
+        .edict = target, .edict_spawn_time = target->spawn_time, .edict_spawn_tracked = true,
+        .source = source, .source_spawn_time = source ? source->spawn_time : 0,
+        .source_spawn_tracked = source && source->inuse,
+        .damage = damage
+    };
+    G_ExecuteEvent(&hit);
+    hit.type = EVENT_PLAYER_UNIT_DAMAGED;
+    G_ExecuteEvent(&hit);
 }
 
 /* Warcraft's stock CustomVictoryDialogBJ/CustomDefeatDialogBJ pauses a

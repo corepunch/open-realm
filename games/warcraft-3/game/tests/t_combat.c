@@ -1643,8 +1643,12 @@ TEST(wc3_combat, hero_setxp_levels_up) {
     edict_t *h           = make_combat_unit(MAKEFOURCC('H','p','a','l'), 650.0f, 0.0f, 0.0f);
     h->health.max_value = 650.0f; h->health.value = 650.0f;
     h->mana.max_value   = 255.0f; h->mana.value   = 255.0f;
-    h->unit_state->hero.level       = 1;
+    /* make_combat_unit skips SP_SpawnUnit. Apply the actual level-one
+     * attributes, not a level with three zero scripted base stats. */
+    G_HeroApplyLevel(h, 1);
     h->unit_state->hero.skillpoints = 1;
+    T_EQ((int)h->unit_state->hero.str, 22);
+    T_FEQ(h->health.max_value, 650.0f, 0.01f);
 
     G_HeroSetXP(h, 500);  /* crosses the level-3 threshold */
 
@@ -3907,12 +3911,29 @@ TEST(wc3_combat, lightning_attack_passive_emits_short_bolt_only_after_valid_hit)
     target = make_combat_unit(MAKEFOURCC('h','f','o','o'), 500.0f, 96.0f, 0.0f);
     attacker->data.UnitAbilities = &lightning_abilities;
     target->s.player = 1;
+#if !BZ_COMPAT_WORKAROUNDS
+    /* No fallback is enabled in this build. Missing presentation data
+     * must leave the passive silent, not synthesize the stock ribbon. */
+    T_EQ(G_AbilityLightningId(MAKEFOURCC('A','l','i','t'), 0), 0u);
+    S_ResolveAttackHit(attacker, target, 20);
+    FOR_LOOP(i, MAX_LIGHTNING_EFFECTS) { T_ASSERT(!level.lightning_effects[i].inuse); }
+    bool pushed = G_TestPushAbilityConfig("[Alit]\nLightningEffect=CLPB\n");
+    T_ASSERT(pushed);
+    if (!pushed) return;
+    T_EQ(G_AbilityLightningId(MAKEFOURCC('A','l','i','t'), 0), MAKEFOURCC('C','L','P','B'));
+#endif
     S_ResolveAttackHit(attacker, target, 20);
 
     FOR_LOOP(i, MAX_LIGHTNING_EFFECTS) {
         if (level.lightning_effects[i].inuse) { bolt = &level.lightning_effects[i]; break; }
     }
     T_NOT_NULL(bolt);
+    if (!bolt) { /* T_NOT_NULL records failure but does not abort. */
+#if !BZ_COMPAT_WORKAROUNDS
+        G_TestPopAbilityConfig();
+#endif
+        return;
+    }
     T_EQ(bolt->state.effect_id, MAKEFOURCC('C','L','P','B'));
     T_EQ(bolt->state.source.x, attacker->s.origin.x);
     T_EQ(bolt->state.target.x, target->s.origin.x);
@@ -3927,6 +3948,9 @@ TEST(wc3_combat, lightning_attack_passive_emits_short_bolt_only_after_valid_hit)
         if (level.lightning_effects[i].inuse) { bolt = &level.lightning_effects[i]; break; }
     }
     T_NULL(bolt);
+#if !BZ_COMPAT_WORKAROUNDS
+    G_TestPopAbilityConfig();
+#endif
 }
 
 /* Normal vs medium = 1.5× (footmen effective vs soldiers). */
@@ -5527,4 +5551,86 @@ done:
     G_SetSLKRows("AbilityData", old); free_slk_rows(rows);
 }
 
+
+TEST(wc3_jungle, regen_uses_active_attribute_rates_including_explicit_zero) {
+    bool const loaded = game.constants.combatConstantsLoaded;
+    float const intel = game.constants.intRegenBonus;
+    float const strength = game.constants.strRegenBonus;
+    static UnitBalance_t const balance = { .healthRegenType = "always" };
+    edict_t *hero = make_combat_unit(FS_SLKKey("Hpal"), 650, 0, 0);
+    hero->data.UnitBalance = &balance;
+    hero->unit_state->hero.intel = 50;
+    hero->unit_state->hero.str = 25;
+    hero->health.value = 500;
+    hero->mana.max_value = 500; hero->mana.value = 200;
+    hero->movetype = MOVETYPE_NONE;
+    game.constants.combatConstantsLoaded = true;
+    game.constants.intRegenBonus = 0.04f; game.constants.strRegenBonus = 0.0f;
+    G_RunEntity(hero);
+    T_FEQ(hero->mana.value, 200.0f + 2.0f * FRAMETIME / 1000.0f, 0.001f);
+    T_FEQ(hero->health.value, 500.0f, 0.001f);
+    game.constants.intRegenBonus = 0.0f; game.constants.strRegenBonus = 0.08f;
+    G_RunEntity(hero);
+    T_FEQ(hero->mana.value, 200.0f + 2.0f * FRAMETIME / 1000.0f, 0.001f);
+    T_FEQ(hero->health.value, 500.0f + 2.0f * FRAMETIME / 1000.0f, 0.001f);
+    game.constants.combatConstantsLoaded = loaded;
+    game.constants.intRegenBonus = intel;
+    game.constants.strRegenBonus = strength;
+}
+
+TEST(wc3_jungle, sparse_hero_progression_ignores_nonheroes) {
+    edict_t *u = make_combat_unit(MAKEFOURCC('h','f','o','o'), 420.0f, 0.0f, 0.0f);
+    T_ASSERT(!G_UnitIsHero(u));
+    G_HeroInitializeProgression(u);
+    G_HeroApplyLevel(u, 4);
+    G_HeroSetXP(u, G_HeroXPForLevel(3));
+    T_EQ((int)u->unit_state->hero.level, 0);
+    T_EQ((int)u->unit_state->hero.skillpoints, 0);
+    T_EQ((int)u->unit_state->hero.xp, 0);
+    T_FEQ(u->health.max_value, 420.0f, 0.01f);
+}
+
+/* The type may intentionally start with a primary attribute but no STR/AGI/INT.
+ * A map can set those using natives after creation. The same Hero test must
+ * guard progression, derived stats and skill points. No type-specific fallback. */
+TEST(wc3_jungle, sparse_hero_gains_each_level_once) {
+    static UnitBalance_t const sparse = {
+        .id = MAKEFOURCC('H','t','s','t'), .primaryAttribute = "STR",
+        .baseHealth = 340, .maxHealth = 340, .baseMana = 15, .maxMana = 15
+    };
+    edict_t *h = make_combat_unit(MAKEFOURCC('H','p','a','l'), 340.0f, 0.0f, 0.0f);
+    h->data.UnitBalance = &sparse;
+    h->class_id = sparse.id;
+    G_HeroInitializeProgression(h);
+    T_ASSERT(G_UnitIsHero(h));
+    T_EQ((int)h->unit_state->hero.skillpoints, 1);
+    G_RecomputeHeroStats(h);
+    T_FEQ(h->health.max_value, 340.0f, 0.01f);
+    T_EQ((int)h->unit_state->hero.str, 0);
+    h->unit_state->hero.str = 17;
+    h->unit_state->hero.intel = 8;
+    h->unit_state->hero.agi = 9;
+    G_RecomputeHeroStats(h);
+    T_FEQ(h->health.max_value, 340.0f + 17 * 25.0f, 0.01f);
+    T_FEQ(h->mana.max_value, 15.0f + 8 * 15.0f, 0.01f);
+    G_HeroSetXP(h, G_HeroXPForLevel(3));
+    T_EQ((int)h->unit_state->hero.level, 3);
+    T_EQ((int)h->unit_state->hero.skillpoints, 3);
+    G_HeroSetXP(h, G_HeroXPForLevel(3) + 1);
+    G_HeroSetXP(h, G_HeroXPForLevel(3) + 2);
+    G_HeroInitializeProgression(h);
+    T_EQ((int)h->unit_state->hero.level, 3);
+    T_EQ((int)h->unit_state->hero.skillpoints, 3);
+    T_EQ((int)h->unit_state->hero.str, 17);
+    T_EQ((int)h->unit_state->hero.intel, 8);
+    T_EQ((int)h->unit_state->hero.agi, 9);
+    T_FEQ(h->health.max_value, 340.0f + 17 * 25.0f, 0.01f);
+    T_ASSERT(G_HeroStripLevels(h, 1));
+    T_EQ((int)h->unit_state->hero.level, 2);
+    T_EQ((int)h->unit_state->hero.skillpoints, 2);
+    G_HeroSetXPForLevel(h, G_HeroXPForLevel(4));
+    T_EQ((int)h->unit_state->hero.level, 4);
+    T_EQ((int)h->unit_state->hero.skillpoints, 4);
+    T_EQ((int)h->unit_state->hero.str, 17);
+}
 #endif

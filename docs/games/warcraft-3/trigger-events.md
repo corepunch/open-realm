@@ -170,10 +170,18 @@ secondary target handle if future spell target modes carry those widget types.
 OpenRealm does not yet expose a confident ability-instance handle for
 `GetSpellAbility()`.
 
-Do **not** fake the rest of the lifecycle. `SPELL_CHANNEL`, `SPELL_CAST`,
-`SPELL_FINISH`, and `SPELL_ENDCAST` remain unsupported until the spell state
-machine has distinct authoritative transitions for them; event diagnostics
-continue to report registrations for those gaps.
+`SPELL_CAST` is distinct from `SPELL_EFFECT`. The generic Channel ability
+(`ANcl` and its aliases) publishes CAST on entering a new committed channel
+serial, before the effect pair. Capture the original alias, caster and optional
+unit/point there. Opening a cursor, travelling into range, cancellation before
+the channel, shield interception or a failed validation cannot publish a cast.
+Send at most one notification per subscribed player/unit scope, in that order,
+and leave room for both pre-existing EFFECT entries; never enqueue a partial
+CAST pair. The trigger dispatcher still fans each event out to its listeners.
+See `wc3_spell.channel_cast_*`.
+
+Do **not** synthesize CAST from EFFECT for other abilities. `SPELL_CHANNEL`,
+`SPELL_FINISH` and `SPELL_ENDCAST` still lack independent source transitions.
 
 ## Orders, items, Hero skills, regions and range
 

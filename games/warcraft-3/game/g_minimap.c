@@ -5,6 +5,13 @@
 #define WC3_DEFAULT_ALERT_PING_DURATION 1.0f
 #define WC3_ATTACK_ADVISOR_AUTOMATIC_DURATION (-1.0f)
 
+/* Map-owned art uses the normal scoped image registry. A restored game has
+ * a new registry even when its original player slot is unchanged. */
+void G_BindAltMinimapIcon(gameClient_t *client) {
+    int const image = client->alt_minimap_icon[0] ? GI_ImageIndex(&gi, client->alt_minimap_icon) : 0;
+    client->ps.stats[UI_PLAYERSTAT_GAME_IMAGE] = image > 0 && image < MAX_IMAGES ? (uint16_t)image : 0;
+}
+
 /* Serialize transient minimap presentation for one connected client. */
 void G_SendMinimapPing(gameClient_t *client, vec2_t const *position, float duration, color32_t color, uint32_t flags) {
     edict_t *clent;
@@ -44,7 +51,8 @@ static bool G_AttackAlertRecipientInRange(gameClient_t const *recipient, vec2_t 
     /* BZ_COMPAT_GUESS: retail exposes AttackNotifyRange but its exact camera metric is not
      * documented. Camera-target world distance is the least invasive interpretation and
      * is isolated here for straightforward replacement after retail capture. */
-    return Vector2_distance(&recipient->camera.state.position, position) < range;
+    vec2_t const focus = G_AttackAlertFocus(recipient);
+    return Vector2_distance(&focus, position) < range;
 }
 
 static bool G_AttackAlertCanNotify(gameClient_t const *recipient, vec2_t const *position) {

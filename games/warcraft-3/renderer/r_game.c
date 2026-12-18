@@ -6,6 +6,7 @@
 #include "mdx/r_mdx.h"
 #include "w3m/r_war3map.h"
 #include "r_weather.h"
+#include "r_world_colors.h"
 #include "common/stb_slk.h"
 #include "games/warcraft-3/common/minimap_render.h"
 #include "games/warcraft-3/common/player_colors.h"
@@ -571,6 +572,7 @@ static void R_W3RenderAttachmentModels(renderEntity_t const *entity, mat4_t cons
         child.effect_model = NULL;
         child.frame = R_W3AttachmentFrame(entity->model->mdx, model->mdx, entity->frame);
         child.oldframe = R_W3AttachmentFrame(entity->model->mdx, model->mdx, entity->oldframe);
+        child.flags &= ~RF_UNIT; /* this private attachment copy is not a world unit */
         child.flags |= RF_NO_SHADOW | RF_NO_FOGOFWAR | RF_NO_UBERSPLAT;
         MDX_RenderModel(&child, model->mdx, &attachments[i].transform);
     }
@@ -1090,6 +1092,42 @@ static wc3IniLoadResult_t R_LoadIniCache(stbIniCache_t *cache, cstring_t path) {
     return R_LoadIniCachePath(cache, path);
 }
 
+wc3WorldColors_t r_wc3WorldColors;
+
+/* Use the same field precedence as the game's miscdata_files. A malformed
+ * field shadows lower-priority values (keep original texture); a missing
+ * one may fall through. Never access archives during a model draw. */
+static void R_W3LoadWorldColors(void) {
+    static char const *const files[] = {
+        "war3mapMisc.txt", "UI\\MiscData.txt", "Units\\MiscData.txt",
+        "Units\\MiscGame.txt", "UI\\MiscUI.txt", "UI\\SoundInfo\\MiscData.txt"
+    };
+    static char const *const keys[] = {
+        "ColorIndexPlayer", "ColorIndexAlly", "ColorIndexEnemy"
+    };
+    uint8_t indices[] = { MAX_TEAMS, MAX_TEAMS, MAX_TEAMS };
+    bool found[] = { false, false, false };
+
+    FOR_LOOP(i, sizeof(files) / sizeof(files[0])) {
+        stbIniCache_t cache = { 0 };
+        if (R_LoadIniCache(&cache, files[i]) == WC3_INI_LOADED) {
+            FOR_LOOP(j, sizeof(keys) / sizeof(keys[0])) {
+                if (found[j]) continue;
+                cstring_t value = Stb_IniCacheFind(&cache, "TeamColorFilter", keys[j]);
+                if (!value) continue;
+                indices[j] = WC3_WorldTextureIndex(value);
+                found[j] = true;
+            }
+        }
+        Stb_IniCacheFree(&cache);
+        if (found[0] && found[1] && found[2]) break;
+    }
+    r_wc3WorldColors = (wc3WorldColors_t) {
+        .player = indices[0], .ally = indices[1], .enemy = indices[2],
+        .active = indices[0] < MAX_TEAMS || indices[1] < MAX_TEAMS || indices[2] < MAX_TEAMS
+    };
+}
+
 static void R_ClearMinimapSpecialAssets(void) {
     Stb_IniCacheFree(&minimap_theme);
     Stb_IniCacheFree(&minimap_map_skin);
@@ -1216,7 +1254,7 @@ static void R_QueueMinimapMarker(texture_t const *texture, rect_t const *screen,
  * Shared/client code carries the game variant opaquely; only this WC3 renderer
  * assigns minimap semantics to it. */
 static void R_DrawMinimapEntityMarker(renderEntity_t const *entity) {
-    wc3MinimapContact_t const contact = wc3_minimap_contact_get(entity ? entity->effect_flags : 0);
+    wc3MinimapContact_t contact = wc3_minimap_contact_get(entity ? entity->effect_flags : 0);
     texture_t const *texture = NULL;
     color32_t color = COLOR32_WHITE;
     vec2_t point, world, size;
@@ -1227,8 +1265,15 @@ static void R_DrawMinimapEntityMarker(renderEntity_t const *entity) {
     world = MAKE(vec2_t, entity->origin.x, entity->origin.y);
     if (!R_WorldToMinimap(&world, &point)) return;
 
+    /* Map overrides use the neutral icon footprint and white tint.
+     * A failed lookup can return the placeholder instead of NULL. */
+    if (entity->game_image && entity->game_image != tr.texture[TEX_PLACEHOLDER] &&
+        entity->game_image->width == 16 && entity->game_image->height > 0) {
+        texture = entity->game_image;
+        contact = WC3_MINIMAP_CONTACT_NEUTRAL_BUILDING;
+    }
     size = wc3_minimap_marker_size(contact);
-    switch (contact) {
+    if (!texture) switch (contact) {
     case WC3_MINIMAP_CONTACT_HERO:
         texture = minimap_special[contact];
         if (R_MinimapUsesAllianceColors()) color = R_MinimapAllianceColor(entity);
@@ -1319,7 +1364,11 @@ void R_RegisterMap(cstring_t mapFileName) {
     memset(&model_texture_cache, 0, sizeof(model_texture_cache));
     R_ClearMinimapSpecialAssets();
     stage_start = MAP_LOAD_NOW();
-    if (mapFileName && *mapFileName) R_LoadMinimapSpecialAssets();
+    r_wc3WorldColors = (wc3WorldColors_t){ 0 };
+    if (mapFileName && *mapFileName) {
+        R_LoadMinimapSpecialAssets();
+        R_W3LoadWorldColors();
+    }
     MAP_LOAD_LOG("map=%s phase=renderer-register-minimap-assets ms=%.3f\n",
                      mapFileName, MAP_LOAD_NOW() - stage_start);
     stage_start = MAP_LOAD_NOW();

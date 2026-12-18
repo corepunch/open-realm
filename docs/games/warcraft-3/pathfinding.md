@@ -543,6 +543,23 @@ continuation (both endpoints and the next leg) and admits the existing FIFO
 orders. Once that FIFO finishes normally, the continuation resumes without
 reallocating user queue slots. Explicit replacement, Stop and death clear it.
 
+Entity orders use the same owner check for immediate and Shift input in
+G_IssueUnitTargetOrder. After dedicated routes (including authored spells),
+an order outside the built-in target commands must have a registered order
+owner before cancelling queued work or releasing Hold. This is a necessary
+condition, not a general rollback of individual ability validation. Point
+Patrol does not own entity targets: Units/CommandStrings.txt distinguishes
+imitating a target (CmdPatrol) from following it (CmdMove). Do not substitute
+Follow or a waypoint for that unimplemented behavior. Regression coverage:
+wc3_order_lifecycle.rejected_target_*.
+
+A unit-target Move that would start immediately must also satisfy the existing
+follow predicate before replacing Hold or the FIFO. Script input bypasses
+the command menu; a dead former leader can still be the retained pointer
+before the next follow tick. This does not redefine which units can be
+followed or change the admission of queued successors or Smart orders.
+See `wc3_order_lifecycle.refused_move_target_*`.
+
 Attack Move retains its original destination during combat. A confirmed
 unreachable auto-chase waits a bounded interval, then returns to its parent
 while briefly suppressing immediate reacquisition of the same target. Manual

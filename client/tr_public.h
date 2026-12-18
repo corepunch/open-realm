@@ -40,6 +40,8 @@ enum {
     DRAW_MIRRORED  = 1 << 3,
     DRAW_EDGE_2X2  = 1 << 4, /* edge texture uses WoW 2×2 quadrant UV layout */
     DRAW_BG_OPAQUE = 1 << 5, /* FDF backdrop without BackdropBlendAll ignores texture alpha */
+    DRAW_TEXT_FIXED_COLOR = 1 << 6, /* consume inline color codes without changing glyph RGBA */
+    DRAW_TEXT_SCALE_GLYPHS = 1 << 7, /* apply lineHeight to glyphs and the whole line box, not spacing alone */
 };
 
 /* Text drawing parameters */
@@ -175,6 +177,7 @@ typedef struct {
     color32_t tint;  /* optional per-instance model RGBA */
     bool tint_valid; /* distinguishes explicit alpha 0 from an unset tint */
     color32_t indicator; /* optional transient entity ground-ring RGBA; alpha 0 = none */
+    texture_t const *game_image; /* optional game-authored overlay, independent of the model skin */
 } renderEntity_t;
 
 typedef struct {

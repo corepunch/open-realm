@@ -56,6 +56,13 @@ RAWCODE_RESULTS = {
 }
 # Order-id natives: the integer may be a numeric order or a unit rawcode (build, train).
 ORDER_PARAMS = {"order", "orderid"}
+# common.j names these slots unitId, but scripts can reissue a numeric
+# GetIssuedOrderId() here. The order mask also converts four-byte unit IDs.
+MIXED_ORDER_SLOTS = {
+    ("IssueNeutralImmediateOrderById", 3),
+    ("IssueNeutralPointOrderById", 3),
+    ("IssueNeutralTargetOrderById", 3),
+}
 ORDER_RESULTS = {"GetIssuedOrderId", "GetUnitCurrentOrder", "OrderId"}
 # Integer parameters that are rawcode-free although named like orders (kept explicit).
 NOT_ORDER = {"OrderId2String"}
@@ -119,7 +126,11 @@ class RawcodeTableTest(unittest.TestCase):
                 if kind != "integer" or (name, index) in NOT_RAWCODE:
                     continue
                 lowered = param.lower()
-                if lowered in RAWCODE_PARAMS or (lowered in ("id", "a", "b", "make") and name in AI_ID_PARAMS):
+                if (name, index) in MIXED_ORDER_SLOTS:
+                    self.assertIn(lowered, ORDER_PARAMS | {"unitid"})
+                    self.assertFalse(mask & (1 << (index - 1)), f"{name} must not swap numeric orders")
+                    self.assertTrue(order & (1 << (index - 1)), f"{name} requires a mixed order slot")
+                elif lowered in RAWCODE_PARAMS or (lowered in ("id", "a", "b", "make") and name in AI_ID_PARAMS):
                     if not mask & (1 << (index - 1)):
                         missing.append(f"{name}:{index} ({param}) in {path.name}")
                 elif lowered in ORDER_PARAMS and name not in NOT_ORDER:
@@ -153,7 +164,7 @@ class RawcodeTableTest(unittest.TestCase):
                     if kind != "integer":
                         wrong.append(f"{path}: {name}:{index} ({param}) is {kind}, not integer")
                     elif kind_name == "order":
-                        if lowered not in ORDER_PARAMS:
+                        if lowered not in ORDER_PARAMS and (name, index) not in MIXED_ORDER_SLOTS:
                             wrong.append(f"{path}: {name}:{index} ({param}) marked as order id")
                     elif not ((name, index) in EXTRA_BITS or lowered in RAWCODE_PARAMS
                               or (lowered in ("id", "a", "b", "make") and name in AI_ID_PARAMS)):

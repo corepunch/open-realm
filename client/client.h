@@ -202,6 +202,7 @@ void CL_MovieDraw(void);
 bool CL_MovieKeyEvent(keyCode_t key, bool down);
 void CL_MovieShutdown(void);
 void CL_MovieCancel(void);
+bool CL_LocalTouchFocusFixed(void);
 vec2_t CL_ClampCameraPosition(vec2_t position);
 void CL_PredictCameraPosition(vec2_t position);
 static inline float cl_normalize_entity_scale(float scale) { return scale > 0.0f ? scale : 1.0f; }
@@ -299,6 +300,8 @@ void CL_ClearMinimap(void);
 void CL_ParseMinimapPing(sizeBuf_t *msg);
 void CL_UpdateMinimapModel(void);
 #ifdef BZ_TESTS
+uiCanvas_t CL_TestSwapCanvas(uiCanvas_t next);
+float CL_TestSwapCanvasWidth(float width);
 uint32_t CL_MinimapPingCount(void);
 uint32_t CL_MinimapRecentCount(void);
 #endif
@@ -352,6 +355,7 @@ bool CL_ScreenshotReady(void);
 
 // cl_input.c
 void CL_Input(void);
+void CL_YieldManualFocus(void);
 vec2_t CL_MouseScroll(void);
 bool CL_GameplayInputReady(void);
 bool CL_MouseCaptured(void);

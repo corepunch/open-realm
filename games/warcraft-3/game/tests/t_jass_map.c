@@ -2066,4 +2066,19 @@ TEST(wc3_jass_map, neutral_remove_records_result_without_victory_or_defeat_event
     T_ASSERT(!event_in_queue(EVENT_PLAYER_DEFEAT));
 }
 
+
+TEST(wc3_jungle, boolean_argument_does_not_swallow_later_call_arguments) {
+    setup_test_world();
+    T_ASSERT(run_test_jass(
+        "function Check takes boolean first, integer second, boolean third, string fourth returns nothing\n"
+        "  call BJassAssert(not first, \"first\")\n"
+        "  call BJassAssert(second == 73, \"second\")\n"
+        "  call BJassAssert(third, \"third\")\n"
+        "  call BJassAssert(fourth == \"kept\", \"fourth\")\n"
+        "endfunction\n"
+        "function main takes nothing returns nothing\n"
+        "  call Check(1 == 2 and 3 == 3, 73, false or 3 == 3, \"kept\")\n"
+        "  call Check((false and true), 70+3, true or (false and true), \"kept\")\n"
+        "endfunction\n"));
+}
 #endif /* BZ_TESTS */

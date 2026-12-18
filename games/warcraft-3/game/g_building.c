@@ -91,6 +91,7 @@ void G_ClearBuildPreview(edict_t *builder) {
 #define WC3_PATH_NAGA_SHALLOW 0x01 /* preview policy: allow shallow-water UNBUILDABLE */
 #define ID_SPIKED_BARRICADES_UPGRADE MAKEFOURCC('R', 'o', 's', 'p')
 #define ID_SPIKED_BARRICADES_ABILITY MAKEFOURCC('A', 's', 'p', 'i')
+#define ID_UPGRADE_EFFECT_ATTACK_BONUS MAKEFOURCC('r', 'a', 't', 't') // fourcc; apply each weapon's own damage upgrade amount
 #define ID_UPGRADE_EFFECT_ATTACK_DAMAGE MAKEFOURCC('r', 'a', 't', 'x')
 #define ID_UPGRADE_EFFECT_ATTACK_DICE   MAKEFOURCC('r', 'a', 't', 'd')
 #define ID_UPGRADE_EFFECT_ATTACK_RANGE  MAKEFOURCC('r', 'a', 't', 'r')
@@ -98,6 +99,7 @@ void G_ClearBuildPreview(edict_t *builder) {
 #define ID_UPGRADE_EFFECT_MOVE_SPEED    MAKEFOURCC('r', 'm', 'v', 'x')
 #define ID_UPGRADE_EFFECT_MOVE_PERCENT  MAKEFOURCC('r', 'm', 'o', 'v')
 #define ID_UPGRADE_EFFECT_HIT_POINTS    MAKEFOURCC('r', 'h', 'p', 'x')
+#define ID_UPGRADE_EFFECT_HP_PERCENT    MAKEFOURCC('r', 'h', 'p', 'o') // fourcc; percent of handicap-adjusted unit-type HP
 #define ID_UPGRADE_EFFECT_HEALTH_REGEN  MAKEFOURCC('r', 'h', 'p', 'r')
 #define ID_UPGRADE_EFFECT_UNIT_TRANSFORM MAKEFOURCC('r', 't', 'm', 'a')
 #define ID_UPGRADE_EFFECT_SPELL_LEVEL   MAKEFOURCC('r', 'l', 'e', 'v')
@@ -628,6 +630,27 @@ bool G_UnitAbilityResearchRequirement(edict_t const *unit, uint32_t ability_id,
     return research_id && *research_id != 0;
 }
 
+/* rhpo was ignored. Its multiplier uses the unit type's HP, not the live
+ * cap after flat grants. Round each transition as floor(x + .5), including
+ * negative ties. Commit the final life once so no intermediate threshold
+ * event is published by a separate unrounded health write. */
+static bool G_ApplyPercentLifeUpgrade(edict_t *unit, float scale_delta) {
+    gameClient_t const *owner = G_GetPlayerClientByNumber(unit->s.player);
+    float const handicap = owner && owner->ps.number == unit->s.player ? owner->jass.handicap : 1.0f;
+    float const reference = floorf(unit->data.UnitBalance->baseHealth * handicap + 0.5f);
+    float const raw = reference * scale_delta;
+    if (!unit->unit_state || reference <= 0.0f || raw == 0.0f || !isfinite(raw)) return false;
+    float const delta = floorf(raw + 0.5f);
+    float const old_max = unit->health.max_value;
+    float const ratio = old_max > 0.0f ? unit->health.value / old_max : 0.0f;
+    float const minimum = M_IsDead(unit) ? 0.0f : 1.0f;
+    unit->unit_state->permanent_health_bonus += delta;
+    unit->health.max_value = MAX(1.0f, old_max + delta);
+    float const current = floorf(ratio * unit->health.max_value + 0.5f);
+    G_SetHealth(unit, MAX(minimum, current));
+    return true;
+}
+
 static void G_ApplyUpgradeLevelDelta(edict_t *unit, UpgradeData_t const *upgrade,
                                      int32_t old_level, int32_t new_level) {
     bool changed = false;
@@ -637,15 +660,19 @@ static void G_ApplyUpgradeLevelDelta(edict_t *unit, UpgradeData_t const *upgrade
     FOR_LOOP(i, 4) {
         uint32_t const effect = upgrade->effect[i];
         if (!effect) continue;
-        if (effect == ID_UPGRADE_EFFECT_ATTACK_DAMAGE) {
+        if (effect == ID_UPGRADE_EFFECT_ATTACK_BONUS) {
+            /* Like rarm/defUp, ratt is a per-level unit bonus, not the
+             * UpgradeData base/mod formula. Previously it was ignored. */
+            UnitWeapons_t const *weapons = unit->data.UnitWeapons;
+            int64_t const levels = (int64_t)new_level - old_level;
+            if (!weapons) continue;
+            G_ApplyPermanentAttackDamageBonus(unit, levels * weapons->attack1.damageUpgradeAmount,
+                                             levels * weapons->attack2.damageUpgradeAmount);
+        } else if (effect == ID_UPGRADE_EFFECT_ATTACK_DAMAGE) {
             int32_t const old_value = (int32_t)G_UpgradeEffectValue(upgrade, i, old_level);
             int32_t const new_value = (int32_t)G_UpgradeEffectValue(upgrade, i, new_level);
-            int32_t const delta = new_value - old_value;
-
-            if (delta && (unit->unit_state->attack1.numberOfDice || unit->unit_state->attack2.numberOfDice)) {
-                G_ApplyPermanentAttackDamageBonus(unit, (float)delta);
-                changed = true;
-            }
+            int64_t const delta = (int64_t)new_value - old_value;
+            G_ApplyPermanentAttackDamageBonus(unit, delta, delta);
         } else if (effect == ID_UPGRADE_EFFECT_ATTACK_DICE) {
             int32_t const old_value = (int32_t)G_UpgradeEffectValue(upgrade, i, old_level);
             int32_t const new_value = (int32_t)G_UpgradeEffectValue(upgrade, i, new_level);
@@ -694,6 +721,10 @@ static void G_ApplyUpgradeLevelDelta(edict_t *unit, UpgradeData_t const *upgrade
                 unit->unitinfo.MoveSpeed += new_value - old_value;
                 changed = true;
             }
+        } else if (effect == ID_UPGRADE_EFFECT_HP_PERCENT) {
+            float const scale_delta = G_UpgradeEffectValue(upgrade, i, new_level) -
+                                      G_UpgradeEffectValue(upgrade, i, old_level);
+            if (G_ApplyPercentLifeUpgrade(unit, scale_delta)) changed = true;
         } else if (effect == ID_UPGRADE_EFFECT_HIT_POINTS) {
             float const delta = G_UpgradeEffectValue(upgrade, i, new_level) -
                                 G_UpgradeEffectValue(upgrade, i, old_level);
@@ -1049,7 +1080,7 @@ static uint32_t G_PlayerHeroCount(gameClient_t *client) {
 
 static bool G_UnitTypeIsHero(uint32_t type_id) {
     UnitBalance_t const *balance = G_UnitBalance(type_id);
-    return balance && (balance->strength > 0 || balance->agility > 0 || balance->intelligence > 0);
+    return G_BalanceIsHero(balance);
 }
 
 static bool G_UnitTypeSatisfiesRequirement_r(uint32_t type_id, uint32_t requirement_id,

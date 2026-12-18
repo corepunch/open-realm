@@ -1922,6 +1922,51 @@ TEST(wc3_slk, mana_uses_realM_not_manaN) {
     free_slk_rows(rows);
 }
 
+/* Compact SLKs may drop the editor's realdef preview entirely. Exercise
+ * the normal spawn and physical mitigation paths, not just a decoded cell. */
+TEST(wc3_slk, armor_missing_preview_uses_base_before_upgrades) {
+    static char const compact[] =
+        "ID;PWXL;N;E\nB;X5;Y3;D0\n"
+        "C;X1;Y1;K\"unitBalanceID\"\nC;X2;K\"def\"\nC;X3;K\"defUp\"\n"
+        "C;X4;K\"defType\"\nC;X5;K\"realHP\"\n"
+        "C;X1;Y2;K\"hpea\"\nC;X2;K2\nC;X3;K2\nC;X4;K\"normal\"\nC;X5;K300\n"
+        "C;X1;Y3;K\"hfoo\"\nC;X2;K-3\nC;X4;K\"normal\"\nC;X5;K420\nE\n";
+    setup_test_world();
+    slkTestData_t *rows = parse_slk_string(compact);
+    slkTestData_t *saved = G_SetSLKRows("UnitBalance", rows);
+    edict_t *target = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 0, 0);
+    edict_t *attacker = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 96, 0);
+    bool const loaded = game.constants.combatConstantsLoaded;
+    target->s.player = PLAYER_NEUTRAL_AGGRESSIVE;
+    SP_SpawnUnit(target);
+    T_EQ(target->data.UnitBalance->baseArmor, 2);
+    T_FEQ(attacker->data.UnitBalance->armor, -3.0f, 0.001f);
+    T_FEQ(G_UnitArmorValue(target), 2.0f, 0.001f);
+    game.constants.combatConstantsLoaded = false;
+    T_EQ(G_AttackDamageWithType(attacker, target, 100, ATK_NORMAL), 89);
+    G_ApplyPermanentArmorBonus(target, target->data.UnitBalance->armorPerUpgrade);
+    T_FEQ(G_UnitArmorValue(target), 4.0f, 0.001f);
+    T_EQ(G_AttackDamageWithType(attacker, target, 100, ATK_NORMAL), 80);
+    game.constants.combatConstantsLoaded = loaded;
+    reset_entities();
+    G_SetSLKRows("UnitBalance", saved);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_slk, armor_explicit_zero_and_fraction_override_base) {
+    static char const full[] =
+        "ID;PWXL;N;E\nB;X3;Y3;D0\n"
+        "C;X1;Y1;K\"unitBalanceID\"\nC;X2;K\"realdef\"\nC;X3;K\"def\"\n"
+        "C;X1;Y2;K\"hpea\"\nC;X2;K0\nC;X3;K7\n"
+        "C;X1;Y3;K\"Hpal\"\nC;X2;K3.9\nC;X3;K2\nE\n";
+    slkTestData_t *rows = parse_slk_string(full);
+    slkTestData_t *saved = G_SetSLKRows("UnitBalance", rows);
+    T_FEQ(G_UnitBalance(MAKEFOURCC('h','p','e','a'))->armor, 0.0f, 0.001f);
+    T_FEQ(G_UnitBalance(MAKEFOURCC('H','p','a','l'))->armor, 3.9f, 0.001f);
+    G_SetSLKRows("UnitBalance", saved);
+    free_slk_rows(rows);
+}
+
 TEST(wc3_slk, armor_uses_realdef_not_def) {
     static const char slk_armor[] =
         "ID;PWXL;N;EBB;Y3;X4\n"

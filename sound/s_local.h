@@ -13,7 +13,12 @@
 #define SENTRY_MAX_FILES    10
 
 #define S_MAX_KITS          8192
+#if defined(WC3) && defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR)
+/* Custom maps can register over 512 distinct unit and combat sounds. */
+#define S_MAX_SFX           2048
+#else
 #define S_MAX_SFX           512
+#endif
 #define S_MAX_CHANNELS      24
 #define S_HASH_BUCKETS      256
 
