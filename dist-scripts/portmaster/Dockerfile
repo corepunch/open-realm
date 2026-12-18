@@ -145,7 +145,6 @@ RUN set -eux; \
     test -f "${PM_SRC}/gameinfo.xml"; \
     test -f "${PM_SRC}/README.md"; \
     test -f "${PM_SRC}/screenshot.png"; \
-    test -f "${PM_SRC}/cover.png"; \
     \
     # Top-level PortMaster launcher.
     cp "${PM_SRC}/open-realm-wc3.sh" \
@@ -159,7 +158,6 @@ RUN set -eux; \
        "${PKG_DIR}/gameinfo.xml"; \
     cp "${PM_SRC}/README.md" "${PKG_DIR}/README.md"; \
     cp "${PM_SRC}/screenshot.png" "${PKG_ROOT}/screenshot.png"; \
-    cp "${PM_SRC}/cover.png" "${PKG_ROOT}/cover.png"; \
     cp "${PM_SRC}/WC3-ISO-IMPORT.md" "${PKG_DIR}/WC3-ISO-IMPORT.md"; \
     \
     # Main ARM64 executable.
