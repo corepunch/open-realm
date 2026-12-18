@@ -662,9 +662,9 @@ bool S_CargoOrderBoard(edict_t *unit, edict_t *transport) {
     G_ClearUnitOrderQueue(unit);
     unit->orders->follow_target = NULL;
     unit->orders->attackmove_waypoint = NULL;
-    unit->orders->patrol_a = NULL;
-    unit->orders->patrol_b = NULL;
-    unit->orders->patrol_target = NULL;
+    unit->orders->patrol_active = false;
+    unit->orders->patrol_goal = NULL;
+    unit->orders->patrol_goal_serial = 0;
     unit->orders->holding_position = false;
     if (!cargo_prepare_board_approach(unit, transport)) return false;
     unit_setmove(unit, &cargo_board_move_walk);

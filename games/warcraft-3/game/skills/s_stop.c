@@ -45,9 +45,9 @@ static void order_stop_state(edict_t *ent, bool preserve_queue, bool record_guar
     /* Channeling can retain the idle move, so Stop must cancel even without a move-leave notification. */
     S_SpellCancelChannel(ent);
     ent->orders->attackmove_waypoint = NULL;
-    ent->orders->patrol_a = NULL;
-    ent->orders->patrol_b = NULL;
-    ent->orders->patrol_target = NULL;
+    ent->orders->patrol_active = false;
+    ent->orders->patrol_goal = NULL;
+    ent->orders->patrol_goal_serial = 0;
     ent->orders->patrol_resume_pending = false;
     ent->orders->follow_target = NULL;
     ent->orders->follow_target_spawn_time = 0;

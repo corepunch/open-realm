@@ -1147,9 +1147,9 @@ bool S_AcolyteHarvestOrder(edict_t *worker, edict_t *mine) {
     S_AcolyteHarvestRelease(worker);
     worker->orders->follow_target = NULL;
     worker->orders->attackmove_waypoint = NULL;
-    worker->orders->patrol_a = NULL;
-    worker->orders->patrol_b = NULL;
-    worker->orders->patrol_target = NULL;
+    worker->orders->patrol_active = false;
+    worker->orders->patrol_goal = NULL;
+    worker->orders->patrol_goal_serial = 0;
     worker->orders->holding_position = false;
     worker->goalentity = mine;
     worker->orders->resource_goal = mine;

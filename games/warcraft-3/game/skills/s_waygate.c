@@ -202,9 +202,9 @@ static bool waygate_order_use(edict_t *unit, edict_t *gate) {
 
     unit->orders->follow_target = NULL;
     unit->orders->attackmove_waypoint = NULL;
-    unit->orders->patrol_a = NULL;
-    unit->orders->patrol_b = NULL;
-    unit->orders->patrol_target = NULL;
+    unit->orders->patrol_active = false;
+    unit->orders->patrol_goal = NULL;
+    unit->orders->patrol_goal_serial = 0;
     unit->orders->holding_position = false;
     waygate_clear_order(unit);
 

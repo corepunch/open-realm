@@ -2309,7 +2309,10 @@ typedef struct {
     vec2_t wisp_egress_target;   /* nearest local point clear of the harvested tree footprint */
     bool wisp_egress_active, wisp_egress_target_valid;
     edict_t *attackmove_waypoint;  // resume attack-move after a combat detour
-    edict_t *patrol_a, *patrol_b, *patrol_target;
+    vec2_t patrol_a, patrol_b; /* stable endpoints; waypoint-ring edicts are transient */
+    bool patrol_active, patrol_to_b;
+    edict_t *patrol_goal; /* transient steering waypoint for the active endpoint */
+    uint32_t patrol_goal_serial; /* detect recycling of patrol_goal in the waypoint ring */
     /* One deferred Patrol owner after its leg hands off to user Shift orders.
      * World points survive queued Move/Attack resetting ordinary patrol fields.
      * Never insert hidden continuation commands into the limited user FIFO. */

@@ -38,9 +38,9 @@ static bool hold_position_state(edict_t *unit, bool preserve_queue) {
      * active channel before installing the persistent no-chase state. */
     S_SpellCancelChannel(unit);
     unit->orders->attackmove_waypoint = NULL;
-    unit->orders->patrol_a = NULL;
-    unit->orders->patrol_b = NULL;
-    unit->orders->patrol_target = NULL;
+    unit->orders->patrol_active = false;
+    unit->orders->patrol_goal = NULL;
+    unit->orders->patrol_goal_serial = 0;
     unit->orders->follow_target = NULL;
     G_ClearUnitGuardPosition(unit);
     unit->orders->holding_position = true;

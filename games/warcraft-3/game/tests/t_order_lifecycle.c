@@ -117,12 +117,11 @@ TEST(wc3_order_lifecycle, patrol_shift_move_has_finite_handoff_and_continuation)
     edict_t *unit = review_order_unit(0, 0);
     vec2_t const b = {600.0f, 0.0f}, c = {850.0f, 20.0f};
     T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 0, 0));
-    edict_t *const original_a = unit->orders->patrol_a;
-    T_NOT_NULL(original_a);
+    vec2_t const original_a = unit->orders->patrol_a;
     T_ASSERT(G_IssueUnitPointOrder(unit, "move", &c, true, 0, 0));
     T_EQ(G_UnitQueuedOrderCount(unit), 1u);
-    edict_t *const original_b = unit->orders->patrol_b;
-    unit->s.origin2 = original_b->s.origin2;
+    vec2_t const original_b = unit->orders->patrol_b;
+    unit->s.origin2 = original_b;
     unit->s.origin.x = b.x;
     unit->s.origin.y = b.y;
     unit->currentmove->think(unit);
@@ -130,14 +129,14 @@ TEST(wc3_order_lifecycle, patrol_shift_move_has_finite_handoff_and_continuation)
     T_ASSERT(unit->orders->patrol_resume_pending);
     T_NOT_NULL(unit->goalentity);
     T_FEQ(unit->goalentity->s.origin2.x, c.x, 0.01f);
-    T_FEQ(unit->orders->patrol_resume_a.x, original_a->s.origin2.x, 0.01f);
-    T_FEQ(unit->orders->patrol_resume_b.x, original_b->s.origin2.x, 0.01f);
+    T_FEQ(unit->orders->patrol_resume_a.x, original_a.x, 0.01f);
+    T_FEQ(unit->orders->patrol_resume_b.x, original_b.x, 0.01f);
 
     unit_stand(unit); /* Move C has finished; FIFO is empty */
     T_ASSERT(!unit->orders->patrol_resume_pending);
     T_ASSERT(unit->currentmove->proc == CAbilityPatrol);
     T_NOT_NULL(unit->goalentity);
-    T_FEQ(unit->goalentity->s.origin2.x, original_a->s.origin2.x, 0.01f);
+    T_FEQ(unit->goalentity->s.origin2.x, original_a.x, 0.01f);
     T_EQ(G_UnitQueuedOrderCount(unit), 0u);
 }
 
@@ -290,20 +289,21 @@ TEST(wc3_order_lifecycle, patrol_no_queue_reverses_only_on_real_arrival) {
     edict_t *unit = review_order_unit(0, 0);
     vec2_t const b = {600.0f, 0.0f};
     T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 0, 0));
-    edict_t *const original_b = unit->orders->patrol_b;
+    vec2_t const original_b = unit->orders->patrol_b;
     /* Failed local progress without endpoint arrival must not flip the leg. */
     T_NOT_NULL(unit->movement);
     unit->movement->last_distance = M_DistanceToGoal(unit);
     unit->movement->last_origin = unit->s.origin2;
     unit->movement->blocked_frames = 50;
     unit->currentmove->think(unit);
-    T_ASSERT(unit->orders->patrol_target == original_b);
+    T_ASSERT(unit->orders->patrol_to_b);
     T_ASSERT(unit->s.origin2.x > 0.0f); /* resolved heading must allow recovery */
-    unit->s.origin2 = original_b->s.origin2;
+    unit->s.origin2 = original_b;
     unit->s.origin.x = b.x;
     unit->s.origin.y = b.y;
     unit->currentmove->think(unit);
-    T_ASSERT(unit->goalentity == unit->orders->patrol_a);
+    T_ASSERT(!unit->orders->patrol_to_b);
+    T_FEQ(unit->goalentity->s.origin2.x, unit->orders->patrol_a.x, 0.01f);
     T_ASSERT(!unit->orders->patrol_resume_pending);
 }
 
@@ -765,18 +765,16 @@ TEST(wc3_order_lifecycle, auto_attack_resumes_patrol_but_smart_attack_replaces_i
     edict_t *unit = review_order_unit(0, 0), *first = review_order_unit(300, 1);
     edict_t *second = review_order_unit(400, 1);
     order_patrol(unit, Waypoint_add(&MAKE(vec2_t, .x = 600)));
-    edict_t *patrol = unit->orders->patrol_target;
     order_attack(unit, first);
     T_Damage(first, unit, (int)first->health.value);
-    T_ASSERT(unit->goalentity == patrol);
+    T_ASSERT(unit->goalentity != NULL);
+    T_FEQ(unit->goalentity->s.origin2.x, unit->orders->patrol_b.x, 0.01f);
     T_ASSERT(unit->currentmove->proc == CAbilityPatrol);
     T_ASSERT(unit_issuetargetorder(unit, "smart", second));
     T_ASSERT(unit->goalentity == second);
     T_ASSERT(unit->currentmove->proc == CAbilityAttack);
     T_Damage(second, unit, (int)second->health.value);
-    T_NULL(unit->orders->patrol_a);
-    T_NULL(unit->orders->patrol_b);
-    T_NULL(unit->orders->patrol_target);
+    T_ASSERT(!unit->orders->patrol_active);
     T_STREQ(unit->currentmove->animation, "stand");
 }
 

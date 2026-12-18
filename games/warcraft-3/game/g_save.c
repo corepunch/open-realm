@@ -183,7 +183,8 @@ static uint32_t const save_commit = MAKEFOURCC('W', '3', 'O', 'K');
 /* Browser version 19 mirrors native 159. */
 /* Browser version 20 mirrors native 160. */
 /* Browser version 21 mirrors native 161. */
-static uint32_t const save_version = 21;
+/* Browser version 22 mirrors native 162. */
+static uint32_t const save_version = 22;
 #else
 /* Version 137 appends Stampede channel, beast and blast callbacks to the save roster. */
 /* Version 138 registers the Lava Spawn split controller callback. */
@@ -209,7 +210,8 @@ static uint32_t const save_version = 21;
 /* Version 159 expands saved texttag labels from 96 to 128 bytes. */
 /* Version 160 persists the per-viewer map icon path and uses native handicap multipliers. */
 /* Version 161 retains the executing unit order beside its Shift queue. */
-static uint32_t const save_version = 161;
+/* Version 162 persists Patrol endpoints, active leg, and waypoint generation. */
+static uint32_t const save_version = 162;
 
 #endif
 
@@ -930,9 +932,12 @@ static field_t const order_fields[] = {
     TF(unitOrders_t, waygate_target, F_EDICT, 0, FIELD_NONE),
     TF(unitOrders_t, waygate_goal, F_EDICT, 0, FIELD_NONE),
     TF(unitOrders_t, attackmove_waypoint, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_a, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_b, F_EDICT, 0, FIELD_NONE),
-    TF(unitOrders_t, patrol_target, F_EDICT, 0, FIELD_NONE),
+    TF(unitOrders_t, patrol_a, F_VECTOR),
+    TF(unitOrders_t, patrol_b, F_VECTOR),
+    TF(unitOrders_t, patrol_active, F_INT),
+    TF(unitOrders_t, patrol_to_b, F_INT),
+    TF(unitOrders_t, patrol_goal, F_EDICT, 0, FIELD_NONE),
+    TF(unitOrders_t, patrol_goal_serial, F_INT),
     TF(unitOrders_t, patrol_resume_a, F_VECTOR),
     TF(unitOrders_t, patrol_resume_b, F_VECTOR),
     TF(unitOrders_t, patrol_resume_to_b, F_INT),
