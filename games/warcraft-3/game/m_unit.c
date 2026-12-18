@@ -261,6 +261,16 @@ void G_SetHealth(edict_t *ent, float value) {
         S_RefreshAbilityLevel(ent, FindAbilityByClassname("Afih"));
 }
 
+/* A script can heal a unit through either the unit or the widget native.
+ * Apply the live cap before testing threshold crossings, not just when
+ * compressing the HUD value. Non-unit widgets and combat's damage writes
+ * retain their own semantics; the native still owns the zero-life edge. */
+void G_SetScriptHealth(edict_t *ent, float value) {
+    if ((ent->s.flags & EF_UNIT) && ent->health.max_value > 0.0f)
+        value = MIN(ent->health.max_value, value);
+    G_SetHealth(ent, value);
+}
+
 void G_AddHealth(edict_t *ent, float value) { G_SetHealth(ent, MIN(ent->health.max_value, ent->health.value + value)); }
 
 static void unit_apply_health_cap_delta(edict_t *ent, float amount, float *ledger) {
@@ -310,17 +320,20 @@ void G_ApplyTemporaryArmorBonus(edict_t *ent, float amount) {
     if (ent) unit_apply_armor_delta(ent, amount, &ent->unit_state->temporary_armor_bonus);
 }
 
-void G_ApplyPermanentAttackDamageBonus(edict_t *ent, float amount) {
-    if (!ent || amount == 0.0f) return;
-    if (ent->unit_state->attack1.numberOfDice) {
-        ent->unit_state->attack1.permanentDamageBonus += amount;
-        ent->unit_state->attack1.damageBase = (uint32_t)MAX(0, (int32_t)ent->unit_state->attack1.damageBase + (int32_t)amount);
-    }
-    if (ent->unit_state->attack2.numberOfDice) {
-        ent->unit_state->attack2.permanentDamageBonus += amount;
-        ent->unit_state->attack2.damageBase = (uint32_t)MAX(0, (int32_t)ent->unit_state->attack2.damageBase + (int32_t)amount);
-    }
-    G_InvalidateUnitInfoPanel(ent);
+/* Keep the permanent ledger used by hero stat rebuilds in step with the
+ * attack roll. A unit's two weapon upgrades need not grant equal damage. */
+static bool unit_apply_weapon_damage_delta(unitAttack_t *weapon, int64_t amount) {
+    if (!amount || !weapon->numberOfDice) return false;
+    weapon->permanentDamageBonus += (float)amount;
+    weapon->damageBase = (uint32_t)MAX(0, MIN((int64_t)UINT32_MAX, (int64_t)weapon->damageBase + amount));
+    return true;
+}
+
+void G_ApplyPermanentAttackDamageBonus(edict_t *ent, int64_t first, int64_t second) {
+    if (!ent || !ent->unit_state || (!first && !second)) return;
+    bool const changed1 = unit_apply_weapon_damage_delta(&ent->unit_state->attack1, first);
+    bool const changed2 = unit_apply_weapon_damage_delta(&ent->unit_state->attack2, second);
+    if (changed1 || changed2) G_InvalidateUnitInfoPanel(ent);
 }
 
 void G_ApplyTemporaryAttackDamageBonus(edict_t *ent, float amount) {
@@ -697,6 +710,7 @@ static unitOrderDef_t const unit_order_defs[] = {
     { "repairon", 852025, 0 },
     { "repairoff", 852026, 0 },
 
+    { "slow", 852075, MAKEFOURCC('A','s','l','o') },
     { "avatar", 852086, MAKEFOURCC('A','H','a','v') },
     { "blizzard", 852089, MAKEFOURCC('A','H','b','z') },
     { "divineshield", 852090, MAKEFOURCC('A','H','d','s') },
@@ -728,6 +742,7 @@ static unitOrderDef_t const unit_order_defs[] = {
     { "metamorphosis", 852180, MAKEFOURCC('A','E','m','e') },
     { "starfall", 852183, MAKEFOURCC('A','E','s','f') },
     { "tranquility", 852184, MAKEFOURCC('A','E','t','q') },
+    { "cripple", 852189, MAKEFOURCC('A','c','r','i') },
     { "animatedead", 852217, MAKEFOURCC('A','U','a','n') },
     { "carrionswarm", 852218, MAKEFOURCC('A','U','c','s') },
     { "darkritual", 852219, MAKEFOURCC('A','U','d','r') },
@@ -810,7 +825,7 @@ static uint32_t unit_spell_code_for_base(edict_t const *unit, uint32_t base_code
             abilityitem_t item;
             if (strlen(token) != 4) continue;
             memcpy(&code, token, sizeof(code));
-            if (G_AbilityCode(code) != base_code) continue;
+            if (G_AbilityCode(code) != base_code || !G_ActorHasSkill(unit, token)) continue;
             item = S_AbilityItem(code);
             if (item.ability && (item.ability->flags & AB_SPELL)) return code;
         }
@@ -877,7 +892,9 @@ static uint32_t unit_order_event_id(cstring_t order) {
     return G_OrderId(order);
 }
 
-#ifdef WC3_SC2API
+/* Both GetUnitCurrentOrder and the optional observer API use execution
+ * state. The last issued event can instead refer to a queued or completed
+ * command; it remains available independently through GetIssuedOrderId. */
 static unitOrder_t active_unit_orders[MAX_ENTITIES];
 static uint32_t active_order_source_spawn_times[MAX_ENTITIES];
 
@@ -888,7 +905,7 @@ static bool unit_active_order_lifetime_valid(edict_t const *self) {
 }
 
 void G_SetActiveUnitOrder(edict_t *self, unitOrder_t const *order) {
-    if (!self || !order || self->s.number >= MAX_ENTITIES) return;
+    if (!self || !order || self->s.number < 0 || self->s.number >= MAX_ENTITIES) return;
     active_unit_orders[self->s.number] = *order;
     active_order_source_spawn_times[self->s.number] = self->spawn_time;
 }
@@ -939,13 +956,6 @@ bool G_GetQueuedUnitOrder(edict_t const *self, uint32_t index, unitOrder_t *out)
     *out = self->orders->queue.entries[slot];
     return out->order[0] != '\0';
 }
-
-
-#else
-void G_ClearActiveUnitOrder(edict_t *self) { (void)self; }
-void G_SetActiveUnitOrder(edict_t *self, unitOrder_t const *order) { (void)self; (void)order; }
-#define unit_set_active_order(...) ((void)0)
-#endif
 
 static bool unit_issued_order_lifetime_valid(edict_t const *self) {
     return self && self->inuse && self->s.number < globals.num_edicts &&
@@ -1352,10 +1362,10 @@ bool G_IssueUnitTargetOrder(edict_t *self, cstring_t order, edict_t *target,
             return accepted;
         }
     }
-    if (queue && strcmp(order, "smart") && strcmp(order, "move") && strcmp(order, "attack") &&
+    if (strcmp(order, "smart") && strcmp(order, "move") && strcmp(order, "attack") &&
         strcmp(order, "repair") && strcmp(order, "harvest") && strcmp(order, "militia") && strcmp(order, "militiaoff")) {
-        /* Only orders with an owning ability may enter the FIFO. Generic
-         * queued replay can then dispatch their concrete target order. */
+        /* Both immediate and queued target orders need an owner. Reject
+         * unhandled shapes before dropping the FIFO, Patrol resume or Hold. */
         if (!FindAbilityByOrder(order)) return false;
     }
 
@@ -1367,6 +1377,11 @@ bool G_IssueUnitTargetOrder(edict_t *self, cstring_t order, edict_t *target,
         }
         return accepted;
     }
+    /* Direct script orders bypass the Move menu. Check the same eligibility
+     * as order_follow before clearing Hold/FIFO: a retained leader pointer
+     * alone cannot prove a new order succeeded after that leader died. */
+    if (!strcmp(order, "move") && (target->svflags & SVF_MONSTER) &&
+        !G_CanStartUnitFollow(self, target)) return false;
     if (!queue) G_ClearUnitOrderQueue(self);
     {
         bool const accepted = unit_issuetargetorder_now(self, order, target);
@@ -1392,6 +1407,9 @@ static void unit_set_queued_group_move(edict_t *self, uint32_t group_move_id,
 static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const *point,
                            bool queue, uint32_t issuer_player, float group_speed,
                                    uint32_t group_move_id, vec2_t const *group_goal) {
+    /* The path and queue use the member's slot. An issued-order trigger
+     * observes the actual command point, before formation offsets. */
+    vec2_t const *issued_point = group_goal ? group_goal : point;
     if (!self || !order || !point || !unit_order_name_valid(order)) return false;
     if (!S_ManaFlareAllowsOrder(self, order)) return false;
     if (M_IsDead(self) || G_BuildingUpgradeActive(self) || !S_AncientCanReceiveOrder(self)) return false;
@@ -1401,7 +1419,7 @@ static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const 
         if (!queue) G_ClearUnitOrderQueue(self);
         accepted = G_SetRallyPoint(self, point);
         if (accepted) {
-            G_PublishIssuedPointOrder(self, unit_order_event_id(order), point,
+            G_PublishIssuedPointOrder(self, unit_order_event_id(order), issued_point,
                                       issuer_player, order);
         }
         return accepted;
@@ -1416,7 +1434,7 @@ static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const 
         if (!unit_defer_goldmine_order(self, order, UNIT_ORDER_TARGET_POINT,
                                       point, NULL, queue, issuer_player, group_speed)) return false;
         unit_set_queued_group_move(self, group_move_id, group_goal);
-        G_PublishIssuedPointOrder(self, unit_order_event_id(order), point, issuer_player, order);
+        G_PublishIssuedPointOrder(self, unit_order_event_id(order), issued_point, issuer_player, order);
         return true;
     }
     {
@@ -1430,7 +1448,7 @@ static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const 
                 G_CreepGuardExplicitOrder(self);
                 S_UnitAbilityOrderAccepted(self, order);
                 unit_set_active_order(self, order, UNIT_ORDER_TARGET_POINT, point, NULL, issuer_player, group_speed);
-                G_PublishIssuedPointOrder(self, unit_order_event_id(order), point,
+                G_PublishIssuedPointOrder(self, unit_order_event_id(order), issued_point,
                                           issuer_player, order);
             }
             return accepted;
@@ -1446,7 +1464,7 @@ static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const 
                                                issuer_player, group_speed, 0);
         if (accepted) {
             unit_set_queued_group_move(self, group_move_id, group_goal);
-            G_PublishIssuedPointOrder(self, unit_order_event_id(order), point,
+            G_PublishIssuedPointOrder(self, unit_order_event_id(order), issued_point,
                                       issuer_player, order);
         }
         return accepted;
@@ -1463,7 +1481,7 @@ static bool unit_issue_point_order(edict_t *self, cstring_t order, vec2_t const 
                 self->movement->group_goal = *group_goal;
                 self->movement->group_speed_checked = false;
             }
-            G_PublishIssuedPointOrder(self, unit_order_event_id(order), point,
+            G_PublishIssuedPointOrder(self, unit_order_event_id(order), issued_point,
                                       issuer_player, order);
         }
         return accepted;
@@ -1474,6 +1492,13 @@ bool G_IssueUnitPointOrder(edict_t *self, cstring_t order, vec2_t const *point,
                            bool queue, uint32_t issuer_player, float group_speed) {
     return unit_issue_point_order(self, order, point, queue, issuer_player,
                                   group_speed, 0, NULL);
+}
+
+bool G_IssueGroupSmartOrder(edict_t *self, vec2_t const *slot, bool queue,
+                            uint32_t issuer_player, float group_speed,
+                            uint32_t group_move_id, vec2_t const *group_goal) {
+    return group_goal && unit_issue_point_order(self, "smart", slot, queue, issuer_player,
+                                               group_speed, group_move_id, group_goal);
 }
 
 bool G_IssueGroupMoveOrder(edict_t *self, vec2_t const *slot, bool queue,
@@ -1490,7 +1515,7 @@ static bool unit_start_next_queued_order(edict_t *self) {
     while (unit_queue_pop(self, &queued)) {
         if (queued.target_type == UNIT_ORDER_TARGET_POINT) {
             if (unit_issueorder_now(self, queued.order, &queued.point, queued.group_speed)) {
-                if (!strcmp(queued.order, "move") && self->movement) {
+                if ((!strcmp(queued.order, "move") || !strcmp(queued.order, "smart")) && self->movement) {
                     self->movement->group_move_id = queued.group_move_id;
                     self->movement->group_goal = queued.group_goal;
                     self->movement->group_speed_checked = false;
@@ -1524,11 +1549,14 @@ static bool unit_start_next_queued_order(edict_t *self) {
                 continue; /* cargo/drop-off no longer permits Return */
             }
             if (!strcmp(queued.order, "stop")) {
+                G_ClearActiveUnitOrder(self);
                 order_stop_queued(self);
                 return true;
             }
             if (!strcmp(queued.order, "holdposition")) {
-                return S_HoldPositionQueued(self);
+                if (!S_HoldPositionQueued(self)) return false;
+                G_SetActiveUnitOrder(self, &queued);
+                return true;
             }
             if (S_UnitQueuedOrderEvent(self, &queued, A_QUEUE_ORDER_START)) return true;
         } else if (S_UnitQueuedOrderEvent(self, &queued, A_QUEUE_ORDER_START)) return true;
@@ -1547,6 +1575,27 @@ bool G_UnitStartNextQueuedOrder(edict_t *self) {
 
 bool unit_issuetargetorder(edict_t *self, cstring_t order, edict_t *target) {
     if (G_BuildingUpgradeActive(self) || !S_AncientCanReceiveOrder(self)) return false;
+    /* The JASS target form of Patrol can degrade to its point form. A
+     * non-ally is never an imitation target. Only handle the known two-leg
+     * case here; neither an allied imitation nor a short no-leg command is
+     * an ordinary waypoint. Leave native entity/Shift dispatch untouched. */
+    if (order && !strcmp(order, "patrol") && !FindAbilityByOrder(order) &&
+        G_UnitIsWorldActive(self) && G_UnitIsWorldActive(target) &&
+        !G_IsDeferredFree(self) && !G_IsDeferredFree(target) &&
+        (self->s.flags & EF_UNIT) && (target->s.flags & EF_UNIT) &&
+        (self->svflags & SVF_MONSTER) && (target->svflags & SVF_MONSTER) &&
+        !((self->svflags | target->svflags) & SVF_NOCLIENT) &&
+        !((self->s.renderfx | target->s.renderfx) & RF_HIDDEN) &&
+        self->s.player < MAX_PLAYERS && target->s.player < MAX_PLAYERS &&
+        self->orders && !M_IsDead(self) && !M_IsDead(target) &&
+        !G_PlayerTreatsPlayerAsAlly(self->s.player, target->s.player) &&
+        S_UnitCanTranslate(self) && !S_GoldMineWorkerIsInside(self)) {
+        vec2_t const point = target->s.origin2;
+        vec2_t const delta = Vector2_sub(&point, &self->s.origin2);
+        float const distance_sq = Vector2_lengthsq(&delta);
+        if (isfinite(distance_sq) && distance_sq >= 100.0f * 100.0f)
+            return unit_issueorder(self, order, &point);
+    }
     return G_IssueUnitTargetOrder(self, order, target, false,
                                   self ? self->s.player : 0);
 }
@@ -1645,6 +1694,7 @@ bool G_TransformUnitType(edict_t *unit, uint32_t type) {
             (int32_t)(steps * target_balance->intelligencePerLevel) + (int32_t)saved_hero.intel - old_int_level);
         memcpy(unit->unit_state->ranks, saved_ranks, sizeof(saved_ranks));
         S_AuraProviderOwnershipChanged(unit);
+        S_SyncHeroAttributeSkills(unit);
         G_RecomputeHeroStats(unit);
     }
     /* A transformation retains the same handle, owner, and guard post. Do not
@@ -2648,14 +2698,17 @@ static uint32_t G_HeroSkillLevel(edict_t const *ent, uint32_t abilcode) {
 void G_HeroInitializeProgression(edict_t *ent) {
     uint32_t spent_points = 0;
 
-    if (!ent) {
-        return;
-    }
+    if (!G_UnitIsHero(ent)) return;
     G_InitUnitState(ent);
     if (ent->unit_state->hero.level == 0) {
+        /* Seed even dynamic types with no UnitUI/model initializer. */
+        UnitBalance_t const *b = ent->data.UnitBalance;
+        ent->unit_state->hero.str = (uint32_t)MAX(0, b->strength);
+        ent->unit_state->hero.agi = (uint32_t)MAX(0, b->agility);
+        ent->unit_state->hero.intel = (uint32_t)MAX(0, b->intelligence);
         ent->unit_state->hero.level = 1;
     }
-    FOR_LOOP(i, ent->unit_state ? MAX_HERO_ABILITIES : 0) {
+    FOR_LOOP(i, MAX_HERO_ABILITIES) {
         spent_points += ent->unit_state->ranks[i].level;
     }
     if (!ent->unit_state->hero.skillpoints && ent->unit_state->hero.level > spent_points) {
@@ -2715,13 +2768,26 @@ bool G_HeroRetrainSkills(edict_t *ent) {
         rank->level = 0;
         rank->code = 0;
     }
+    S_SyncHeroAttributeSkills(ent);
     G_ResetHeroPassiveCaches();
     gameClient_t *owner = G_GetPlayerClientByNumber(ent->s.player);
     if (owner && owner->ps.number == ent->s.player) G_InvalidateCommands(owner);
     return true;
 }
 
+/* Direct and spellbook grants are keyed by the exact alias. Siblings
+ * can share an order without sharing their cast rank or authored data. */
+uint32_t G_UnitGrantedAbilityLevel(edict_t const *ent, uint32_t abilcode) {
+    if (!ent || !ent->unit_state || !abilcode) return 0;
+    edictAbilities_s const *skills = &ent->unit_state->overrides;
+    FOR_LOOP(i, skills->added_count)
+        if (skills->added[i] == abilcode) return MAX(1u, skills->added_level[i]);
+    return 0;
+}
+
 uint32_t G_UnitAbilityLevel(edict_t const *ent, uint32_t abilcode) {
+    uint32_t const granted = G_UnitGrantedAbilityLevel(ent, abilcode);
+    if (granted) return granted;
     uint32_t const hero_level = G_HeroSkillLevel(ent, abilcode);
     char id[5] = { 0 };
     if (hero_level) {
@@ -2753,7 +2819,18 @@ uint32_t G_UnitAbilityLevel(edict_t const *ent, uint32_t abilcode) {
     return G_ActorHasSkill(ent, id) ? 1 : 0;
 }
 
-/* SetUnitAbilityLevel / IncUnitAbilityLevel: rank lives in heroabilities[].
+static void unit_rank_changed(edict_t *ent, uint32_t alias) {
+    uint32_t const base = G_AbilityCode(alias);
+    if (base == MAKEFOURCC('A','s','p','b')) G_RefreshSpellBooks(ent);
+    if (base == MAKEFOURCC('A','a','m','k')) {
+        gameClient_t *owner = G_GetPlayerClientByNumber(ent->s.player);
+        S_SyncHeroAttributeSkills(ent);
+        if (owner) G_InvalidateCommands(owner);
+    }
+    S_AuraProviderOwnershipChanged(ent);
+}
+
+/* SetUnitAbilityLevel / IncUnitAbilityLevel: update the owning grant.
  * Returns the new level, or 0 when the unit does not own the ability. */
 uint32_t G_UnitSetAbilityLevel(edict_t *ent, uint32_t abilcode, int32_t level) {
     heroability_t *existing;
@@ -2764,13 +2841,23 @@ uint32_t G_UnitSetAbilityLevel(edict_t *ent, uint32_t abilcode, int32_t level) {
     current = G_UnitAbilityLevel(ent, abilcode);
     if (!current) return 0;
     if (level < 1) level = 1;
+    if (ent->unit_state) {
+        edictAbilities_s *skills = &ent->unit_state->overrides;
+        FOR_LOOP(i, skills->added_count) {
+            if (skills->added[i] != abilcode) continue;
+            skills->added_level[i] = (uint32_t)level;
+            S_AdjustGrantedCombatBonus(ent, abilcode, current, (uint32_t)level);
+            unit_rank_changed(ent, abilcode);
+            return (uint32_t)level;
+        }
+    }
     existing = G_FindRuntimeAbility(ent, abilcode);
     if (existing) {
         existing->level = (uint32_t)level;
-        S_AuraProviderOwnershipChanged(ent);
+        unit_rank_changed(ent, abilcode);
         return existing->level;
     }
-    /* Unit owns the skill via abilList/added but has no heroabilities slot yet. */
+    /* A static abilList entry has no script-grant slot. */
     memcpy(id, &abilcode, 4);
     if (!G_ActorHasSkill(ent, id)) return 0;
     FOR_LOOP(i, ent->unit_state ? MAX_HERO_ABILITIES : 0) {
@@ -2778,7 +2865,7 @@ uint32_t G_UnitSetAbilityLevel(edict_t *ent, uint32_t abilcode, int32_t level) {
         if (ha->level == 0) {
             ha->code = abilcode;
             ha->level = (uint32_t)level;
-            S_AuraProviderOwnershipChanged(ent);
+            unit_rank_changed(ent, abilcode);
             return ha->level;
         }
     }
@@ -2789,7 +2876,7 @@ void unit_learnability(edict_t *ent, uint32_t abilcode) {
     heroability_t *existing = G_FindRuntimeAbility(ent, abilcode);
     if (existing) {
         existing->level++;
-        S_AuraProviderOwnershipChanged(ent);
+        unit_rank_changed(ent, abilcode);
         return;
     }
     FOR_LOOP(i, ent->unit_state ? MAX_HERO_ABILITIES : 0) {
@@ -2797,7 +2884,7 @@ void unit_learnability(edict_t *ent, uint32_t abilcode) {
         if (ha->level == 0) {
             ha->level = 1;
             ha->code = abilcode;
-            S_AuraProviderOwnershipChanged(ent);
+            unit_rank_changed(ent, abilcode);
             return;
         }
     }
@@ -2907,16 +2994,14 @@ bool G_HeroLearnSkill(edict_t *ent, uint32_t abilcode) {
  * realHP/realM/realdef columns are precomputed at the hero's BASE attributes,
  * so we add the delta for the hero's current attributes.  Current HP/mana move
  * with the max (gaining Strength heals by the HP gained; losing attributes
- * cannot drop a living hero below 1 HP).  Non-heroes (no attributes) are a
- * no-op.  Call whenever a hero's str/agi/intel change. */
+ * cannot drop a living hero below 1 HP). A Hero may start without a single
+ * attribute and acquire all three from a script after creation. */
 void G_RecomputeHeroStats(edict_t *ent) {
+    if (!G_UnitIsHero(ent) || !ent->unit_state) return;
     UnitBalance_t const *balance = ent->data.UnitBalance;
     int32_t const baseStr = balance->strength;
     int32_t const baseAgi = balance->agility;
     int32_t const baseInt = balance->intelligence;
-    if (baseStr <= 0 && baseAgi <= 0 && baseInt <= 0) {
-        return;
-    }
     bool const loaded = game.constants.combatConstantsLoaded;
     float const hpPerStr = loaded ? game.constants.strHitPointBonus : 25.0f;
     float const manaPerInt = loaded ? game.constants.intManaBonus : 15.0f;
@@ -3094,13 +3179,11 @@ uint32_t G_HeroLevelForXP(uint32_t xp) {
 
 /* Set a hero's level and derive its attributes + HP/mana/armor for that level. */
 void G_HeroApplyLevel(edict_t *ent, uint32_t level) {
+    if (!G_UnitIsHero(ent) || !ent->unit_state) return;
     UnitBalance_t const *balance = ent->data.UnitBalance;
     int32_t const baseStr = balance->strength;
     int32_t const baseAgi = balance->agility;
     int32_t const baseInt = balance->intelligence;
-    if (baseStr <= 0 && baseAgi <= 0 && baseInt <= 0) {
-        return; /* not a hero */
-    }
     if (level < 1) level = 1;
     if (level > G_MaxHeroLevel()) level = G_MaxHeroLevel();
 
@@ -3112,8 +3195,39 @@ void G_HeroApplyLevel(edict_t *ent, uint32_t level) {
     G_RecomputeHeroStats(ent);
 }
 
+/* Adjust only the level-derived fraction of an attribute. The remaining
+ * value may contain permanent tome/script bonuses and must survive both gains and losses. */
+static uint32_t G_HeroLevelAdjustedAttribute(uint32_t value, float per_level,
+                                             float old_steps, float new_steps) {
+    int64_t const delta = (int32_t)(new_steps * per_level) -
+                          (int32_t)(old_steps * per_level);
+    int64_t const result = (int64_t)value + delta;
+    return (uint32_t)MAX(0, MIN(result, (int64_t)INT32_MAX));
+}
+
+/* A live Hero advances relative to its current stats. Do not rebuild from
+ * the type row: that would erase SetHero* and tome changes every level. */
+static void G_HeroChangeLevel(edict_t *ent, uint32_t new_level) {
+    UnitBalance_t const *balance = ent->data.UnitBalance;
+    if (!ent->unit_state->hero.level) {
+        G_HeroApplyLevel(ent, new_level);
+        return;
+    }
+    float const old_steps = (float)(ent->unit_state->hero.level - 1);
+    float const new_steps = (float)(new_level - 1);
+    ent->unit_state->hero.str = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.str,
+        balance->strengthPerLevel, old_steps, new_steps);
+    ent->unit_state->hero.agi = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.agi,
+        balance->agilityPerLevel, old_steps, new_steps);
+    ent->unit_state->hero.intel = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.intel,
+        balance->intelligencePerLevel, old_steps, new_steps);
+    ent->unit_state->hero.level = new_level;
+    G_RecomputeHeroStats(ent);
+}
+
 /* Update a hero's accumulated XP, leveling it up if a threshold was crossed. */
 static void G_HeroSetXPInternal(edict_t *ent, uint32_t xp, bool count_score) {
+    if (!G_UnitIsHero(ent) || !ent->unit_state) return;
     uint32_t const oldLevel = ent->unit_state->hero.level;
     uint32_t newLevel;
 
@@ -3135,7 +3249,7 @@ static void G_HeroSetXPInternal(edict_t *ent, uint32_t xp, bool count_score) {
          * Queue both once for every crossed level; GetLevelingUnit resolves to
          * the same hero through the ordinary event context. */
         for (uint32_t lv = oldLevel + 1; lv <= newLevel; lv++) {
-            G_HeroApplyLevel(ent, lv);
+            G_HeroChangeLevel(ent, lv);
             G_HeroModifySkillPoints(ent, 1);
             G_PublishEvent(ent, EVENT_PLAYER_HERO_LEVEL);
             G_PublishEvent(ent, EVENT_UNIT_HERO_LEVEL);
@@ -3155,16 +3269,6 @@ void G_HeroSetXPForLevel(edict_t *ent, uint32_t xp) {
     G_HeroSetXPInternal(ent, xp, false);
 }
 
-/* Adjust only the level-derived fraction of an attribute. The remaining
- * value may contain permanent tome/script bonuses and must survive a strip. */
-static uint32_t G_HeroLevelAdjustedAttribute(uint32_t value, float per_level,
-                                             float old_steps, float new_steps) {
-    int64_t const delta = (int32_t)(new_steps * per_level) -
-                          (int32_t)(old_steps * per_level);
-    int64_t const result = (int64_t)value + delta;
-    return (uint32_t)MAX(0, MIN(result, (int64_t)INT32_MAX));
-}
-
 /* Remove Hero levels without going through the raise-only XP path. The native
  * returns false if no level can be removed; stripping past level 1 clamps there.
  * Unspent points are removed first. If the lost levels had already been spent,
@@ -3172,36 +3276,22 @@ static uint32_t G_HeroLevelAdjustedAttribute(uint32_t value, float per_level,
  * Retail's tie-break among equally legal learned skills is not established;
  * use a deterministic reverse-slot order rather than inventing learn history. */
 bool G_HeroStripLevels(edict_t *ent, uint32_t levels) {
-    UnitBalance_t const *balance;
     uint32_t old_level, new_level, removed, debt;
     uint32_t old_points;
-    float old_steps, new_steps;
     gameClient_t *owner;
 
-    if (!ent || !ent->data.UnitBalance || !G_UnitIsHero(ent) ||
+    if (!G_UnitIsHero(ent) || !ent->unit_state ||
         !levels || ent->unit_state->hero.level <= 1) return false;
 
-    balance = ent->data.UnitBalance;
     old_level = ent->unit_state->hero.level;
     removed = MIN(levels, old_level - 1);
     new_level = old_level - removed;
-    old_steps = (float)(old_level - 1);
-    new_steps = (float)(new_level - 1);
 
     /* XP must not remain above the new level's threshold. Keep the level
      * reached by the strip operation even with custom Misc XP tables. */
     ent->unit_state->hero.xp = MIN(ent->unit_state->hero.xp, G_HeroXPForLevel(new_level));
 
-    /* Preserve scripted/tome attribute modifications: subtract only the
-     * level-derived difference, rather than rebuilding from UnitBalance. */
-    ent->unit_state->hero.str = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.str, balance->strengthPerLevel,
-                                                  old_steps, new_steps);
-    ent->unit_state->hero.agi = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.agi, balance->agilityPerLevel,
-                                                  old_steps, new_steps);
-    ent->unit_state->hero.intel = G_HeroLevelAdjustedAttribute(ent->unit_state->hero.intel, balance->intelligencePerLevel,
-                                                    old_steps, new_steps);
-    ent->unit_state->hero.level = new_level;
-    G_RecomputeHeroStats(ent);
+    G_HeroChangeLevel(ent, new_level);
 
     old_points = ent->unit_state->hero.skillpoints;
     debt = removed;
@@ -3244,6 +3334,7 @@ bool G_HeroStripLevels(edict_t *ent, uint32_t levels) {
     if (owner && owner->ps.number == ent->s.player) G_InvalidateCommands(owner);
     G_InvalidateUnitShortcutsForUnit(ent);
     S_AuraProviderOwnershipChanged(ent);
+    S_SyncHeroAttributeSkills(ent);
     /* Hero LEVEL events are gain events, so level loss publishes none. */
     return true;
 }
@@ -3427,10 +3518,20 @@ static uint32_t G_KillXPForLevel(cstring_t tableKey, cstring_t formulaAKey,
     return (uint32_t)current;
 }
 
+bool G_BalanceIsHero(UnitBalance_t const *balance) {
+    if (!balance) return false;
+    if (balance->strength > 0 || balance->agility > 0 || balance->intelligence > 0) return true;
+    /* Custom heroes can acquire all their stats after CreateUnit.
+     * Retain hero identity from the type id and authored primary stat
+     * without assigning any base stats to the unit. */
+    unsigned const first = balance->id & 0xff;
+    cstring_t primary = balance->primaryAttribute;
+    return first >= 'A' && first <= 'Z' && primary &&
+        (!strcasecmp(primary, "STR") || !strcasecmp(primary, "AGI") || !strcasecmp(primary, "INT"));
+}
+
 bool G_UnitIsHero(edict_t const *ent) {
-    return ent && ent->data.UnitBalance &&
-        (ent->data.UnitBalance->strength > 0 || ent->data.UnitBalance->agility > 0 ||
-         ent->data.UnitBalance->intelligence > 0);
+    return ent && G_BalanceIsHero(ent->data.UnitBalance);
 }
 
 static cstring_t G_HeroKillXPRejectReason(edict_t const *hero, edict_t const *victim,

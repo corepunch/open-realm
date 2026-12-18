@@ -16,11 +16,10 @@
 #include "g_local.h"
 #include "skills/s_skills.h"
 
-/* Hero per-attribute regen bonuses (WC3 Units\MiscGame.txt):
- * StrRegenBonus=0.05 HP/sec per Strength, IntRegenBonus=0.05 mana/sec per
- * Intelligence.  hero.str/intel are 0 on non-heroes, so this only affects heroes. */
-#define STR_REGEN_BONUS 0.05f
-#define INT_REGEN_BONUS 0.05f
+/* BZ_HARDCODED_DATA_FALLBACK: the stock per-attribute rates only apply
+ * before the active MiscGame / war3mapMisc constants are loaded. */
+#define STR_REGEN_BONUS (game.constants.combatConstantsLoaded ? game.constants.strRegenBonus : 0.05f)
+#define INT_REGEN_BONUS (game.constants.combatConstantsLoaded ? game.constants.intRegenBonus : 0.05f)
 
 /* IS_HOLLOW is shared and lives in g_local.h. */
 #define IS_STATIC(ent) (ent->movetype == MOVETYPE_NONE)
@@ -275,8 +274,7 @@ void G_RunEntity(edict_t *ent) {
         S_ImpaleLiftUpdate(ent);
     if (world_active) G_RunDestructableAnimation(ent);
     /* Mana regeneration (WC3 'umpr', mana/second), plus a hero's Intelligence
-     * regen bonus (MiscGame IntRegenBonus = 0.05 mana/sec per Intelligence;
-     * hero.intel is 0 for non-heroes). */
+     * regen bonus (Misc/IntRegenBonus per point; zero for non-heroes). */
     if (ent->mana.max_value > 0 && ent->mana.value > ent->mana.max_value) {
         /* Excess from Siphon Mana decays until the ordinary maximum, but the
          * active Siphon channel temporarily suspends that decay. */
@@ -291,7 +289,7 @@ void G_RunEntity(edict_t *ent) {
         ent->mana.value = MIN(ent->mana.max_value, ent->mana.value + rate * (FRAMETIME / 1000.0f));
     }
     /* Hit-point regeneration (WC3 'uhpr', HP/second), plus a hero's Strength
-     * regen bonus (MiscGame StrRegenBonus = 0.05 HP/sec per Strength).  Gated by
+     * regen bonus (Misc/StrRegenBonus per point). Gated by
      * the unit's 'uhrt' regenType: "always" any time, "night" only at night
      * (night elves), "blight" only on the authoritative Blight pathing field,
      * "none" never.  Living, wounded units only. */

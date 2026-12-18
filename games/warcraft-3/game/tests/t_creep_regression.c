@@ -360,4 +360,19 @@ TEST(wc3_save, creep_web_autocast_landing_and_expiry_round_trip) {
     G_SetSLKRows("UnitData", old_units); free_slk_rows(units);
     remove(filename); creep_done(&fix);
 }
+
+TEST(wc3_jungle, pulverize_preserves_both_authored_fractional_rings) {
+    creepFix_t fix;
+    creep_setup(&fix, &(creepData_t){ .id = "Zpul", .parent = "Awar", .buffs = "",
+        .targs = "enemies,ground,air,neutral", .data = {100, 0.02f, 100, 200} });
+    edict_t *nearby = creep_neighbor(500), *farther = creep_neighbor(600);
+    edict_t *outside = creep_neighbor(700), *friendly = creep_neighbor(550);
+    friendly->s.player = fix.caster->s.player;
+    S_ResolveAttackHit(fix.caster, fix.target, 10);
+    T_FEQ(nearby->health.value, 499.98f, 0.0001f);
+    T_FEQ(farther->health.value, 499.99f, 0.0001f);
+    T_FEQ(outside->health.value, 500.0f, 0.0001f);
+    T_FEQ(friendly->health.value, 500.0f, 0.0001f);
+    creep_done(&fix);
+}
 #endif

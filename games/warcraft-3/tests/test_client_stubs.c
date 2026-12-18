@@ -101,6 +101,7 @@ void CON_printf(cstring_t fmt, ...) {
     va_end(args);
 }
 bool CL_GameplayInputReady(void) { return cls.state == ca_active && cls.key_dest == key_game; }
+void CL_YieldManualFocus(void) {}
 vec2_t CL_MouseScroll(void) { return (vec2_t){0}; }
 bool CL_MovieKeyEvent(keyCode_t key, bool down) { (void)key; (void)down; return false; }
 bool CL_GameBuildSameTypeSelection(gameSameTypeSelection_t *selection) {
@@ -162,6 +163,13 @@ uint32_t Cvar_Flags(cstring_t name) {
 cvar_t *Cvar_Set(cstring_t name, cstring_t value) {
     test_client_stubs_set_cvar(name, value);
     return NULL;
+}
+
+cvar_t *Cvar_SetValue(cstring_t name, float value) {
+    char text[64];
+
+    snprintf(text, sizeof(text), "%g", value);
+    return Cvar_Set(name, text);
 }
 
 void CL_ParseTEnt(sizeBuf_t *msg) { (void)msg; }

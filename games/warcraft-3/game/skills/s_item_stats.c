@@ -12,10 +12,6 @@ static void apply_defense(edict_t *unit, float amount) {
     G_ApplyTemporaryArmorBonus(unit, amount);
 }
 
-static void apply_life(edict_t *unit, float amount) {
-    G_ApplyTemporaryMaxHealthBonus(unit, amount);
-}
-
 static void apply_mana(edict_t *unit, float amount) {
     G_ApplyTemporaryMaxManaBonus(unit, amount);
 }
@@ -26,21 +22,82 @@ static void apply_life_regen(edict_t *unit, float amount) {
     unit->unit_state->health_regen_bonus += amount;
 }
 
-/* Attribute aliases share the authored Agility/Intelligence/Strength field order used by tomes. */
-static void apply_stat(edict_t *unit, uint32_t code, float sign) {
-    float str = sign * S_SpellData(code, 1, 3);
-    float agi = sign * S_SpellData(code, 1, 1);
-    float intel = sign * S_SpellData(code, 1, 2);
-    if (!G_UnitIsHero(unit)) {
-        return;
-    }
-    unit->unit_state->hero.bonus_str += (int32_t)str;
-    unit->unit_state->hero.bonus_agi += (int32_t)agi;
-    unit->unit_state->hero.bonus_intel += (int32_t)intel;
-    unit->unit_state->hero.str = (uint32_t)MAX(0, (int32_t)unit->unit_state->hero.str + (int32_t)str);
-    unit->unit_state->hero.agi = (uint32_t)MAX(0, (int32_t)unit->unit_state->hero.agi + (int32_t)agi);
-    unit->unit_state->hero.intel = (uint32_t)MAX(0, (int32_t)unit->unit_state->hero.intel + (int32_t)intel);
+/* Both inventory and learned attribute grants use the same A/B/C order:
+ * agility, intelligence, strength. The aggregate ledger is also read by the
+ * JASS base-only queries and by progression, so change it with the live value. */
+static void apply_attribute_delta(edict_t *unit, int32_t agi, int32_t intel, int32_t str) {
+    if ((!agi && !intel && !str) || !unit || !unit->unit_state || !G_UnitIsHero(unit)) return;
+    unitState_t *state = unit->unit_state;
+    state->hero.bonus_str += str;
+    state->hero.bonus_agi += agi;
+    state->hero.bonus_intel += intel;
+    state->hero.str = (uint32_t)MAX(0, (int32_t)state->hero.str + str);
+    state->hero.agi = (uint32_t)MAX(0, (int32_t)state->hero.agi + agi);
+    state->hero.intel = (uint32_t)MAX(0, (int32_t)state->hero.intel + intel);
     G_RecomputeHeroStats(unit);
+}
+
+static void apply_stat(edict_t *unit, uint32_t code, float sign) {
+    apply_attribute_delta(unit, (int32_t)(sign * S_SpellData(code, 1, 1)),
+                          (int32_t)(sign * S_SpellData(code, 1, 2)),
+                          (int32_t)(sign * S_SpellData(code, 1, 3)));
+}
+
+typedef struct {
+    uint32_t ids[MAX_ABILITIES * 2 + MAX_HERO_ABILITIES], count;
+    int32_t agi, intel, str;
+} attributeGrantSum_t;
+
+static void count_attribute_grant(attributeGrantSum_t *sum, uint32_t alias, uint32_t rank) {
+    if (!alias || !rank || G_AbilityCode(alias) != MAKEFOURCC('A','a','m','k')) return;
+    FOR_LOOP(i, sum->count) if (sum->ids[i] == alias) return;
+    if (sum->count >= sizeof(sum->ids) / sizeof(sum->ids[0])) return;
+    sum->ids[sum->count++] = alias;
+    sum->agi += (int32_t)S_SpellData(alias, rank, 1);
+    sum->intel += (int32_t)S_SpellData(alias, rank, 2);
+    sum->str += (int32_t)S_SpellData(alias, rank, 3);
+}
+
+/* A_DISABLE runs after the grant is removed. Reconcile the distinct, still
+ * reachable aliases rather than guessing the old rank from the base code.
+ * This is a lifecycle operation, never a per-frame aura or attack query. */
+void S_SyncHeroAttributeSkills(edict_t *ent) {
+    if (!ent || !ent->unit_state || !G_UnitIsHero(ent)) return;
+    unitState_t *state = ent->unit_state;
+    edictAbilities_s const *skills = &state->overrides;
+    attributeGrantSum_t sum = {0};
+    FOR_LOOP(i, skills->added_count)
+        count_attribute_grant(&sum, skills->added[i], MAX(1u, skills->added_level[i]));
+    FOR_LOOP(i, MAX_HERO_ABILITIES) {
+        heroability_t const *rank = state->ranks + i;
+        if (!rank->level) continue;
+        bool removed = false;
+        FOR_LOOP(k, skills->removed_count) if (skills->removed[k] == rank->code) removed = true;
+        if (!removed) count_attribute_grant(&sum, rank->code, rank->level);
+    }
+    if (ent->data.UnitAbilities && ent->data.UnitAbilities->abilList) {
+        PARSE_LIST(ent->data.UnitAbilities->abilList, token, parse_segment) {
+            if (strlen(token) != 4) continue;
+            /* A nested list query can reuse parse_segment's scratch text. */
+            uint32_t const alias = FS_SLKKey(token);
+            if (G_ActorHasSkill(ent, token)) count_attribute_grant(&sum, alias, 1);
+        }
+    }
+    int32_t const agi = sum.agi - state->skill_bonus_agi;
+    int32_t const intel = sum.intel - state->skill_bonus_intel;
+    int32_t const str = sum.str - state->skill_bonus_str;
+    state->skill_bonus_agi = sum.agi;
+    state->skill_bonus_intel = sum.intel;
+    state->skill_bonus_str = sum.str;
+    apply_attribute_delta(ent, agi, intel, str);
+}
+
+BZ_ABILITY_PROC(CAbilityAttributeModSkill) {
+    if (msg == A_ENABLE || msg == A_DISABLE || msg == A_UNIT_INIT || msg == A_LEVEL_CHANGED) {
+        S_SyncHeroAttributeSkills(ent);
+        return true;
+    }
+    return CAbilityPassive(ent, msg, call);
 }
 
 /* Item bonus abilities also work on a unit directly: UnitAddAbility sends
@@ -49,21 +106,71 @@ static bool S_ItemBonusMessage(abilityMsg_t msg) {
     return msg == A_ITEM_ADD || msg == A_ITEM_REMOVE || msg == A_ENABLE || msg == A_DISABLE;
 }
 
+/* Iatt and Idef are signed integer level fields. Only unit grants scale;
+ * an inventory pickup of the same alias is an independent rank-one source. */
+static bool granted_combat_stat(abilityitem_t const *item) {
+    uint32_t const base = G_AbilityCode(item->code);
+    return item->ability &&
+           ((base == MAKEFOURCC('A','I','a','t') && item->ability->proc == CAbilityAttackBonus) ||
+            (base == MAKEFOURCC('A','I','d','e') && item->ability->proc == CAbilityDefenseBonus));
+}
+
+static float granted_combat_amount(uint32_t alias, uint32_t rank) {
+    int32_t const levels = G_AbilityData(alias)->levels;
+    if (levels > 0) rank = MIN(rank, (uint32_t)levels);
+    return truncf(S_SpellData(alias, rank, 1));
+}
+
+/* A_ENABLE/A_DISABLE own the rank-one component. Only the difference between
+ * the two authored amounts belongs to a change in an active grant's rank. */
+void S_AdjustGrantedCombatBonus(edict_t *unit, uint32_t alias, uint32_t old_rank, uint32_t new_rank) {
+    if (!unit || !unit->unit_state || old_rank == new_rank) return;
+    abilityitem_t const item = S_AbilityItem(alias);
+    if (!granted_combat_stat(&item)) return;
+    float const delta = granted_combat_amount(alias, new_rank) - granted_combat_amount(alias, old_rank);
+    if (item.ability->proc == CAbilityAttackBonus) apply_attack(unit, delta);
+    else apply_defense(unit, delta);
+}
+
 /* Inventory messages retain the authored alias, including distinct values on stacked items. */
 #define BZ_ITEM_BONUS_PROC(NAME, APPLY) \
     BZ_ABILITY_PROC(C##NAME) { \
         if (!S_ItemBonusMessage(msg)) return CAbilityPassive(ent, msg, call); \
         if (!ent || !call || !call->item) return false; \
         float sign = msg == A_ITEM_ADD || msg == A_ENABLE ? 1.0f : -1.0f; \
-        APPLY(ent, sign * S_SpellData(call->item->code, 1, 1)); \
+        bool const ranked = (msg == A_ENABLE || msg == A_DISABLE) && granted_combat_stat(call->item); \
+        APPLY(ent, sign * (ranked ? granted_combat_amount(call->item->code, 1) : S_SpellData(call->item->code, 1, 1))); \
         return true; \
     }
 
 BZ_ITEM_BONUS_PROC(AbilityAttackBonus, apply_attack)
 BZ_ITEM_BONUS_PROC(AbilityDefenseBonus, apply_defense)
-BZ_ITEM_BONUS_PROC(AbilityMaxLifeBonus, apply_life)
 BZ_ITEM_BONUS_PROC(AbilityMaxManaBonus, apply_mana)
 BZ_ITEM_BONUS_PROC(AbilityLifeRegenBonus, apply_life_regen)
+
+/* Legacy AIml grants apply rank one immediately. A level write changes
+ * what removal subtracts, not the live cap. The surviving difference is
+ * permanent. Inventory messages always own an independent rank-one amount. */
+BZ_ABILITY_PROC(CAbilityMaxLifeBonus) {
+    if (!S_ItemBonusMessage(msg)) return CAbilityPassive(ent, msg, call);
+    if (!ent || !ent->unit_state || !call || !call->item) return false;
+    uint32_t const alias = call->item->code;
+    float const first = S_SpellData(alias, 1, 1);
+    if (msg == A_DISABLE && call->level > 1) {
+        int32_t const levels = G_AbilityData(alias)->levels;
+        if (levels > 1) {
+            float const last = S_SpellData(alias, MIN(call->level, (uint32_t)levels), 1);
+            /* Transfer the existing grant without moving HP. One live
+             * change avoids spurious life-limit events and double clamping. */
+            ent->unit_state->temporary_health_bonus -= first;
+            ent->unit_state->permanent_health_bonus += first;
+            G_ApplyPermanentMaxHealthBonus(ent, -last);
+            return true;
+        }
+    }
+    G_ApplyTemporaryMaxHealthBonus(ent, msg == A_ITEM_ADD || msg == A_ENABLE ? first : -first);
+    return true;
+}
 
 /* Read every attribute from the same alias on acquisition and removal. */
 BZ_ABILITY_PROC(CAbilityAttributeBonus) {

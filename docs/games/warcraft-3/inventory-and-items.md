@@ -182,6 +182,14 @@ moves while the center-to-center distance is greater than
 inventory transition. The order stops if the item was removed, hidden, picked
 up by another unit, or otherwise left world state.
 
+Plan that approach with the carrier's collision radius. It is not a ground
+Move, so do not convert the item into a clamped point. A nonlethal hit can
+fire damage callbacks, but passive retaliation must not replace the pickup.
+Only a live pickup behavior and item get this protection: a player or script
+can still issue another order, and an idle carrier can retaliate normally.
+See `wc3_items.pickup_routes_carrier_around_static_corner` and
+`wc3_items.pickup_survives_damage_but_not_a_new_attack_order`.
+
 When every slot exposed by the inventory ability is occupied, the transition
 does not modify either entity. The world item stays linked and visible, and
 contextual pickup displays an `Inventory is full.` message to the owning player.

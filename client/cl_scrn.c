@@ -2,6 +2,9 @@
 #include "menu_text_input.h"
 #include "ui_layout.h"
 #include "games/warcraft-3/common/player_colors.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <ctype.h>
 #include <stdlib.h>
 #include <SDL2/SDL.h>
@@ -1604,6 +1607,13 @@ void SCR_LayoutDrawString(uiFrame_t const *frame, rect_t const *screen) {
     rect_t scr = { screen->x + label->offsetx / UI_FRAMEPOINT_SCALE,
                  screen->y + label->offsety / UI_FRAMEPOINT_SCALE, screen->w, screen->h };
     SCR_LayoutApplyPushedTextOffset(frame, &scr);
+#if defined(__APPLE__) && TARGET_OS_IOS
+    /* The iOS home indicator returns while touching. Lift only the live
+     * health glyphs by a fraction of the label strip (virtual UI units).
+     * Leave the mana line, portrait hit rect and map projection unchanged. */
+    if (frame->stat == UI_STAT_SELECTION_HEALTH_TEXT && Cvar_Integer("cl_touch_orders", 0))
+        scr.y -= 0.003f;
+#endif
     layout_text(frame, &scr, value);
     if (CL_WindowEditCursor(frame->number, &cursor) && re.GetTextSize) {
         drawText_t dt = SCR_GetDrawText(frame, scr.w, value, frame->buffer.data);
@@ -2854,6 +2864,51 @@ void CL_ParseUnitUI(sizeBuf_t *msg) {
 
 #ifdef BZ_TESTS
 #include "shared/test.h"
+
+static uint32_t test_portrait_draws;
+static rect_t test_portrait_rect;
+
+static void SCR_TestPortraitLabel(drawText_t const *draw) {
+    ++test_portrait_draws;
+    test_portrait_rect = draw->rect;
+}
+
+TEST(client_layout, touch_health_does_not_clash_with_home_indicator) {
+    int const saved = Cvar_Integer("cl_touch_orders", 0);
+    void (*previous)(drawText_t const *) = re.DrawText;
+    rect_t const original = { .21f, .568f, .0835f, .01640625f };
+    rect_t screen = original;
+    uiLabel_t label = {0};
+    uiFrame_t frame = {0};
+    frame.parent = frame.number = UINT32_MAX;
+    frame.flags.type = FT_STRING;
+    frame.buffer.data = &label;
+    frame.buffer.size = sizeof(label);
+    frame.stat = UI_STAT_SELECTION_HEALTH_TEXT;
+    re.DrawText = SCR_TestPortraitLabel;
+    test_portrait_draws = 0;
+    Cvar_Set("cl_touch_orders", "0");
+    SCR_LayoutDrawString(&frame, &screen);
+    rect_t const normal = test_portrait_rect;
+    Cvar_Set("cl_touch_orders", "1");
+    SCR_LayoutDrawString(&frame, &screen);
+    rect_t const health = test_portrait_rect;
+    frame.stat = UI_STAT_SELECTION_MANA_TEXT;
+    SCR_LayoutDrawString(&frame, &screen);
+    rect_t const mana = test_portrait_rect;
+    re.DrawText = previous;
+    Cvar_SetValue("cl_touch_orders", saved);
+    T_EQ(test_portrait_draws, 3);
+    T_ASSERT(normal.y == original.y && mana.y == original.y);
+    T_ASSERT(screen.x == original.x && screen.y == original.y &&
+             screen.w == original.w && screen.h == original.h);
+    T_ASSERT(health.x == original.x && health.w == original.w && health.h == original.h);
+#if defined(__APPLE__) && TARGET_OS_IOS
+    T_ASSERT(fabsf((original.y - health.y) - .003f) < .00001f);
+#else
+    T_ASSERT(health.y == original.y);
+#endif
+}
 
 TEST(client_layout, health_fraction_gradient_follows_portrait_colour) {
     color32_t color;

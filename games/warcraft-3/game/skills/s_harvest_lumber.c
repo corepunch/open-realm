@@ -557,6 +557,75 @@ bool harvest_auto_start_lumber(edict_t *self) {
     return harvest_auto_start(self, RETURN_RESOURCE_LUMBER);
 }
 
+static bool is_spell_book(uint32_t code) {
+    return G_AbilityCode(code) == MAKEFOURCC('A','s','p','b');
+}
+
+/* Read a spell book's raw child IDs from the active object data. The
+ * ability dispatchers already walk overrides.added, so an inherited passive
+ * follows the same path as its directly-added counterpart. */
+static void append_book_children(edict_t *ent, uint32_t parent, edictAbilities_s const *old) {
+    edictAbilities_s *skills = &ent->unit_state->overrides;
+    abilityLevel_t const *row;
+    if (!is_spell_book(parent)) return;
+    row = G_AbilityLevel(parent, G_UnitAbilityLevel(ent, parent));
+    if (!row->dataAList) return;
+    PARSE_LIST(row->dataAList, token, parse_segment) {
+        uint32_t child;
+        int32_t prev;
+        if (strlen(token) != 4) continue;
+        memcpy(&child, token, 4);
+        if (actor_has_skill(ent, child) || skill_index(skills->removed, skills->removed_count, child) >= 0 ||
+            G_AbilityData(child)->id != child) continue;
+        if (!skill_add(skills->added, &skills->added_count, child)) return;
+        prev = skill_index(old->added, old->added_count, child);
+        skills->from_book[skills->added_count - 1] = 1;
+        skills->added_level[skills->added_count - 1] = prev >= 0 ? MAX(1u, old->added_level[prev]) : 1;
+    }
+}
+
+/* Recompute reachability from direct sources, not from old children. This
+ * preserves shared grants and their ranks and also terminates on cyclic
+ * data: a given rawcode is appended at most once. */
+void G_RefreshSpellBooks(edict_t *ent) {
+    edictAbilities_s *skills, old;
+    cstring_t list;
+    if (!ent || !ent->unit_state) return;
+    skills = &ent->unit_state->overrides;
+    list = ent->data.UnitAbilities ? ent->data.UnitAbilities->abilList : NULL;
+    if (!list && !skills->added_count) return;
+    old = *skills;
+    skills->added_count = 0;
+    memset(skills->added_level, 0, sizeof(skills->added_level));
+    memset(skills->from_book, 0, sizeof(skills->from_book));
+    FOR_LOOP(i, old.added_count) {
+        if (old.from_book[i]) continue;
+        skills->added_level[skills->added_count] = old.added_level[i];
+        skills->added[skills->added_count++] = old.added[i];
+    }
+    if (list) {
+        PARSE_LIST(list, token, parse_segment) {
+            uint32_t code;
+            if (strlen(token) != 4) continue;
+            memcpy(&code, token, 4);
+            if (actor_has_skill(ent, code)) append_book_children(ent, code, &old);
+        }
+    }
+    /* The work list grows as nested books are discovered. */
+    for (uint32_t i = 0; i < skills->added_count; i++)
+        append_book_children(ent, skills->added[i], &old);
+    FOR_LOOP(i, old.added_count) {
+        if (!old.from_book[i] || actor_has_skill(ent, old.added[i])) continue;
+        uint32_t const rank = MAX(1u, old.added_level[i]);
+        S_AdjustGrantedCombatBonus(ent, old.added[i], rank, 1);
+        S_DisableGrantedAbility(ent, old.added[i], rank);
+    }
+    FOR_LOOP(i, skills->added_count)
+        if (skills->from_book[i] && skill_index(old.added, old.added_count, skills->added[i]) < 0)
+            S_EnableAbility(ent, skills->added[i]);
+    S_AuraProviderOwnershipChanged(ent);
+}
+
 bool G_ActorAddSkill(edict_t *ent, uint32_t code) {
     int32_t index;
     if (!ent || !code || actor_has_skill(ent, code)) return false;
@@ -566,7 +635,11 @@ bool G_ActorAddSkill(edict_t *ent, uint32_t code) {
     else {
         if (G_AbilityData(code)->id != code) return false;
         if (!skill_add(ent->unit_state->overrides.added, &ARRAY_COUNT(ent->unit_state->overrides.added), code)) return false;
+        edictAbilities_s *skills = &ent->unit_state->overrides;
+        skills->from_book[skills->added_count - 1] = 0;
+        skills->added_level[skills->added_count - 1] = 1;
     }
+    if (is_spell_book(code)) G_RefreshSpellBooks(ent);
     if (code == MAKEFOURCC('A', 'h', 'a', 'r')) G_InvalidateUnitShortcutsForUnit(ent);
     S_EnableAbility(ent, code);
     S_AuraProviderOwnershipChanged(ent);
@@ -576,6 +649,7 @@ bool G_ActorAddSkill(edict_t *ent, uint32_t code) {
 
 bool G_ActorRemoveSkill(edict_t *ent, uint32_t code) {
     int32_t index;
+    uint32_t rank = 1;
     if (!ent || !code || !actor_has_skill(ent, code)) return false;
     G_InitUnitState(ent);
     index = skill_index(ent->unit_state->overrides.added, ARRAY_COUNT(ent->unit_state->overrides.added), code);
@@ -583,11 +657,23 @@ bool G_ActorRemoveSkill(edict_t *ent, uint32_t code) {
     /* Invalidate while Ahar is still present; the shortcut invalidation hook
      * deliberately ignores ordinary non-worker units for low CPU overhead. */
     if (code == MAKEFOURCC('A', 'h', 'a', 'r')) G_InvalidateUnitShortcutsForUnit(ent);
-    if (index >= 0) skill_remove(ent->unit_state->overrides.added, &ARRAY_COUNT(ent->unit_state->overrides.added), index);
-    else if (!skill_add(ent->unit_state->overrides.removed, &ARRAY_COUNT(ent->unit_state->overrides.removed), code)) return false;
+    if (index >= 0) {
+        edictAbilities_s *skills = &ent->unit_state->overrides;
+        /* The generic disable notification runs after the slot is erased. */
+        rank = MAX(1u, skills->added_level[index]);
+        S_AdjustGrantedCombatBonus(ent, code, rank, 1);
+        skill_remove(skills->added, &skills->added_count, index);
+        memmove(skills->added_level + index, skills->added_level + index + 1,
+                (skills->added_count - index) * sizeof(*skills->added_level));
+        memmove(skills->from_book + index, skills->from_book + index + 1,
+                (skills->added_count - index) * sizeof(*skills->from_book));
+        skills->added_level[skills->added_count] = 0;
+        skills->from_book[skills->added_count] = 0;
+    } else if (!skill_add(ent->unit_state->overrides.removed, &ARRAY_COUNT(ent->unit_state->overrides.removed), code)) return false;
     index = skill_index(ent->unit_state->overrides.permanent, ARRAY_COUNT(ent->unit_state->overrides.permanent), code);
     if (index >= 0) skill_remove(ent->unit_state->overrides.permanent, &ARRAY_COUNT(ent->unit_state->overrides.permanent), index);
-    S_DisableAbility(ent, code);
+    S_DisableGrantedAbility(ent, code, rank);
+    if (is_spell_book(code)) G_RefreshSpellBooks(ent);
     S_AuraProviderOwnershipChanged(ent);
     { gameClient_t *client = G_GetPlayerClientByNumber(ent->s.player); if (client) G_InvalidateCommands(client); }
     return true;

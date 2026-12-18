@@ -410,6 +410,33 @@ void G_ApplyUnitAbilityTraits(edict_t *ent) {
     G_SetUnitFlag(ent, UNIT_FLAG_NO_PATHING, true);
 }
 
+/* The authored default can name a base spell, while this unit owns only
+ * its concrete variant. Keep an exact grant authoritative. Only resolve a
+ * single unambiguous, equipped autocast variant here at spawn; do not grant
+ * the base or change which rawcodes ordinary ability queries accept. */
+static uint32_t unit_spawn_autocast_code(edict_t const *unit) {
+    UnitAbilities_t const *row = unit->data.UnitAbilities;
+    uint32_t const requested = row ? row->defaultActiveAbility : 0;
+    uint32_t candidate = 0;
+    if (!requested) return 0;
+    abilityitem_t const item = S_AbilityItem(requested);
+    if (!item.ability || !(item.ability->flags & AB_AUTOCAST)) return 0;
+    if (G_UnitAbilityLevel(unit, requested)) return requested;
+    if (!row->abilList) return 0;
+    PARSE_LIST(row->abilList, token, parse_segment) {
+        uint32_t code = 0;
+        if (strlen(token) != 4) continue;
+        memcpy(&code, token, sizeof(code));
+        if (code == requested) return 0; /* explicitly removed */
+        if (G_AbilityCode(code) != requested || !G_ActorHasSkill(unit, token)) continue;
+        abilityitem_t const variant = S_AbilityItem(code);
+        if (!variant.ability || !(variant.ability->flags & AB_AUTOCAST)) continue;
+        if (candidate && candidate != code) return 0;
+        candidate = code;
+    }
+    return candidate;
+}
+
 /* Initialize a unit entity from the unit data tables.
  * Reads model path, scale, collision radius, HP, mana, and attack parameters
  * (type, weapon class, damage dice, range, projectile model/speed) for the
@@ -514,24 +541,16 @@ void SP_SpawnUnit(edict_t *self) {
 
     self->unit_state->defense_type = FindEnumValue(b->defenseType, defense_type);
     self->unit_state->armor_value = b->armor;
-    /* Heroes carry their base primary attributes.  realHP/realM/realdef already
-     * bake in the level-1 attribute bonus, so we just record the base values;
-     * when the attributes later change (tomes, SetHeroStr/Agi/Int, level-up)
-     * G_RecomputeHeroStats applies the per-point deltas (+25 HP / +15 mana /
-     * +0.3 armor).  Non-heroes have no attributes (all zero) and are skipped. */
-    {
-        int32_t const baseStr = b->strength;
-        int32_t const baseAgi = b->agility;
-        int32_t const baseInt = b->intelligence;
-        if (baseStr > 0 || baseAgi > 0 || baseInt > 0) {
-            self->unit_state->hero.str   = (uint32_t)baseStr;
-            self->unit_state->hero.agi   = (uint32_t)baseAgi;
-            self->unit_state->hero.intel = (uint32_t)baseInt;
-            /* war3mapUnits.doo stores Hero level but not unspent skill
-             * points. Seed the level-derived point budget before the map
-             * script applies its authored SelectHeroSkill calls. */
-            G_HeroInitializeProgression(self);
+    /* Type identity, not an attribute value, determines whether the unit
+     * has a progression budget. Scripts can populate all three stats later. */
+    if (G_BalanceIsHero(b)) {
+        /* Pre-leveled placements and form changes already have a level. */
+        if (self->unit_state->hero.level) {
+            self->unit_state->hero.str = (uint32_t)MAX(0, b->strength);
+            self->unit_state->hero.agi = (uint32_t)MAX(0, b->agility);
+            self->unit_state->hero.intel = (uint32_t)MAX(0, b->intelligence);
         }
+        G_HeroInitializeProgression(self);
     }
     self->unit_state->attack1.type = FindEnumValue(w->attack1.attackType, attack_type);
     self->unit_state->attack1.weapon = FindEnumValue(w->attack1.weaponType, weapon_type);
@@ -622,8 +641,8 @@ void SP_SpawnUnit(edict_t *self) {
     /* `auto` / `udaa` is Warcraft's Default Active Ability rawcode.  Feed it
      * through the ordinary toggle path so ability policy, scheduler state,
      * and command-card presentation all start from the same state. */
-    if (self->data.UnitAbilities && self->data.UnitAbilities->defaultActiveAbility)
-        G_SetUnitAutocast(self, self->data.UnitAbilities->defaultActiveAbility, true);
+    uint32_t const active = unit_spawn_autocast_code(self);
+    if (active) G_SetUnitAutocast(self, active, true);
 }
 
 /* Walkable destructables are sparse, so keep a level list instead of scanning every map edict per unit tick. */

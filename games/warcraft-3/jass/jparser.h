@@ -34,6 +34,7 @@ enum {
     TF_ARRAY = 4,
     TF_FUNCTION = 8,
     TF_DEBUG = 16,
+    TF_JASS_NEWLINE = 32, /* derived lexer hint; token spelling stays intact */
 };
 
 struct token {

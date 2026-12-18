@@ -1,7 +1,7 @@
 /*
  * s_move.c — Move ability: movement orders for units.
  *
- * When a player right-clicks on empty ground, move_selectlocation() is called
+ * When a player right-clicks on empty ground, move_smartlocation() is called
  * on the server.  It creates a waypoint entity at the target position and
  * calls order_move() for each selected unit.
  *
@@ -242,7 +242,6 @@ static bool move_has_active_construction(void) {
     return false;
 }
 
-static float unit_effective_speed(edict_t *ent);
 
 /* Unit's effective current move speed.  Group moves travel at the slowest
  * member's speed so the selection stays a cohesive formation instead of
@@ -1430,12 +1429,11 @@ static void unit_changeangle_policy(edict_t *self, moveAvoidPolicy_t policy) {
     self->movement->route_resume_active = false;
     vec2_t to_goal = Vector2_sub(&self->goalentity->s.origin2, &self->s.origin2);
     vec2_t dir;
-    /* Attack retains an entity/range goal, but its route must still fit the
-     * attacker's footprint. A point-only field can thread a tower gap that
-     * move-time collision rejects, leaving local slide to stall at the obstacle.
-     * flow_goal_reached below still hands the real target to the attack behavior
-     * for its authored interaction-range check. */
-    float const radius = (unit_routes_to_location(self) ||
+    /* Attack and pickup retain entity goals. A point route can cut a corner
+     * that move-time collision rejects, leaving a carrier sliding in place.
+     * Route for the mover's footprint, not the target's. Range, inventory
+     * and target validation still belong to the respective behaviors. */
+    float const radius = (unit_routes_to_location(self) || G_UnitIsPickingUpItem(self) ||
         (self->currentmove && self->currentmove->proc == CAbilityAttack))
         ? self->collision : 0.0f;
     uint8_t const blocked_flags = M_UnitStaticPathingFlags(self);
@@ -1451,9 +1449,8 @@ static void unit_changeangle_policy(edict_t *self, moveAvoidPolicy_t policy) {
     self->movement->nav_state = MOVE_NAV_WAITING;
 
     /* Interaction range remains owned by the behavior. Routing can use a
-     * collision-sized approach field without completing an attack at that
-     * field's adjusted endpoint; it continues toward the real target and the
-     * attack range check decides when to engage. */
+     * collision-sized approach field without completing the order at that
+     * field's adjusted endpoint; continue toward the real target. */
     if (CM_LineIsPathableForRadiusFlags(&self->s.origin2, &self->goalentity->s.origin2, radius, blocked_flags)) {
         move_local_route_clear(self);
         self->movement->flow_direct = true;
@@ -2065,10 +2062,33 @@ void move_start_displacement(edict_t *self, vec2_t const *target) {
     unit_setanimation(self, "walk");
 }
 
+/* Imvb is a flat integer bonus. Use the first matching owned grant, as in
+ * S_ResolveAbilityAlias, but do not scan innate skills or inventory here.
+ * Book children share this list; re-reading it leaves no stale bonus after
+ * removal, rank changes, or a new SetUnitMoveSpeed base. */
+static float granted_move_speed_bonus(edict_t const *unit) {
+    edictAbilities_s const *grants = &unit->unit_state->overrides;
+    FOR_LOOP(i, grants->added_count) {
+        uint32_t const alias = grants->added[i];
+        if (G_AbilityCode(alias) != MAKEFOURCC('A','I','m','s')) continue;
+        uint32_t rank = MAX(1u, grants->added_level[i]);
+        int32_t const levels = G_AbilityData(alias)->levels;
+        if (levels > 0) rank = MIN(rank, (uint32_t)levels);
+        return truncf(S_SpellData(alias, rank, 1));
+    }
+    return 0.0f;
+}
+
 /* Effective current move speed of a unit (runtime override, else data table). */
-static float unit_effective_speed(edict_t *ent) {
-    float speed = ent->unitinfo.MoveSpeed > 0 ? ent->unitinfo.MoveSpeed : ent->data.UnitBalance->speed;
+float unit_effective_speed(edict_t *ent) {
+    if (!ent) return 0;
+    float speed = ent->unitinfo.MoveSpeed > 0 || !ent->data.UnitBalance ?
+                  ent->unitinfo.MoveSpeed : ent->data.UnitBalance->speed;
+    if (!ent->unit_state) return speed;
     if (S_ItemSpeedActive(ent)) return game.constants.maxUnitSpeed;
+    /* Apply flat speed before percentage modifiers; never mobilize a stationary unit. */
+    float const bonus = speed > 0.0f ? granted_move_speed_bonus(ent) : 0.0f;
+    if (bonus != 0.0f) speed = MAX(0.0f, speed + bonus);
     uint32_t level = G_UnitStatusLevel(ent, MAKEFOURCC('B', 'O', 'w', 'k'));
     if (level) speed *= 1.0f + G_AbilityLevel(MAKEFOURCC('A', 'O', 'w', 'k'), level)->data[0].number * 0.01f;
     speed *= 1.0f + S_TinkerEngineeringMoveBonus(ent);
@@ -2082,6 +2102,8 @@ static float unit_effective_speed(edict_t *ent) {
     /* Retail Banish slows movement by 50%; other ethereal sources need not. */
     if (S_UnitHasStatus(ent, MAKEFOURCC('B','H','b','n'))) speed *= 0.5f;
     speed *= 1.0f + S_EnduranceMoveBonus(ent);
+    if (bonus != 0.0f && game.constants.maxUnitSpeed > 0.0f)
+        speed = MIN(speed, game.constants.maxUnitSpeed);
     return speed;
 }
 
@@ -2269,7 +2291,8 @@ static void ai_follow_walk(edict_t *ent) {
     }
 
     ent->goalentity = target;
-    if (follow_can_auto_attack(ent) && G_ShouldAcquireThisFrame(ent)) {
+    if (follow_can_auto_attack(ent) && G_ShouldAcquireThisFrame(ent) &&
+        !S_IsExplicitMoveFollow(ent)) {
         edict_t *enemy = G_FindNearestEnemy(ent, G_AcquisitionRange(ent));
         if (enemy) {
             order_attack(ent, enemy);
@@ -2298,6 +2321,20 @@ static void ai_follow_walk(edict_t *ent) {
 
 static umove_t follow_move_walk = { "walk", ai_follow_walk, NULL, CAbilityMove, .travel = true };
 
+/* Tip24: an explicit unit Move follows without engaging. A Shift order can
+ * replace the last issued id before it becomes active, and a follower inside
+ * stop range keeps this behavior even after releasing its movement scratch. */
+bool S_IsExplicitMoveFollow(edict_t const *unit) {
+    unitOrder_t active;
+    if (!unit || unit->currentmove != &follow_move_walk || !unit->orders ||
+        !G_GetActiveUnitOrder(unit, &active) || active.target_type != UNIT_ORDER_TARGET_ENTITY ||
+        strcmp(active.order, "move")) return false;
+    edict_t const *leader = unit->orders->follow_target;
+    return follow_target_is_valid(unit, leader) &&
+           active.target_number == leader->s.number && active.target_spawn_time == leader->spawn_time &&
+           unit->orders->follow_target_spawn_time == leader->spawn_time;
+}
+
 void order_follow_resume(edict_t *self) {
     edict_t *target;
 
@@ -2319,11 +2356,13 @@ void order_follow_resume(edict_t *self) {
     unit_setmove(self, &follow_move_walk);
 }
 
+bool G_CanStartUnitFollow(edict_t const *self, edict_t const *target) {
+    return self && !(self->aiflags & AI_IMMOBILE) && !S_GoldMineWorkerIsInside(self) &&
+           follow_target_is_valid(self, target);
+}
+
 void order_follow(edict_t *self, edict_t *target) {
-    if (!self || (self->aiflags & AI_IMMOBILE) || S_GoldMineWorkerIsInside(self) ||
-        !follow_target_is_valid(self, target)) {
-        return;
-    }
+    if (!G_CanStartUnitFollow(self, target)) return;
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = NULL;
     self->orders->patrol_a = NULL;
@@ -2655,7 +2694,7 @@ void order_move(edict_t *self, edict_t *target) {
  * Creates a shared waypoint at the clicked map position, issues move orders
  * to all currently selected units, and sends a move-confirmation effect back
  * to the commanding client (svc_temp_entity / TE_MOVE_CONFIRMATION). */
-bool move_selectlocation(edict_t *clent, vec2_t const *location) {
+static bool move_selection_order(edict_t *clent, vec2_t const *location, bool smart) {
     edict_t *units[MAX_SELECTED_ENTITIES];
     moveSlot_t reserved[MAX_SELECTED_ENTITIES];
     vec2_t center;
@@ -2703,35 +2742,51 @@ bool move_selectlocation(edict_t *clent, vec2_t const *location) {
             confirmation = target;
             have_confirmation = true;
         }
-        if (clent->client->menu.order_queued) {
-            /* Queued units may reach this leg at different times, so retain the
-             * resolved per-unit slot and speed in the unit's own FIFO. */
-            if (G_IssueGroupMoveOrder(ent, &target, true,
-                                      clent->client->ps.number, group_speed,
-                                      group_id, location)) {
-                issued = true;
-            }
-        } else {
-            edict_t *waypoint = Waypoint_add(&target);
-            waypoint->route->shared_goal = route_waypoint;
-            G_ClearUnitOrderQueue(ent);
-            ent->orders->holding_position = false;
-            order_move(ent, waypoint);
-            G_CreepGuardExplicitOrder(ent);
-            ent->movement->group_speed = group_speed;  /* after order_move, which resets it */
-            ent->movement->group_move_id = group_id;
-            ent->movement->group_goal = *location;
-            ent->movement->group_speed_checked = false;
-            S_UnitAbilityOrderAccepted(ent, "move");
-            issued = true;
-        }
+        /* Route immediate and Shift input through the same order admission,
+         * FIFO, active-order tracking and JASS notification as script orders. */
+        bool const queued = clent->client->menu.order_queued;
+        uint32_t const player = clent->client->ps.number;
+        bool const accepted = smart
+            ? G_IssueGroupSmartOrder(ent, &target, queued, player, group_speed, group_id, location)
+            : G_IssueGroupMoveOrder(ent, &target, queued, player, group_speed, group_id, location);
+        if (!accepted) continue;
+        if (route_waypoint && ent->goalentity && ent->goalentity->route)
+            ent->goalentity->route->shared_goal = route_waypoint;
+        issued = true;
     }
     if (issued) G_SendPointConfirmation(clent, &confirmation, false);
     return issued;
 }
 
+bool move_selectlocation(edict_t *clent, vec2_t const *location) {
+    return move_selection_order(clent, location, false);
+}
+
+bool move_smartlocation(edict_t *clent, vec2_t const *location) {
+    return move_selection_order(clent, location, true);
+}
+
+/* CmdMove on a unit issues Move, not Smart: no repair/harvest dispatch or
+ * snapshot point. Check follow eligibility before replacing or queueing work. */
+static bool move_selecttarget(edict_t *clent, edict_t *target) {
+    gameClient_t *client = clent->client;
+    edict_t *units[MAX_SELECTED_ENTITIES];
+    vec2_t center;
+    uint32_t const count = move_collect_selected(client, units, MAX_SELECTED_ENTITIES, &center);
+    bool issued = false;
+
+    FOR_LOOP(i, count) {
+        edict_t *unit = units[i];
+        if (unit == target || !follow_target_is_valid(unit, target)) continue;
+        if (G_IssueUnitTargetOrder(unit, "move", target, client->menu.order_queued,
+                                   client->ps.number)) issued = true;
+    }
+    return issued;
+}
+
 BZ_COMMAND_PROC(AbilityMove) {
     UI_AddCancelButton(clent);
+    clent->client->menu.on_entity_selected = move_selecttarget;
     clent->client->menu.on_location_selected = move_selectlocation;
     clent->client->menu.supports_order_queue = true;
 }

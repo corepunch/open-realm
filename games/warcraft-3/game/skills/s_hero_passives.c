@@ -118,7 +118,11 @@ typedef struct {
     auraAbilityRef_t unholy;
     auraAbilityRef_t endurance;
     auraAbilityRef_t combat[HERO_AURA_CACHE_KEYS];
+    /* Bit 0 is the primary resolver, bit i+1 an additional script grant.
+     * Aliases of one procedure may have different relations or marker IDs. */
+    uint64_t candidates[HERO_AURA_CACHE_KEYS];
 } regenAuraSource_t;
+_Static_assert(MAX_ABILITIES < 64, "combat aura grant index must fit its mask");
 
 /* Ability ownership is stable across most simulation frames. Keep the resolved
  * aura families per edict and invalidate at the narrow ownership mutation
@@ -188,6 +192,7 @@ static uint32_t regen_value_next_update[MAX_ENTITIES];
 static uint32_t regen_visual_next_update[MAX_ENTITIES];
 static void const *regen_value_ability_data[MAX_ENTITIES];
 
+static uint8_t aura_cache_attack_profile[MAX_ENTITIES];
 static float aura_cache[MAX_ENTITIES][sizeof(aura_cache_keys) / sizeof(*aura_cache_keys)];
 static uint32_t aura_cache_next_update[MAX_ENTITIES];
 static uint32_t aura_cache_generation[MAX_ENTITIES];
@@ -253,7 +258,7 @@ abilityAliasRef_t S_ResolveAbilityAlias(edict_t *ent, uint32_t base_code) {
         memcpy(alias_name, &alias, 4);
         if (G_ActorHasSkill(ent, alias_name) && aura_alias_matches_base(alias, base_code)) {
             result.alias = alias;
-            result.level = 1;
+            result.level = MAX(1u, ent->unit_state->overrides.added_level[i]);
             return result;
         }
     }
@@ -400,7 +405,7 @@ static void aura_resolve_owned_abilities_uncached(edict_t *ent, auraAbilityRef_t
         test_aura_ownership_checks++;
 #endif
         if (G_ActorHasSkill(ent, alias_name))
-            aura_record_owned_alias(resolved, alias, 1, mask);
+            aura_record_owned_alias(resolved, alias, MAX(1u, ent->unit_state->overrides.added_level[i]), mask);
     }
     /* Item-owned aura abilities require physical inventory state. Most map
      * units have no inventory component; skip the inventory ability/data
@@ -513,7 +518,7 @@ static auraAbilityRef_t unit_ability_with_proc(edict_t *ent, abilityProc_t proc)
         memcpy(alias_name, &alias, 4);
         item = S_AbilityItem(alias);
         if (G_ActorHasSkill(ent, alias_name) && item.ability && item.ability->proc == proc) {
-            result.alias = alias; result.level = 1; return result;
+            result.alias = alias; result.level = MAX(1u, ent->unit_state->overrides.added_level[i]); return result;
         }
     }
     FOR_LOOP(i, ent->unit_state ? MAX_HERO_ABILITIES : 0) {
@@ -612,26 +617,6 @@ static bool aura_allows_target(edict_t *source, edict_t *target, cstring_t targe
         !((aura_target_has_token(targets, "enemy", "enem") || aura_target_has_token(targets, "enemies", NULL)) && is_enemy) &&
         !(aura_target_has_token(targets, "neutral", "neut") && is_neutral)) return false;
     return true;
-}
-
-static bool aura_unit_has_melee_attack(edict_t const *unit) {
-    if (!unit || !unit->unit_state) return false;
-    return S_AttackProfileIsMelee(&unit->unit_state->attack1) ||
-           S_AttackProfileIsMelee(&unit->unit_state->attack2);
-}
-
-static bool aura_attack_is_ranged(unitAttack_t const *attack) {
-    if (!attack || attack->type == ATK_NONE) return false;
-    if (attack->weapon == WPN_INSTANT) return attack->range > 128.0f;
-    return attack->weapon == WPN_ARTILLERY || attack->weapon == WPN_ALINE ||
-           attack->weapon == WPN_MISSILE || attack->weapon == WPN_MSPLASH ||
-           attack->weapon == WPN_MBOUNCE || attack->weapon == WPN_MLINE;
-}
-
-static bool aura_unit_has_ranged_attack(edict_t const *unit) {
-    return unit && unit->unit_state &&
-           (aura_attack_is_ranged(&unit->unit_state->attack1) ||
-            aura_attack_is_ranged(&unit->unit_state->attack2));
 }
 
 typedef struct {
@@ -747,6 +732,30 @@ static uint32_t aura_target_model(uint32_t code) {
     return art && *art ? (uint32_t)G_RegisterModel(art) : 0;
 }
 
+static void combat_aura_candidates(regenAuraSource_t *entry) {
+    edict_t const *source = entry->source;
+    FOR_LOOP(j, HERO_AURA_CACHE_KEYS) entry->candidates[j] = entry->combat[j].alias ? 1 : 0;
+    if (!source->unit_state) return;
+
+    edictAbilities_s const *skills = &source->unit_state->overrides;
+    FOR_LOOP(i, skills->added_count) {
+        uint32_t const alias = skills->added[i];
+        uint32_t const families = aura_owned_family_mask(alias);
+        if (!families) continue;
+        FOR_LOOP(j, HERO_AURA_CACHE_KEYS)
+            if ((families & (1u << aura_combat_owned_slots[j])) && alias != entry->combat[j].alias)
+                entry->candidates[j] |= (uint64_t)1 << (i + 1);
+    }
+}
+
+static auraAbilityRef_t next_combat_aura(regenAuraSource_t const *entry, uint32_t slot, uint64_t *mask) {
+    uint32_t const bit = (uint32_t)__builtin_ctzll(*mask);
+    *mask &= *mask - 1;
+    if (!bit) return entry->combat[slot];
+    edictAbilities_s const *skills = &entry->source->unit_state->overrides;
+    return (auraAbilityRef_t){ skills->added[bit - 1], MAX(1u, skills->added_level[bit - 1]) };
+}
+
 /* Discover aura providers once per simulation frame; target checks still run
  * per unit because range, alliances, and invulnerability are live. */
 static void regen_aura_cache_update(void) {
@@ -777,6 +786,7 @@ static void regen_aura_cache_update(void) {
         }
         if (entry->life_orc.alias || entry->life_blight.alias || entry->mana.alias ||
             entry->devotion.alias || entry->unholy.alias || entry->endurance.alias || has_combat_aura) {
+            combat_aura_candidates(entry);
             entry->active = S_AuraUnitActive(source);
             regen_source_count++;
         }
@@ -1070,6 +1080,61 @@ void S_UpdateUnitPassiveEffects(edict_t *unit) {
 }
 
 /* Refresh all combat aura families together so one recipient scan serves every consumer. */
+/* Default friendship for the stock positive families must not override an
+ * explicit enemy/neutral mask. Ear2/Ear3 select the eligible attack profiles;
+ * old rows with no profile flags retain the original ranged-only default. */
+static bool combat_aura_applies(edict_t *source, edict_t *unit, uint32_t base,
+                                abilityLevel_t const *row) {
+    if (Vector2_distance(&source->s.origin2, &unit->s.origin2) > row->area) return false;
+    if (base == ID_SLOW_AURA) {
+        if (!S_SpellIsEnemy(source, unit) || !S_SpellIsAliveTarget(source)) return false;
+    } else if (!S_SpellIsFriend(source, unit) &&
+               !aura_target_has_token(row->targs, "enemy", "enem") &&
+               !aura_target_has_token(row->targs, "enemies", NULL) &&
+               !aura_target_has_token(row->targs, "neutral", "neut")) return false;
+    if (base == ID_BRILLIANCE && unit->mana.max_value <= 0.0f) return false;
+    if (base == ID_VAMPIRIC_AURA && !(S_UnitAttackClasses(unit) & WC3_ATTACK_CLASS_MELEE)) return false;
+    if (base == ID_TRUESHOT_AURA) {
+        bool const melee = row->data[1].number != 0.0f;
+        bool const ranged = row->data[2].number != 0.0f || !melee;
+        uint8_t const classes = S_UnitAttackClasses(unit);
+        if (!(melee && (classes & WC3_ATTACK_CLASS_MELEE)) &&
+            !(ranged && (classes & WC3_ATTACK_CLASS_RANGED))) return false;
+    }
+    return aura_allows_target(source, unit, row->targs);
+}
+
+static uint32_t combat_aura_buff(uint32_t base, auraAbilityRef_t ability, abilityLevel_t const *row) {
+    uint32_t buff = aura_buff_code(row->buffID);
+    if (!buff && ability.alias != base)
+        buff = aura_buff_code(G_AbilityLevel(base, ability.level)->buffID);
+    return buff ? buff : hero_aura_compat_buff(base);
+}
+
+/* The HUD renders one representative icon per family. JASS asks about a
+ * particular buff instead, so check every matching candidate, not that icon. */
+uint32_t S_HeroAuraBuffLevel(edict_t *unit, uint32_t buff) {
+    uint32_t result = 0;
+    if (!buff || !S_AuraUnitActive(unit)) return 0;
+    regen_aura_cache_update();
+    FOR_LOOP(i, regen_source_count) {
+        regenAuraSource_t const *source = regen_sources + i;
+        FOR_LOOP(j, HERO_AURA_CACHE_KEYS) {
+            uint32_t const base = aura_cache_keys[j].code;
+            if (aura_cache_keys[j].data != 1) continue;
+            uint64_t mask = source->candidates[j];
+            while (mask) {
+                auraAbilityRef_t const ability = next_combat_aura(source, j, &mask);
+                abilityLevel_t const *row = G_AbilityLevel(ability.alias, ability.level);
+                if (combat_aura_buff(base, ability, row) == buff &&
+                    combat_aura_applies(source->source, unit, base, row))
+                    result = MAX(result, ability.level);
+            }
+        }
+    }
+    return result;
+}
+
 static float hero_aura_bonus(edict_t *unit, uint32_t code, uint32_t data) {
     uint32_t slot = sizeof(aura_cache_keys) / sizeof(*aura_cache_keys);
     uint32_t ability_generation;
@@ -1087,15 +1152,13 @@ static float hero_aura_bonus(edict_t *unit, uint32_t code, uint32_t data) {
         regen_aura_cache_update();
         FOR_LOOP(i, regen_source_count) {
             regenAuraSource_t const *source = regen_sources + i;
-            auraAbilityRef_t const ability = source->combat[slot];
-            edict_t *aura = source->source;
-            abilityLevel_t const *row;
-            if (!ability.alias || !S_AuraUnitActive(aura) || !S_SpellIsAliveTarget(aura) ||
-                !S_SpellIsEnemy(aura, unit)) continue;
-            row = G_AbilityLevel(ability.alias, ability.level);
-            if (Vector2_distance(&aura->s.origin2, &unit->s.origin2) > row->area ||
-                !aura_allows_target(aura, unit, row->targs)) continue;
-            result = MAX(result, row->data[data - 1].number);
+            uint64_t mask = source->candidates[slot];
+            while (mask) {
+                auraAbilityRef_t const ability = next_combat_aura(source, slot, &mask);
+                abilityLevel_t const *row = G_AbilityLevel(ability.alias, ability.level);
+                if (combat_aura_applies(source->source, unit, code, row))
+                    result = MAX(result, row->data[data - 1].number);
+            }
         }
         return result;
     }
@@ -1117,8 +1180,14 @@ static float hero_aura_bonus(edict_t *unit, uint32_t code, uint32_t data) {
             aura_cache_next_update[unit->s.number] = 0;
         }
     }
+    /* Ranged/melee eligibility can change immediately on form changes. */
+    if ((code == ID_TRUESHOT_AURA || code == ID_VAMPIRIC_AURA) &&
+        aura_cache_attack_profile[unit->s.number] != S_UnitAttackClasses(unit))
+        aura_cache_next_update[unit->s.number] = 0;
     if (level.time >= aura_cache_next_update[unit->s.number] ||
         aura_cache_generation[unit->s.number] != ability_generation) {
+        aura_cache_attack_profile[unit->s.number] = S_UnitAttackClasses(unit);
+        float penalties[HERO_AURA_CACHE_KEYS] = {0};
         memset(aura_cache[unit->s.number], 0, sizeof(aura_cache[unit->s.number]));
         regen_aura_cache_update();
         FOR_LOOP(i, regen_source_count) {
@@ -1126,15 +1195,11 @@ static float hero_aura_bonus(edict_t *unit, uint32_t code, uint32_t data) {
             edict_t *aura = source->source;
             if (!S_AuraUnitActive(aura)) continue;
             FOR_LOOP(j, sizeof(aura_cache_keys) / sizeof(*aura_cache_keys)) {
-                auraAbilityRef_t const ability = source->combat[j];
-                abilityLevel_t const *row;
-                if (!ability.alias) continue;
-                if (aura_cache_keys[j].code == ID_BRILLIANCE && unit->mana.max_value <= 0.0f) continue;
-                if (aura_cache_keys[j].enemy ? !S_SpellIsEnemy(aura, unit) : !S_SpellIsFriend(aura, unit)) continue;
-                row = G_AbilityLevel(ability.alias, ability.level);
-                if (Vector2_distance(&aura->s.origin2, &unit->s.origin2) > row->area ||
-                    !aura_allows_target(aura, unit, row->targs)) continue;
-                {
+                uint64_t mask = source->candidates[j];
+                while (mask) {
+                    auraAbilityRef_t const ability = next_combat_aura(source, j, &mask);
+                    abilityLevel_t const *row = G_AbilityLevel(ability.alias, ability.level);
+                    if (!combat_aura_applies(aura, unit, aura_cache_keys[j].code, row)) continue;
                     float amount = row->data[aura_cache_keys[j].data - 1].number;
                     /* ABILITY_BLF_PERCENT_BONUS_UAU3: when enabled, Unholy
                      * Aura's DataB is max-life regeneration per second. DataA
@@ -1150,10 +1215,14 @@ static float hero_aura_bonus(edict_t *unit, uint32_t code, uint32_t data) {
                          * not realdef, agility, upgrades, or current runtime armor. */
                         amount *= balance ? (float)balance->baseArmor : 0.0f;
                     }
+                    /* Keep the strongest boost and strongest penalty separately.
+                     * Initializing the sole maximum to zero discarded all debuffs. */
+                    penalties[j] = MIN(penalties[j], amount);
                     aura_cache[unit->s.number][j] = MAX(aura_cache[unit->s.number][j], amount);
                 }
             }
         }
+        FOR_LOOP(j, HERO_AURA_CACHE_KEYS) aura_cache[unit->s.number][j] += penalties[j];
         aura_cache_next_update[unit->s.number] = level.time + AURA_UPDATE_MS;
         aura_cache_generation[unit->s.number] = ability_generation;
     }
@@ -1170,38 +1239,25 @@ typedef struct {
 static heroAuraPresentation_t hero_aura_presentation(edict_t *unit, uint32_t base_code) {
     heroAuraPresentation_t result = {0};
 
-    if (base_code == ID_BRILLIANCE && (!unit || unit->mana.max_value <= 0.0f)) return result;
-    if (base_code == ID_VAMPIRIC_AURA && !aura_unit_has_melee_attack(unit)) return result;
-    if (base_code == ID_TRUESHOT_AURA && !aura_unit_has_ranged_attack(unit)) return result;
+    if (!unit) return result;
+    uint32_t slot = 0;
+    while (slot < HERO_AURA_CACHE_KEYS && aura_cache_keys[slot].code != base_code) slot++;
+    if (slot == HERO_AURA_CACHE_KEYS) return result;
     regen_aura_cache_update();
     FOR_LOOP(i, regen_source_count) {
-        edict_t *source = regen_sources[i].source;
-        auraAbilityRef_t const ability = regen_aura_ref(regen_sources + i, base_code);
-        abilityLevel_t const *row;
-        float amount;
-        cstring_t buff_id;
-
-        if (!S_AuraUnitActive(source) || !S_SpellIsFriend(source, unit)) continue;
-        if (!ability.alias) continue;
-        row = G_AbilityLevel(ability.alias, ability.level);
-        if (Vector2_distance(&source->s.origin2, &unit->s.origin2) > row->area ||
-            !aura_allows_target(source, unit, row->targs)) continue;
-        /* Presentation follows the primary authored aura value. Stock Devotion
-         * and Unholy Aura levels increase monotonically; custom aliases retain
-         * stable source order for equal values. Mechanical consumers still
-         * resolve each numeric contribution independently. */
-        amount = row->data[0].number;
-        if (result.alias && amount <= result.amount) continue;
-        buff_id = row->buffID;
-        if ((!buff_id || !*buff_id || !strcmp(buff_id, "-") || !strcmp(buff_id, "_")) &&
-            ability.alias != base_code)
-            buff_id = G_AbilityLevel(base_code, ability.level)->buffID;
-        result.amount = amount;
-        result.alias = ability.alias;
-        result.level = ability.level;
-        result.buff = aura_buff_code(buff_id);
-        if (!result.buff)
-            result.buff = hero_aura_compat_buff(base_code);
+        regenAuraSource_t const *source = regen_sources + i;
+        uint64_t mask = source->candidates[slot];
+        while (mask) {
+            auraAbilityRef_t const ability = next_combat_aura(source, slot, &mask);
+            abilityLevel_t const *row = G_AbilityLevel(ability.alias, ability.level);
+            if (!combat_aura_applies(source->source, unit, base_code, row)) continue;
+            float const amount = row->data[0].number;
+            if (result.alias && amount <= result.amount) continue;
+            result.amount = amount;
+            result.alias = ability.alias;
+            result.level = ability.level;
+            result.buff = combat_aura_buff(base_code, ability, row);
+        }
     }
     return result;
 }
@@ -1364,7 +1420,7 @@ float S_UnholyMoveBonus(edict_t *unit) { return hero_aura_bonus(unit, ID_UNHOLY_
 float S_EnduranceMoveBonus(edict_t *unit) { return hero_aura_bonus(unit, ID_ENDURANCE_AURA, 1); }
 float S_EnduranceAttackBonus(edict_t *unit) { return hero_aura_bonus(unit, ID_ENDURANCE_AURA, 2); }
 float S_VampiricLifeSteal(edict_t *unit) {
-    return aura_unit_has_melee_attack(unit) ? hero_aura_bonus(unit, ID_VAMPIRIC_AURA, 1) : 0.0f;
+    return (S_UnitAttackClasses(unit) & WC3_ATTACK_CLASS_MELEE) ? hero_aura_bonus(unit, ID_VAMPIRIC_AURA, 1) : 0.0f;
 }
 
 float S_SlowAuraMoveReduction(edict_t const *unit) {
@@ -1379,8 +1435,7 @@ float S_CommandAuraAttackBonus(edict_t *unit) {
 float S_WarDrumsAttackBonus(edict_t *unit) { return hero_aura_bonus(unit, ID_WAR_DRUMS, 1); }
 
 float S_TrueshotAttackBonus(edict_t *unit) {
-    return aura_unit_has_ranged_attack(unit) ?
-        hero_aura_bonus(unit, ID_TRUESHOT_AURA, 1) : 0.0f;
+    return hero_aura_bonus(unit, ID_TRUESHOT_AURA, 1);
 }
 
 static bool attack_modifier_is_active(uint32_t code) {
@@ -1621,7 +1676,7 @@ BZ_ABILITY_PROC(CAbilityManaShield) {
 }
 
 /* Retail DataA is damage absorbed per mana and DataB is the fraction of each hit absorbed. */
-int S_ManaShieldDamage(edict_t *target, int damage) {
+float S_ManaShieldDamage(edict_t *target, float damage) {
     auraAbilityRef_t ref = mana_shield_ability(target);
     uint32_t code = ref.alias ? ref.alias : ID_MANA_SHIELD;
     uint32_t level = ref.level ? ref.level : G_UnitAbilityLevel(target, ID_MANA_SHIELD);
@@ -1634,7 +1689,7 @@ int S_ManaShieldDamage(edict_t *target, int damage) {
     absorbed = MIN((float)damage * fraction, target->mana.value * ratio);
     target->mana.value = MAX(0.0f, target->mana.value - absorbed / ratio);
     if (target->mana.value <= 0.0f) mana_shield_remove(target, buff);
-    return damage - (int)absorbed;
+    return damage - (damage == truncf(damage) ? truncf(absorbed) : absorbed);
 }
 
 /* Called after the attack resolver has selected the active weapon profile.
@@ -1766,6 +1821,7 @@ void S_PulverizeAttack(edict_t *attacker, edict_t const *primary) {
         float distance = Vector2_distance(&target->s.origin2, &primary->s.origin2);
         float amount = distance <= full_radius ? full_damage :
                        distance <= partial_radius ? partial_damage : 0.0f;
-        if (amount > 0.0f) S_SpellDamage(target, attacker, (int)amount);
+        /* Damage listeners may distinguish the two rings even below 1 HP. */
+        if (amount > 0.0f) S_SpellDamageReal(target, attacker, amount);
     }
 }

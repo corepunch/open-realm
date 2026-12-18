@@ -111,14 +111,22 @@ bool S_UnitSpellImmune(edict_t const *unit) {
 
 /* Spell impacts recheck immunity because a missile may have launched before Avatar was cast.
  * Bam2 absorption is not targeting immunity: leftover damage after the shell breaks still applies. */
-bool S_SpellDamage(edict_t *target, edict_t *caster, int damage) {
+bool S_SpellDamageReal(edict_t *target, edict_t *caster, float damage) {
     if (!target || S_UnitSpellImmune(target) || S_UnitInvulnerable(target)) return false;
-    damage = (int)((float)damage * (1.0f - S_ItemSpellDamageReduction(target)));
-    if (unit_hasstatusstate(target, WC3_STATUS_STATE_ETHEREAL))
-        damage = (int)((float)damage * 1.66f);
+    bool const whole = damage == truncf(damage);
+    damage *= 1.0f - S_ItemSpellDamageReduction(target);
+    if (whole) damage = truncf(damage);
+    if (unit_hasstatusstate(target, WC3_STATUS_STATE_ETHEREAL)) {
+        damage *= 1.66f;
+        if (whole) damage = truncf(damage);
+    }
     damage = S_AntiMagicShellAbsorb(target, damage);
-    if (damage <= 0) return false;
-    T_Damage(target, caster, damage); return true;
+    if (damage <= 0.0f) return false;
+    return T_DamageReal(target, caster, damage);
+}
+
+bool S_SpellDamage(edict_t *target, edict_t *caster, int damage) {
+    return S_SpellDamageReal(target, caster, (float)damage);
 }
 
 /* Retail removes the stored deltas and clamps current health instead of subtracting it. */
@@ -302,8 +310,14 @@ static void heal_execute(edict_t *caster, spellTarget_t st, abilityitem_t const 
 }
 
 static bool slow_validate(edict_t *caster, spellTarget_t st, abilityitem_t const *spell) {
-    (void)spell;
-    return st.entity && S_SpellIsEnemy(caster, st.entity);
+    uint32_t level;
+    wc3_status_apply_check_t room;
+    if (!spell || !S_SpellAllowsDebuffTarget(spell->code, caster, st.entity)) return false;
+    level = S_SpellLevel(caster, spell->code);
+    room = unit_status_checkapplication(st.entity, &(status_application_t){
+        .buff = human_buff(spell, level), .level = level
+    });
+    return room == WC3_STATUS_APPLY_FREE_SLOT || room == WC3_STATUS_APPLY_REUSE;
 }
 
 static bool invisibility_validate(edict_t *caster, spellTarget_t st, abilityitem_t const *spell) {

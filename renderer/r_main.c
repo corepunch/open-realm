@@ -122,6 +122,22 @@ void R_ShutdownRenderScale(void) {
 bool R_BeginScaledView(viewDef_t const *view) {
     int percent = atoi(ri.CvarString("r_render_scale", "100"));
     size2_t size = R_RenderScaleSize(tr.drawableSize, percent);
+#if defined(__APPLE__) && TARGET_OS_IOS && TARGET_OS_SIMULATOR
+    /* Optional Retina UI with the world at SDL point resolution. Explicit
+     * percentage scaling, MSAA, and non-Retina drawables keep their behavior. */
+    bool points = false;
+    if (percent == 100 && !tr.msaa_samples && atoi(ri.CvarString("r_sim_world_points", "0"))) {
+        if (view->rdflags & RDF_NOWORLDMODEL) return false;
+        size2_t logical = R_GetWindowSize();
+        if (logical.width && logical.height &&
+            logical.width < tr.drawableSize.width && logical.height < tr.drawableSize.height &&
+            (uint64_t)logical.width * tr.drawableSize.height ==
+            (uint64_t)logical.height * tr.drawableSize.width) {
+            size = logical;
+            points = true;
+        }
+    }
+#endif
     /* Small UI portraits stay sharp. Multisampled drawables require a separate resolve. */
     if (tr.msaa_samples || size.width == tr.drawableSize.width) {
         R_ShutdownRenderScale();
@@ -130,6 +146,10 @@ bool R_BeginScaledView(viewDef_t const *view) {
     if (view->viewport.w < 0.5f || view->viewport.h < 0.5f) return false;
     if (r_scale.size.width != size.width || r_scale.size.height != size.height) {
         R_ShutdownRenderScale();
+        /* SDL UIKit presents the bound renderbuffer; restoring only the FBO
+         * leaves our depth buffer bound instead of the drawable's color. */
+        GLint previous_renderbuffer = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &previous_renderbuffer);
         glGenFramebuffers(1, &r_scale.framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, r_scale.framebuffer);
         glGenRenderbuffers(1, &r_scale.color);
@@ -140,6 +160,7 @@ bool R_BeginScaledView(viewDef_t const *view) {
         glBindRenderbuffer(GL_RENDERBUFFER, r_scale.depth);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, size.width, size.height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r_scale.depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)previous_renderbuffer);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             R_BindDefaultFramebuffer();
             R_ShutdownRenderScale();
@@ -147,22 +168,41 @@ bool R_BeginScaledView(viewDef_t const *view) {
             return false;
         }
         r_scale.size = size;
-        fprintf(stderr, "Render scale: %d%%, 3D %ux%u, UI %ux%u\n", percent,
-                size.width, size.height, tr.drawableSize.width, tr.drawableSize.height);
+#if defined(__APPLE__) && TARGET_OS_IOS && TARGET_OS_SIMULATOR
+        if (points) {
+            fprintf(stderr, "Render scale: logical points, 3D %ux%u, UI %ux%u\n",
+                    size.width, size.height, tr.drawableSize.width, tr.drawableSize.height);
+        } else
+#endif
+        {
+            fprintf(stderr, "Render scale: %d%%, 3D %ux%u, UI %ux%u\n", percent,
+                    size.width, size.height, tr.drawableSize.width, tr.drawableSize.height);
+        }
     }
     r_scale.native = tr.drawableSize;
     r_scale.drawable = r_default_framebuffer;
     glDisable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, r_scale.drawable);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r_scale.framebuffer);
-    /* Preserve any earlier background layers behind transparent model scenes. */
-    glBlitFramebuffer(0, 0, r_scale.native.width, r_scale.native.height,
-                      0, 0, size.width, size.height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    GLbitfield clear_mask = GL_DEPTH_BUFFER_BIT;
+#if defined(__APPLE__) && TARGET_OS_IOS && TARGET_OS_SIMULATOR
+    /* The world normally comes first, immediately after R_BeginFrame's
+     * clear. Reuse its clear color instead of downsampling a blank Retina
+     * drawable. Retain prior layers for composited views. */
+    if (points && R_GetFrameDrawCalls() == 0) {
+        clear_mask |= GL_COLOR_BUFFER_BIT;
+    } else
+#endif
+    {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, r_scale.drawable);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r_scale.framebuffer);
+        /* Preserve any earlier background layers behind transparent model scenes. */
+        glBlitFramebuffer(0, 0, r_scale.native.width, r_scale.native.height,
+                          0, 0, size.width, size.height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
     r_default_framebuffer = r_scale.framebuffer;
     R_BindDefaultFramebuffer();
     tr.drawableSize = size;
     glDepthMask(GL_TRUE);
-    glClear(GL_DEPTH_BUFFER_BIT);
+    glClear(clear_mask);
     return true;
 }
 
@@ -822,6 +862,13 @@ void R_InitRenderer(uint32_t width, uint32_t height) {
             2L /* NSApplicationActivationPolicyProhibited */);
     }
 #endif
+#if defined(__APPLE__) && TARGET_OS_IOS && defined(SDL_HINT_IOS_HIDE_HOME_INDICATOR)
+    /* HUD health and inventory extend under the home indicator. Use the
+     * system's idle auto-hide on the local touch profile only; respect
+     * an explicit SDL setting and never intercept OS navigation. */
+    if (atoi(ri.CvarString("cl_touch_orders", "0")))
+        SDL_SetHintWithPriority(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1", SDL_HINT_DEFAULT);
+#endif
     SDL_Init(SDL_INIT_VIDEO);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
@@ -865,7 +912,13 @@ void R_InitRenderer(uint32_t width, uint32_t height) {
     
     fprintf(stderr, "Refresher initialization.\n");
     Uint32 win_vis = R_VideoHidden() ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
-    window = SDL_CreateWindow("", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | win_vis | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+#if !defined(__APPLE__) || !TARGET_OS_SIMULATOR
+    win_vis |= SDL_WINDOW_ALLOW_HIGHDPI;
+#else
+    /* Software GLES in Simulator: use points rather than 3x Retina pixels. */
+    if (atoi(ri.CvarString("r_sim_retina", "0"))) win_vis |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
+    window = SDL_CreateWindow("", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | win_vis | SDL_WINDOW_RESIZABLE);
 #ifdef __EMSCRIPTEN__
     /* WasmFS OPFS uses a worker. SDL owns window/input but not GL creation:
      * use the canvas transferred to this worker, with no synchronous GL proxy
@@ -903,7 +956,7 @@ void R_InitRenderer(uint32_t width, uint32_t height) {
         if (window) SDL_DestroyWindow(window);
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-        window = SDL_CreateWindow("", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | win_vis | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+        window = SDL_CreateWindow("", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, SDL_WINDOW_OPENGL | win_vis | SDL_WINDOW_RESIZABLE);
         context = window ? SDL_GL_CreateContext(window) : NULL;
     }
     if (context && SDL_GL_MakeCurrent(window, context) == 0) {

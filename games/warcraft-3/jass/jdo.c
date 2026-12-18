@@ -22,7 +22,7 @@
 #define INF_LOOP_PROTECTION 1000000  /* SC2 Galaxy scripts have large but legitimate loops */
 #define SYNTAX_C_OPERATORS 1 // bitmask; enables Galaxy symbolic logic and shift operators
 #define SYNTAX_INCLUDES    2 // bitmask; enables Galaxy include preprocessing
-#define BZ_JASS_SNAPSHOT_VERSION 11 // format version; v10 persists event type and filter unit, v11 big-endian rawcodes
+#define BZ_JASS_SNAPSHOT_VERSION 12 // v11 big-endian rawcodes, v12 real damage in suspended callbacks
 #define BZ_JASS_SNAPSHOT_MAX_COUNT (1u << 20) // records; bounds allocations and list walks from corrupt snapshots
 #define BZ_JASS_SNAPSHOT_MAX_STRING (1u << 20) // bytes; bounds strings from corrupt snapshots
 
@@ -32,6 +32,7 @@ typedef struct {
     edict_t *source;
     edict_t *sold_unit;
     uint32_t sold_unit_spawn_time;
+    float damage;
     int32_t value;
     int32_t event_type;
     uint32_t dialog_id, dialog_button_id;
@@ -345,21 +346,24 @@ jassModule_t jass_operators[] = {
  * String utilities
  * ========================================================================= */
 
-void removeDoubleBackslashes(string_t str) {
-    size_t len = strlen(str);
-    size_t j = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (str[i] == '\\' && str[i + 1] == '"') {
-            str[j++] = '"';
-            i++;
-            continue;
+/* Interpret source spelling exactly once, on the VM copy. Never reinterpret
+ * concatenated strings, native results or saved data. Consuming a pair first
+ * distinguishes a literal slash before n (e.g. an asset path) from a break. */
+static void decode_string_literal(string_t s, bool newlines) {
+    char *out = s;
+    while (*s) {
+        if (*s == '\\') {
+            if (s[1] == '\\' || s[1] == '"') {
+                s++;
+            } else if (newlines && s[1] == 'n') {
+                *out++ = '\n';
+                s += 2;
+                continue;
+            }
         }
-        str[j++] = str[i];
-        if (str[i] == '\\' && str[i + 1] == '\\') {
-            i++;
-        }
+        *out++ = *s++;
     }
-    str[j] = '\0';
+    *out = '\0';
 }
 
 bool is_integer(cstring_t tok) {
@@ -418,6 +422,35 @@ jassContext_t const *jass_getcontext(jass_t *j) {
 static jass_t *jass_root(jass_t *j) { return j->root ? j->root : j; }
 jass_t *jass_getroot(jass_t *j)     { return jass_root(j); }
 bool jass_isrunning(jass_t *j)     { return jass_root(j)->current_coroutine != NULL; }
+
+static void jass_visit_dict(jassdict_t *dict, jassValueVisitor_t visit, void *data) {
+    FOR_EACH_LIST(jassdict_t, entry, dict) {
+        visit(entry->value.value, data);
+        FOR_EACH_LIST(jassArray_t, element, entry->value._array)
+            visit(element->value.value, data);
+    }
+}
+
+static void jass_visit_state(jass_t *j, jassValueVisitor_t visit, void *data) {
+    visit(j->context.timer, data);
+    FOR_LOOP(i, j->num_stack) visit(j->stack[i].value, data);
+}
+
+void jass_visit_values(jass_t *j, jassValueVisitor_t visit, void *data) {
+    if (!j || !visit) return;
+    jass_t *root = jass_root(j);
+    visit(currenttimer, data);
+    jass_visit_dict(root->globals, visit, data);
+    jass_visit_state(root, visit, data);
+    /* Yielded callbacks still own their locals, arguments and expired timer. */
+    FOR_EACH_LIST(jasscoroutine_t, co, root->coroutines) {
+        if (co->done || !co->state) continue;
+        jass_visit_state(co->state, visit, data);
+        FOR_EACH_LIST(jassCoroutineframe_t, frame, co->frames)
+            jass_visit_dict(frame->locals, visit, data);
+    }
+}
+
 bool jass_context_references_entity(jass_t *j, edict_t const *ent) {
     jass_t *root;
 
@@ -433,6 +466,29 @@ bool jass_context_references_entity(jass_t *j, edict_t const *ent) {
     }
     return false;
 }
+/* PICKUP and USE conditions may have both run before the first pickup
+ * action resumes. If that pickup explicitly removed its own powerup,
+ * later actions must not start with a dead GetManipulatedItem handle.
+ * Only touch the still-pending suffix for this exact (picker, item).
+ * Leave already-running/sleeping callbacks, trigger counters and the
+ * scheduler links alone. Normal jass_runevents cleanup owns the nodes. */
+void jass_cancel_pending_powerup_uses(jass_t *j, edict_t const *item) {
+    if (!j || !item) return;
+    jasscoroutine_t *active = jass_root(j)->current_coroutine;
+    if (!active || !active->state) return;
+    jassContext_t const *pickup = &active->state->context;
+    if (!pickup->unit || pickup->source != item ||
+        (pickup->eventType != EVENT_PLAYER_UNIT_PICKUP_ITEM &&
+         pickup->eventType != EVENT_UNIT_PICKUP_ITEM)) return;
+    for (jasscoroutine_t *co = active->next; co; co = co->next) {
+        if (co->done || co->yielded || !co->state) continue;
+        jassContext_t const *use = &co->state->context;
+        if (use->source == item && use->unit == pickup->unit &&
+            (use->eventType == EVENT_PLAYER_UNIT_USE_ITEM ||
+             use->eventType == EVENT_UNIT_USE_ITEM)) co->done = true;
+    }
+}
+
 void jass_haltevents(jass_t *j)    { jass_root(j)->halt_events = true; }
 
 /* =========================================================================
@@ -800,10 +856,18 @@ static bool jass_coroutine_callstatement(jass_t *j, jasscoroutine_t *co, token_t
     return true;
 }
 
+/* In a one-viewer simulation local expressions have a single value.
+ * Running each local branch for every slot overwrites variables used by
+ * later script statements (e.g. a per-player visibility scale). */
+static bool jass_fanout_local(token_t const *token) {
+    if (currentplayer || !uses_localplayer(token)) return false;
+    return !jass_host.SingleViewer || !jass_host.SingleViewer();
+}
+
 static bool jass_coroutine_runlocalplayerif(jass_t *j, jasscoroutine_t *co, token_t const *token) {
     player_t *previous_player;
 
-    if (!uses_localplayer(token->condition) || currentplayer) {
+    if (!jass_fanout_local(token->condition)) {
         return false;
     }
 
@@ -1144,6 +1208,9 @@ static bool jass_evaluatetriggercontext(jass_t *j, jassTriggerContextParams_t co
     player_t *player = params->event_player ? params->event_player : jass_eventplayer(params->unit);
     jass_t *tmp_state = jass_alloc(sizeof(*tmp_state));
     if (!tmp_state) return false;
+    /* Count a dispatch once, before an action or condition can inspect it.
+     * An evaluation that rejects the event must not also count as execution. */
+    params->trigger->eval_count++;
     FOR_EACH_LIST(gTriggerCondition_t, cond, params->trigger->conditions) {
         memcpy(tmp_state, j, sizeof(struct jass_s));
         memset(tmp_state->stack, 0, sizeof(tmp_state->stack));
@@ -1153,6 +1220,7 @@ static bool jass_evaluatetriggercontext(jass_t *j, jassTriggerContextParams_t co
         tmp_state->context.source = params->source;
         tmp_state->context.soldUnit = params->sold_unit;
         tmp_state->context.soldUnitSpawnTime = params->sold_unit_spawn_time;
+        tmp_state->context.eventDamage = params->damage;
         tmp_state->context.eventValue = params->value;
         tmp_state->context.eventType = params->event_type;
         tmp_state->context.dialog_id = params->dialog_id;
@@ -1293,6 +1361,7 @@ static void jass_executetriggercontext(jass_t *j, jassTriggerContextParams_t con
     if (!params->trigger) {
         return;
     }
+    params->trigger->exec_count++;
     FOR_EACH_LIST(gTriggerAction_t, action, params->trigger->actions) {
         player_t *player = params->event_player ? params->event_player : jass_eventplayer(params->unit);
         jasscoroutine_t *co = jass_startcoroutine(j, &MAKE(jassContext_t,
@@ -1302,6 +1371,7 @@ static void jass_executetriggercontext(jass_t *j, jassTriggerContextParams_t con
                                   .source = params->source,
                                   .soldUnit = params->sold_unit,
                                   .soldUnitSpawnTime = params->sold_unit_spawn_time,
+                                  .eventDamage = params->damage,
                                   .eventValue = params->value,
                                   .eventType = params->event_type,
                                   .dialog_id = params->dialog_id,
@@ -1352,7 +1422,12 @@ static bool jass_calltriggercontext(jass_t *j, jassTriggerContextParams_t const 
         return false;
     if (!jass_evaluatetriggercontext(j, params))
         return false;
-    jass_executetriggercontext(j, params, false);
+    /* Only start the actions for this damage notification. The calling
+     * script must see the result of a nested hit before UnitDamageTarget
+     * returns; yielded actions stay in the ordinary coroutine scheduler. */
+    bool const immediate = params->event_type == EVENT_UNIT_DAMAGED ||
+                           params->event_type == EVENT_PLAYER_UNIT_DAMAGED;
+    jass_executetriggercontext(j, params, immediate);
     return true;
 }
 
@@ -1369,6 +1444,7 @@ bool jass_calltriggerevent(jass_t *j, trigger_t *trigger, gameEvent_t const *eve
     if (!event) return false;
     return jass_calltriggercontext(j, &(jassTriggerContextParams_t){
         .trigger = trigger, .unit = event->edict, .source = event->source, .value = event->value,
+        .damage = event->damage,
         .event_type = (int32_t)event->type,
         .dialog_id = event->dialog_id, .dialog_button_id = event->button_id,
         .event_player = event->dialog_player
@@ -1736,7 +1812,6 @@ uint32_t jass_pushstringlen(jass_t *j, cstring_t value, uint32_t len) {
     JASS_ADD_STACK(j, var, jasstype_string);
     jass_store_value(var, value, len+1);
     ((string_t)var->value)[len] = '\0';
-    removeDoubleBackslashes(var->value);
     return 1;
 }
 
@@ -1834,6 +1909,36 @@ jassFunc_t const *jass_checkcode(jass_t *j, int index) {
     return var->value;
 }
 
+handle_t jass_retainownedhandle(jass_t *j, int index) {
+    jassVar_t const *var = jass_stackvalue(j, index);
+    if (!var || !var->value || !var->ref || var->ref->invalid ||
+        !var->ref->size || !var->ref->id) return NULL;
+    var->ref->refs++;
+    return var->ref;
+}
+
+void jass_releaseownedhandle(handle_t reference, handle_t value) {
+    jassref_t *ref = reference;
+    if (!ref) return;
+    /* refs counts aliases other than the last owner, as in jass_setnull. */
+    if (ref->refs) ref->refs--;
+    else {
+        jass_free(value);
+        jass_free(ref);
+    }
+}
+
+uint32_t jass_pushownedalias(jass_t *j, handle_t reference, handle_t value, cstring_t type) {
+    jassref_t *ref = reference;
+    if (!ref || ref->invalid || !value) return jass_pushnullhandle(j, type);
+    JASS_ADD_STACK(j, var, jasstype_handle);
+    var->type = find_type(j, type);
+    var->value = value;
+    var->ref = ref;
+    ref->refs++;
+    return 1;
+}
+
 void jass_invalidateownedhandle(jass_t *j, int index, cstring_t type) {
     jassVar_t *var = jass_stackvalue(j, index);
     jassType_t const *expected = find_type(j, type);
@@ -1886,7 +1991,9 @@ uint32_t VM_EvalReal(jass_t *j, token_t const *token) {
 }
 
 uint32_t VM_EvalString(jass_t *j, token_t const *token) {
-    return jass_pushstring(j, token->primary);
+    uint32_t const count = jass_pushstring(j, token->primary);
+    decode_string_literal(jass_topvalue(j)->value, (token->flags & TF_JASS_NEWLINE) != 0);
+    return count;
 }
 
 uint32_t VM_EvalBoolean(jass_t *j, token_t const *token) {
@@ -1939,6 +2046,18 @@ uint32_t VM_EvalArrayAccess(jass_t *j, token_t const *token) {
         uint32_t nested_index = jass_popinteger(j);
         item = item ? find_array_value((jassVar_t *)item, nested_index) : NULL;
         token = token->body;
+    }
+    /* A sparse numeric or boolean array has a value even when the cell
+     * has never been assigned. A typed NULL happens to coerce to 0 in
+     * arithmetic, but does not compare equal to 0. Do not allocate a cell
+     * on read or change the NULL semantics of handle/code/string arrays. */
+    if (!item && var->type) {
+        switch (jass_getvarbasetype(var)) {
+            case jasstype_integer: return jass_pushinteger(j, 0);
+            case jasstype_real: return jass_pushnumber(j, 0.0f);
+            case jasstype_boolean: return jass_pushboolean(j, false);
+            default: break;
+        }
     }
     jass_pushvalue(j, item ? item : &null_value);
     return 1;
@@ -2162,7 +2281,7 @@ bool uses_localplayer(token_t const *token) {
 }
 
 TOKENFUNC(IF) {
-    if (token->condition && uses_localplayer(token->condition)) {
+    if (jass_fanout_local(token->condition)) {
         FOR_LOOP(i, MAX_PLAYERS) {
             currentplayer = jass_getplayerbyindex(i);
             jass_dotoken(j, token->condition);
@@ -2253,7 +2372,7 @@ TOKENFUNC(FUNCTION) {
 TOKENFUNC(CALL) {
     /* Blizzard's melee reveal timer passes GetLocalPlayer() directly, outside an IF.
      * Evaluate the whole call per player; a null selector used to reach the text native. */
-    if (!currentplayer && uses_localplayer(token)) {
+    if (jass_fanout_local(token)) {
         FOR_LOOP(i, MAX_PLAYERS) {
             currentplayer = jass_getplayerbyindex(i);
             jass_discard(j, jass_dotoken(j, token));
@@ -2567,7 +2686,10 @@ static uint32_t jass_snapshot_hashstr(uint32_t hash, cstring_t text) {
 static uint32_t jass_snapshot_hashtokens(uint32_t hash, token_t const *token) {
     FOR_EACH_LIST(token_t const, item, token) {
         hash = jass_snapshot_hashbytes(hash, &item->type, sizeof(item->type));
-        hash = jass_snapshot_hashbytes(hash, &item->flags, sizeof(item->flags));
+        /* The newline hint is derived from the original spelling, hashed below.
+         * It is not a source flag and must not invalidate same-script saves. */
+        uint32_t const source_flags = item->type == TT_STRING ? item->flags & ~TF_JASS_NEWLINE : item->flags;
+        hash = jass_snapshot_hashbytes(hash, &source_flags, sizeof(source_flags));
         hash = jass_snapshot_hashstr(hash, item->primary);
         hash = jass_snapshot_hashstr(hash, item->secondary);
         hash = jass_snapshot_hashtokens(hash, item->init);
@@ -2945,6 +3067,7 @@ static bool jass_snapshot_writecontext(jassSnapshot_t *snapshot, jassContext_t c
     };
     if (!jass_snapshot_writestr(snapshot, jass_functionname(context->func)) ||
         !jass_snapshot_io(snapshot, (void *)&context->eventValue, sizeof(context->eventValue)) ||
+        !jass_snapshot_io(snapshot, (void *)&context->eventDamage, sizeof(context->eventDamage)) ||
         !jass_snapshot_io(snapshot, (void *)&context->eventType, sizeof(context->eventType)) ||
         !jass_snapshot_io(snapshot, (void *)&context->soldUnitSpawnTime, sizeof(context->soldUnitSpawnTime)) ||
         !jass_snapshot_io(snapshot, (void *)&context->dialog_id, sizeof(context->dialog_id)) ||
@@ -2975,6 +3098,7 @@ static bool jass_snapshot_readcontext(jass_t *j, jassSnapshot_t *snapshot, jassC
     SAFE_DELETE(func, jass_free);
     if (has_func && !context->func) return false;
     if (!jass_snapshot_io(snapshot, &context->eventValue, sizeof(context->eventValue)) ||
+        !jass_snapshot_io(snapshot, &context->eventDamage, sizeof(context->eventDamage)) ||
         !jass_snapshot_io(snapshot, &context->eventType, sizeof(context->eventType)) ||
         !jass_snapshot_io(snapshot, &context->soldUnitSpawnTime, sizeof(context->soldUnitSpawnTime)) ||
         !jass_snapshot_io(snapshot, &context->dialog_id, sizeof(context->dialog_id)) ||

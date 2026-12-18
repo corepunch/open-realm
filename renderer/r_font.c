@@ -218,24 +218,17 @@ float R_GetFontHeight(font_t *font) {
     return FONT_SCALE * INV_SCALE_Y(font->height) * R_FontScale();
 }
 
-bool will_word_fit(cstring_t text, float width, font_t const *font, float scale) {
-    cstring_t p = text;
-    for (; *p && !isspace(*p) && *p != '|';) {
+/* A separator belongs between words, not to the word being measured. */
+static bool will_word_fit(cstring_t p, float width, font_t const *font, float scale) {
+    while (*p && !isspace((unsigned char)*p) && *p != '|' && *p != '<') {
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
         width -= INV_SCALE_X(g->xadvance) * scale;
+        if (!R_TextFitsWidth(width)) return false;
     }
-    for (; *p && isspace(*p) && *p != '\n';) {
-        unsigned codepoint;
-        p = utf8_to_codepoint(p, &codepoint);
-        glyphSet_t *set = R_GetGlyphSet((font_t *)font, codepoint);
-        stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
-        width -= INV_SCALE_X(g->xadvance) * scale;
-    }
-    /* Measurement and drawing subtract the same advances in different orders; tolerate sub-pixel residue. */
-    return R_TextFitsWidth(width);
+    return true;
 }
 
 static vec2_t get_position(drawText_t const *arg) {
@@ -344,11 +337,16 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
         pos = R_SnapTextAnchor(pos);
     }
     color32_t color = arg->color;
+    bool const fixed_color = (arg->flags & DRAW_TEXT_FIXED_COLOR) != 0;
     vec2_t cursor = pos;
-    float const font_scale = R_FontScale();
+    /* Ordinary lineHeight changes only row advance. Uniform text fitting
+     * also scales ink, advances, inline icons and the final line box. */
+    float const spacing = arg->lineHeight > 0.0f ? arg->lineHeight : 1.0f;
+    float const fit = (arg->flags & DRAW_TEXT_SCALE_GLYPHS) ? spacing : 1.0f;
+    float const font_scale = R_FontScale() * fit;
     vec2_t linesize = MAKE(vec2_t, 0.5f * arg->font->size / UI_FONT_COORD_SCALE * font_scale, 0.5f * arg->font->size / UI_FONT_COORD_SCALE * UI_PIXEL_ASPECT * font_scale);
-    float line_height = R_GetFontHeight((font_t *)arg->font);
-    float line_advance = line_height * (arg->lineHeight > 0 ? arg->lineHeight : 1.0f);
+    float const line_height = R_GetFontHeight((font_t *)arg->font);
+    float const line_advance = line_height * spacing;
     float max_cursor_x = pos.x;
     float min_cursor_y = pos.y;
     float max_cursor_y = pos.y;
@@ -360,8 +358,10 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
         batch = ri.MemAlloc(sizeof(*batch));
         memset(batch, 0, sizeof(*batch));
     }
+    bool word_start = true;
     for (cstring_t p = arg->text; *p;) {
         if (*p == '\n') {
+            word_start = true;
             cursor.x = pos.x;
             cursor.y += line_advance;
             max_cursor_y = MAX(max_cursor_y, cursor.y);
@@ -369,7 +369,7 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
             continue;
         }
         if (!strncmp(p, "|n", 2) || !strncmp(p, "|N", 2)) {
-        // next_line:
+            word_start = true;
             cursor.x = pos.x;
             cursor.y += line_advance;
             max_cursor_y = MAX(max_cursor_y, cursor.y);
@@ -402,34 +402,49 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
                     cursor.x += linesize.x;
                     break;
             }
+            word_start = true;
             p = end + 1;
             continue;;
         }
         if (!strncmp(p, "|r", 2) || !strncmp(p, "|R", 2)) {
-            color = arg->color;
+            if (!fixed_color) color = arg->color;
             p += 2;
             continue;
         }
         if (!strncmp(p, "|c", 2) || !strncmp(p, "|C", 2)) {
-            color32_t c;
-            sscanf(p+2, "%08x", (uint32_t *)&c);
-            /* Maps write |c00rrggbb everywhere; the game ignores this alpha, so it must not hide the text. */
-            color.a = c.a ? c.a : color.a;
-            color.b = c.r;
-            color.g = c.g;
-            color.r = c.b;
+            if (!fixed_color) {
+                color32_t c;
+                sscanf(p+2, "%08x", (uint32_t *)&c);
+                /* Maps write |c00rrggbb everywhere; the game ignores this alpha, so it must not hide the text. */
+                color.a = c.a ? c.a : color.a;
+                color.b = c.r;
+                color.g = c.g;
+                color.r = c.b;
+            }
             p += 10;
             continue;
         }
-        if ((arg->flags & DRAW_WORD_WRAP) && cursor.x > pos.x && !will_word_fit(p, arg->textWidth - (cursor.x - pos.x), arg->font, font_scale)) {
-            cursor.x = pos.x;
-            cursor.y += line_advance;
-            max_cursor_y = MAX(max_cursor_y, cursor.y);
-        }
+        cstring_t const token = p;
         unsigned codepoint;
         p = utf8_to_codepoint(p, &codepoint);
         glyphSet_t *set = R_GetGlyphSet((font_t *)arg->font, codepoint);
         stbtt_bakedchar *g = &set->glyphs[codepoint & 0xff];
+        float const advance = INV_SCALE_X(g->xadvance) * font_scale;
+        if (arg->flags & DRAW_WORD_WRAP) {
+            bool const space = isspace((unsigned char)*token) != 0;
+            bool const check_word = word_start && !space;
+            float const remaining = arg->textWidth - (cursor.x - pos.x);
+            word_start = space;
+            /* Look ahead once per word. Overlong runs such as unspaced CJK
+             * then wrap by glyph advance, not by rechecking every suffix. */
+            if (cursor.x > pos.x && (!R_TextFitsWidth(remaining - advance) ||
+                (check_word && !will_word_fit(token, remaining, arg->font, font_scale)))) {
+                if (space) continue; /* Overflowing whitespace needs no row. */
+                cursor.x = pos.x;
+                cursor.y += line_advance;
+                max_cursor_y = MAX(max_cursor_y, cursor.y);
+            }
+        }
         if (draw) {
             float const w = set->image->width;
             float const h = set->image->height;
@@ -437,7 +452,7 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
             rect_t const screen = get_screenrect(&cursor, g, font_scale);
             add_text_glyph(batch, arg, set->image, &screen, &uv_rect, color);
         }
-        cursor.x += INV_SCALE_X(g->xadvance) * font_scale;
+        cursor.x += advance;
         max_cursor_x = MAX(max_cursor_x, cursor.x);
         max_cursor_y = MAX(max_cursor_y, cursor.y);
     }
@@ -447,7 +462,7 @@ static vec2_t process_text(drawText_t const *arg, bool draw) {
     }
     return MAKE(vec2_t,
                 max_cursor_x - pos.x,
-                (max_cursor_y - min_cursor_y) + R_GetFontHeight((font_t *)arg->font));
+                (max_cursor_y - min_cursor_y) + line_height * fit);
 }
 
 

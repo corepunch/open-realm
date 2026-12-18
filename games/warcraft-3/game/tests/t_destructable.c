@@ -1508,4 +1508,17 @@ TEST(wc3_destructable, orc07_gemstone_restores_named_bridge) {
     free_slk_rows(rows);
 }
 
+
+TEST(wc3_jungle, zero_scale_destructable_keeps_its_handle_but_not_a_visible_model) {
+    setup_test_world();
+    edict_t *dest = make_test_destructable(100.0f, 64.0f, 96.0f);
+    T_ASSERT(globals.CanSeeEntity(0, dest));
+    G_ActivateScriptedDestructable(dest, 64.0f, 96.0f, 1.5f, 0, 0.0f, 0);
+    T_ASSERT(dest->inuse && G_IsDestructable(dest));
+    T_ASSERT(!globals.CanSeeEntity(0, dest));
+    T_ASSERT(dest->health.value == 100.0f);
+    G_ActivateScriptedDestructable(dest, 64.0f, 96.0f, 1.5f, 0, 2.0f, 0);
+    T_ASSERT(globals.CanSeeEntity(0, dest));
+}
+
 #endif /* BZ_TESTS */

@@ -222,12 +222,28 @@ uint32_t DestroyTextTag(jass_t *j) {
     return 0;
 }
 
+/* Truncate only between complete UTF-8 characters and renderer escapes. */
+static void texttag_copy_text(texttag_t *tag, cstring_t src) {
+    if (strlcpy(tag->text, src, sizeof(tag->text)) < sizeof(tag->text)) return;
+    size_t end = sizeof(tag->text) - 1;
+    while (end && ((uint8_t)src[end] & 0xc0) == 0x80) end--;
+    tag->text[end] = '\0';
+
+    char *escape = strrchr(tag->text, '|');
+    if (!escape) return;
+    size_t const start = (size_t)(escape - tag->text);
+    char const command = src[start + 1];
+    if (((command == 'c' || command == 'C') && end - start < 10) ||
+        ((command == 'n' || command == 'N' || command == 'r' || command == 'R') && end - start < 2))
+        *escape = '\0';
+}
+
 uint32_t SetTextTagText(jass_t *j) {
     texttag_t *tag = jass_checkhandle(j, 1, "texttag");
     cstring_t text = jass_checkstring(j, 2);
     float height = jass_checknumber(j, 3);
     if (tag && tag->inuse) {
-        strlcpy(tag->text, G_LevelString(text ? text : ""), sizeof(tag->text));
+        texttag_copy_text(tag, G_LevelString(text ? text : ""));
         tag->height = height;
         tag->has_text = true;
         G_TextTagPresentation(tag, false);

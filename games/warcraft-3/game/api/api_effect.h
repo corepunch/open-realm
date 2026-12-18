@@ -73,6 +73,16 @@ uint32_t AddSpellEffectLoc(jass_t *j) {
     if (!abilityId || !where || !JassEffectType(j, 2, &type)) return jass_pushnullhandle(j, "effect");
     return JassPushEffect(j, G_SpawnAbilityEffectAtPoint(abilityId, type, 0, where, false));
 }
+uint32_t GetAbilityEffectById(jass_t *j) {
+    uint32_t ability = (uint32_t)jass_checkinteger(j, 1);
+    wc3EffectType_t type;
+    int32_t index = jass_checkinteger(j, 3);
+    if (!ability || index < 0 || !JassEffectType(j, 2, &type))
+        return jass_pushstring(j, "");
+    cstring_t effect = G_AbilityEffectArt(ability, type, (uint32_t)index);
+    return jass_pushstring(j, effect ? effect : "");
+}
+
 uint32_t AddSpellEffectById(jass_t *j) {
     uint32_t abilityId = (uint32_t)jass_checkinteger(j, 1);
     wc3EffectType_t type;

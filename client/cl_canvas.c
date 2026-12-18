@@ -91,5 +91,23 @@ void CL_CanvasWriteChrome(void) {
 
 uiCanvas_t const *CL_Canvas(void) { return &canvas.live; }
 
+#ifdef BZ_TESTS
+/* The dedicated test runner has no live window. Exercise the real
+ * pointer transform without sending a change to the renderer or server. */
+uiCanvas_t CL_TestSwapCanvas(uiCanvas_t next) {
+    uiCanvas_t const previous = canvas.live;
+    canvas.live = next;
+    return previous;
+}
+
+/* A dedicated client test has no SDL window. Set only its projection width;
+ * do not notify the renderer or alter input and connection state. */
+float CL_TestSwapCanvasWidth(float width) {
+    float const saved = canvas.live.scene.w;
+    canvas.live.scene.w = width;
+    return saved;
+}
+#endif
+
 /* Presentation class the server should currently author for; tests and diagnostics read it, gameplay never does. */
 UICANVASCLASS CL_CanvasSettledChrome(void) { return canvas.settled; }

@@ -773,12 +773,23 @@ static int32_t G_FindUnitStockEntry(edict_t *shop, uint32_t unit_id) {
     return -1;
 }
 
+/* Asud adds dynamic types alongside the profile's Sellunits. Both share
+ * the persisted records; the script's slot budget counts only added types.
+ * Match by rawcode, not position: map code can remove and re-add a type. */
+static bool G_ProfileSellsUnit(edict_t const *shop, uint32_t id) {
+    cstring_t units = shop->data.UnitProfile ? shop->data.UnitProfile->sellUnits : NULL;
+    if (!units) return false;
+    PARSE_LIST(units, name, parse_segment) {
+        if (strlen(name) == 4 && FS_SLKKey(name) == id) return true;
+    }
+    return false;
+}
+
 /* Warcraft's stock natives override the current/max stock immediately; the
  * unit type's authored stockRegen continues to own later replenishment. */
 bool G_AddUnitStock(edict_t *shop, uint32_t unit_id, int32_t current, int32_t maximum) {
     UnitBalance_t const *unit;
     int32_t index;
-    uint32_t limit;
 
     if (!shop || !shop->inuse || !G_ActorHasSkill(shop, "Asud")) return false;
     unit = G_UnitBalance(unit_id);
@@ -788,8 +799,13 @@ bool G_AddUnitStock(edict_t *shop, uint32_t unit_id, int32_t current, int32_t ma
     stock_t *wares = G_GetStock(shop); /* Initialization attaches the record for a shop without stock. */
     index = G_FindUnitStockEntry(shop, unit_id);
     if (index < 0) {
-        limit = MIN(wares->unit_slots, (uint32_t)MAX_SHOP_STOCK);
-        if (wares->unit_count >= limit) return false;
+        if (!wares->unit_slots || wares->unit_count >= MAX_SHOP_STOCK) return false;
+        if (wares->unit_count >= wares->unit_slots && !G_ProfileSellsUnit(shop, unit_id)) {
+            uint32_t dynamic = 0;
+            FOR_LOOP(i, wares->unit_count)
+                if (!G_ProfileSellsUnit(shop, wares->units[i].id)) dynamic++;
+            if (dynamic >= wares->unit_slots) return false;
+        }
         index = (int32_t)wares->unit_count++;
     }
 
@@ -909,6 +925,13 @@ uint8_t G_GetShopItemButtons(shopItemButtonsParams_t *params) {
 }
 
 
+/* SetPlayerUnitAvailableBJ(false) sets a zero type limit for this buyer.
+ * It must not consume a card cell or remove the offer for other buyers.
+ * Resource shortages, stock timers and positive limits are NOT hidden. */
+static bool G_ShopUnitUnavailable(gameClient_t *client, uint32_t id) {
+    return G_GetPlayerTechMaxAllowed(client, id) == 0 && !G_BuildAllEnabled();
+}
+
 uint8_t G_GetShopUnitButtons(shopItemButtonsParams_t *params) {
     gameClient_t *client = params ? params->client : NULL;
     edict_t *shop = params ? params->shop : NULL;
@@ -932,6 +955,7 @@ uint8_t G_GetShopUnitButtons(shopItemButtonsParams_t *params) {
         uint32_t now;
 
         if (count >= max_buttons) break;
+        if (G_ShopUnitUnavailable(client, wares->units[i].id)) continue;
         G_UpdateUnitStockEntry(shop, i);
         memcpy(code, &wares->units[i].id, 4);
         button = &buttons[count];
@@ -943,7 +967,7 @@ uint8_t G_GetShopUnitButtons(shopItemButtonsParams_t *params) {
 
         if (!patron) {
             G_DisableShopButton(button, "No eligible purchaser is nearby.");
-        } else if (unit && (unit->strength > 0 || unit->agility > 0 || unit->intelligence > 0) &&
+        } else if (G_BalanceIsHero(unit) &&
                    !G_HeroRecruitmentAllowed(client, wares->units[i].id,
                                              requirement_reason, sizeof(requirement_reason))) {
             G_DisableShopButton(button, requirement_reason);
@@ -1085,7 +1109,7 @@ bool G_ShopPurchaseUnit(edict_t *clent, edict_t *shop, uint32_t unit_id) {
     vec2_t exit_origin;
     float exit_angle;
 
-    if (!G_CanUseUnitShop(client, shop)) return false;
+    if (!G_CanUseUnitShop(client, shop) || G_ShopUnitUnavailable(client, unit_id)) return false;
     stock_index = G_FindShopUnitStock(shop, unit_id);
     if (stock_index < 0) return false;
     wares = G_GetStock(shop); /* The lookup initializes and attaches the stock record. */
@@ -1098,7 +1122,7 @@ bool G_ShopPurchaseUnit(edict_t *clent, edict_t *shop, uint32_t unit_id) {
     unit = G_UnitBalance(unit_id);
     ui = G_UnitUI(unit_id);
     if (!unit || unit->id != unit_id || !ui || !ui->modelFile || !*ui->modelFile) return false;
-    if ((unit->strength > 0 || unit->agility > 0 || unit->intelligence > 0)) {
+    if (G_BalanceIsHero(unit)) {
         char requirement_reason[128] = {0};
         if (!G_HeroRecruitmentAllowed(client, unit_id, requirement_reason, sizeof(requirement_reason))) {
             G_ShowCommandErrorText(clent, requirement_reason);
@@ -1150,7 +1174,7 @@ bool G_ShopPurchaseUnit(edict_t *clent, edict_t *shop, uint32_t unit_id) {
     G_RefreshResourceBar(clent);
     wares->units[stock_index].current--;
     G_StartUnitRestock(shop, (uint32_t)stock_index);
-    if (unit->strength <= 0 && unit->agility <= 0 && unit->intelligence <= 0)
+    if (!G_BalanceIsHero(unit))
         G_PlayerScoreMercenaryHired(client);
     G_InvalidateCommands(client);
     eventsolditem = NULL; /* Item-only callback context does not apply to unit sales. */

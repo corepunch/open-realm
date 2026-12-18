@@ -1,5 +1,22 @@
 # Warcraft III Save/Load
 
+## Alternate map icon and player handicap (native 160 / browser 20)
+
+The client record includes a per-viewer map icon path. Clear the transient
+image stat when saving and loading, validate the stored path, then register
+the asset against the reloaded map. New games start with no alternate path.
+Player handicap now starts at a multiplier of one, independent of XP.
+Older saves require their original build. Regression:
+wc3_save.alt_minimap_icon_rebinds_saved_asset_not_media_slot.
+
+## Text tag size (native 159 / browser 19)
+
+The serialized text tag now stores 128 rather than 96 bytes including NUL,
+matching the client message receiver. Both save formats require an exact
+version; native 158 and browser 18 are not migrated. Keep the previous build
+to load previous saves. The unrelated multiboard field remains unchanged.
+Regression: `wc3_save.texttag_full_payload_round_trips_and_rejects_short_format`.
+
 ## Channel follow-through save compatibility
 
 Native save version 145 (browser version 5) registers the Channel follow-through

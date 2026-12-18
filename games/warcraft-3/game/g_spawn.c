@@ -147,6 +147,7 @@ void G_InitJassHost(void) {
         .natives = jass_funcs,
         .rawcodes = jass_rawcodes,
         .GetPlayerByNumber = G_GetPlayerByNumber,
+        .SingleViewer = G_SingleViewer,
         .TimerCoroutineValid = G_TimerCoroutineValid,
         .SaveHandle = G_SaveJassHandle,
         .LoadHandle = G_LoadJassHandle,
@@ -379,12 +380,22 @@ TARGTYPE G_GetTargetType(cstring_t str) {
 void SP_monster_unit(edict_t *edict);
 void SP_monster_tree(edict_t *edict);
 
+/* An edict address and its public GetHandleId can be reused while script
+ * timers still hold references. Count allocations, not time: an entity can
+ * be created at time zero and not every entity sets a spawn timestamp. */
+static uint64_t edict_lifetimes[MAX_ENTITIES];
+
+uint64_t G_EdictLifetime(uint32_t slot) {
+    return edict_lifetimes[slot];
+}
+
 static void G_InitEdict(edict_t *e) {
     memset(e, 0, sizeof(edict_t));
     e->inuse = true;
     e->s.scale = 1;
     e->animation_speed = 1.0f;
     e->s.number = (int)(e - g_edicts);
+    ++edict_lifetimes[e->s.number];
     /*Issued-order state is kept outside edict_t for JASS/current-order
      *compatibility. Clear it whenever an edict slot begins a new lifetime so
      *recycled slots cannot inherit an old raw/JASS order. */
@@ -629,6 +640,7 @@ void SP_CallSpawn(edict_t *edict) {
     } else if (edict->data.UnitUI->modelFile) {
         SP_SpawnUnit(edict);
         SP_monster_unit(edict);
+        G_RefreshSpellBooks(edict);
     } else if (edict->data.ItemData->file) {
         SP_SpawnItem(edict);
     } else if (MAKEFOURCC('s', 'l', 'o', 'c') == edict->class_id) {
@@ -729,6 +741,7 @@ static void G_InitMapPlayer(edict_t *clent, mapInfo_t const *mapinfo, uint32_t p
     G_ClearPlayerAbilityAvailability(clent->client);
     memset(&clent->client->jass, 0, sizeof(clent->client->jass));
     memset(clent->client->tech, 0, sizeof(clent->client->tech));
+    memset(clent->client->alt_minimap_icon, 0, sizeof(clent->client->alt_minimap_icon));
     /* Score totals belong to the outgoing match, never the next loaded map. */
     memset(&clent->client->score, 0, sizeof(clent->client->score));
     memset(ps, 0, sizeof(player_t));
@@ -774,7 +787,9 @@ static void G_InitMapPlayer(edict_t *clent, mapInfo_t const *mapinfo, uint32_t p
     clent->client->jass.controller = G_MapControl(player);
     clent->client->jass.race_pref = G_RacePreference(player);
     clent->client->jass.race_selectable = true;
-    clent->client->jass.handicap = 100.0f;
+    /* The BJ wrapper converts percent to a native multiplier; 100 here
+     * scaled percentage life upgrades by a factor of one hundred. */
+    clent->client->jass.handicap = 1.0f;
     clent->client->jass.handicap_xp = 1.0f;
     /* Single-player retail displays the profile name for the local human
      * slot, rather than the W3I placeholder (often "Player 1"). JASS

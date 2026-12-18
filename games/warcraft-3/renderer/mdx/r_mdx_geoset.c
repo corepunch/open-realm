@@ -1,4 +1,5 @@
 #include "r_mdx.h"
+#include "../r_world_colors.h"
 #include "../w3m/r_war3map.h"
 #include "renderer/r_emit.h"
 #include "renderer/r_game.h"
@@ -591,9 +592,34 @@ bool MDLX_TraceModel(renderEntity_t const *ent, line3_t const *line, vec3_t *int
     return hit;
 }
 
+/* Only the replaceable team layers of the main world model participate.
+ * Keep the retained pose identity, ownership, fog, selection, tint and FX.
+ * Passive allies can carry RF_NEUTRAL as well as RF_ALLIED. */
+static uint32_t MDLX_WorldMaterialTeam(renderEntity_t const *entity) {
+    uint32_t const original = entity->team & TEAM_MASK;
+    uint32_t const flags = entity->flags;
+    uint32_t const viewer = tr.viewDef.player;
+    uint32_t slot;
+
+    if (tr.viewDef.game_variant != WC3_MINIMAP_ALLY_COLOR_WORLD ||
+        !r_wc3WorldColors.active ||
+        (tr.viewDef.rdflags & (RDF_NOWORLDMODEL | RDF_USE_ENTITY_CAMERA | RDF_UI_SPRITE)) ||
+        !entity->number || entity->attachment_entity || !(flags & RF_UNIT) ||
+        (flags & (RF_BUILDING | RF_PORTRAIT_LIGHTING | RF_HIDDEN)) ||
+        viewer >= PLAYER_NEUTRAL_AGGRESSIVE || entity->owner >= PLAYER_NEUTRAL_AGGRESSIVE)
+        return original;
+
+    if (entity->owner == viewer) slot = r_wc3WorldColors.player;
+    else if ((flags & RF_ALLIED) && !(flags & RF_HOSTILE)) slot = r_wc3WorldColors.ally;
+    else if ((flags & RF_HOSTILE) && !(flags & (RF_ALLIED | RF_NEUTRAL))) slot = r_wc3WorldColors.enemy;
+    else return original;
+    return slot < MAX_TEAMS ? slot : original;
+}
+
 static void MDLX_RenderGeosets(renderEntity_t const *entity,
                                mdxModel_t const *model)
 {
+    uint32_t const materialTeam = MDLX_WorldMaterialTeam(entity);
     bool forceUnshaded = (entity->flags & RF_NO_LIGHTING) != 0;
     texture_t const *skin = entity->skin;
     uint32_t skin_slot = entity->skin_slot;
@@ -628,7 +654,7 @@ static void MDLX_RenderGeosets(renderEntity_t const *entity,
         if (material) layerCount += material->num_layers;
         if (MDLX_RenderPhaseIncludesPass(tr.render_phase, false, translucent_instance) &&
             MDLX_MaterialHasPass(material, false)) {
-            MDLX_RenderGeoset(model, geoset, material, entity->team&TEAM_MASK, skin, skin_slot, forceUnshaded, entity->frame, &tint, false, -1);
+            MDLX_RenderGeoset(model, geoset, material, materialTeam, skin, skin_slot, forceUnshaded, entity->frame, &tint, false, -1);
         }
     }
 
@@ -647,7 +673,7 @@ static void MDLX_RenderGeosets(renderEntity_t const *entity,
             if (MDLX_IsGeosetVisible(model, geoset, entity->frame) &&
                 MDLX_MaterialHasPass(material, true))
             {
-                MDLX_RenderGeoset(model, geoset, material, entity->team&TEAM_MASK, skin, skin_slot, forceUnshaded, entity->frame, &tint, true, -1);
+                MDLX_RenderGeoset(model, geoset, material, materialTeam, skin, skin_slot, forceUnshaded, entity->frame, &tint, true, -1);
             }
         }
         MDLX_ResetGeosetState(forceUnshaded);
@@ -678,7 +704,7 @@ static void MDLX_RenderGeosets(renderEntity_t const *entity,
 
     FOR_LOOP(i, drawCount) {
         mdxGeoset_t const *geoset = drawOrder[i].geoset;
-        MDLX_RenderGeoset(model, geoset, drawOrder[i].material, entity->team&TEAM_MASK, skin, skin_slot, forceUnshaded, entity->frame, &tint, true, drawOrder[i].layer);
+        MDLX_RenderGeoset(model, geoset, drawOrder[i].material, materialTeam, skin, skin_slot, forceUnshaded, entity->frame, &tint, true, drawOrder[i].layer);
     }
 
     if (drawOrder != stackDrawOrder) {

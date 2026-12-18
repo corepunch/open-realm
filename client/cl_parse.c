@@ -17,6 +17,11 @@
 #include "sound/s_local.h"
 #include "ui_layout.h"
 
+bool CL_LocalTouchFocusFixed(void) {
+    return (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_FIXED_FOCUS) &&
+        cls.netchan.remote_address.type == NA_LOOPBACK && Cvar_Integer("cl_touch_orders", 0);
+}
+
 /* Keep predicted camera targets inside the loaded map. Scripted WC3 camera
  * rectangles stay server-side; the client does not get a per-player copy. */
 vec2_t CL_ClampCameraPosition(vec2_t position) {
@@ -567,6 +572,15 @@ void CL_ParsePlayerInfo(sizeBuf_t *msg) {
     if (cl.playerstate.client_ui_state != CLIENT_UI_GAME) {
         cl.camera_prediction.active = cl.camera_prediction.view = false;
         cl.camera_prediction.scrolling = false;
+    }
+    if (CL_LocalTouchFocusFixed()) {
+        /* Yield both interpolation endpoints immediately, including a focus
+         * predicted before the lock. Leave ordinary pan and lens ACKs alone. */
+        vec3_t *prior = &cl.viewDef.camerastate[1].origin;
+        cl.camera_prediction.active = cl.camera_prediction.scrolling = false;
+        if (prior->x != cl.playerstate.vieworigin.x || prior->y != cl.playerstate.vieworigin.y)
+            *prior = cl.playerstate.vieworigin;
+        CL_YieldManualFocus();
     }
     if (!cl.camera_prediction.scrolling &&
         cl.time - cl.camera_prediction.focus_ms > BZ_INPUT_MAX_MSEC)

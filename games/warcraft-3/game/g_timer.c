@@ -27,10 +27,64 @@ static timerdialog_t *VisibleTimerDialogForPlayer(uint32_t player_num, int32_t *
     return NULL;
 }
 
+static bool TimerSlotForValue(handle_t value, uint32_t *slot) {
+    uintptr_t const offset = (uintptr_t)value - (uintptr_t)level.timers;
+    if (offset >= sizeof(gtimer_t) * level.num_timers || offset % sizeof(gtimer_t)) return false;
+    *slot = (uint32_t)(offset / sizeof(gtimer_t));
+    return true;
+}
+
+bool G_JassTimerId(handle_t handle, uint32_t *id) {
+    uint32_t slot;
+    if (!TimerSlotForValue(handle, &slot)) return false;
+    if (id) *id = TIMER_HANDLE_ID_BASE + level.timers[slot].lifetime * MAX_TIMERS + slot;
+    return true;
+}
+
+static void KeepTimer(handle_t value, void *data) {
+    uint32_t slot;
+    if (TimerSlotForValue(value, &slot)) ((bool *)data)[slot] = true;
+}
+
+/* DestroyTimer stops work immediately but the JASS light handle is a raw
+ * address. Only release unreachable, explicitly destroyed timers, between
+ * frames, never inside a native or while a callback is executing. Paused,
+ * unstarted and expired one-shots remain restartable. */
+static void CollectTimers(void) {
+    if (level.free_timer_count || level.num_timers < MAX_TIMERS / 2 ||
+        !level.vm || jass_isrunning(level.vm)) return;
+    FOR_LOOP(i, MAX_PLAYERS)
+        if (level.bots[i].vm && jass_isrunning(level.bots[i].vm)) return;
+    bool keep[MAX_TIMERS] = { false };
+    jass_visit_values(level.vm, KeepTimer, keep);
+    FOR_LOOP(i, MAX_PLAYERS) jass_visit_values(level.bots[i].vm, KeepTimer, keep);
+    FOR_LOOP(i, MAX_HASHTABLES) {
+        hashtable_t const *table = &level.hashtables[i];
+        if (!table->inuse) continue;
+        FOR_LOOP(k, table->num_entries)
+            if (table->entries[k].type == HT_HANDLE) KeepTimer(table->entries[k].value.handle, keep);
+    }
+    FOR_LOOP(i, MAX_TIMERDIALOGS)
+        if (level.timer_dialogs[i].inuse) KeepTimer(level.timer_dialogs[i].timer, keep);
+    FOR_EACH_EVENT(event)
+        if (event->type == EVENT_GAME_TIMER_EXPIRED) KeepTimer(event->timer, keep);
+    for (uint32_t i = level.num_timers; i > 0; --i) {
+        gtimer_t const *timer = &level.timers[i - 1];
+        if (timer->destroyed && !keep[i - 1] && timer->lifetime < TIMER_MAX_LIFETIME)
+            level.free_timer_slots[level.free_timer_count++] = i - 1;
+    }
+}
+
 gtimer_t *G_AllocJassTimer(void) {
+    if (level.free_timer_count) {
+        gtimer_t *timer = &level.timers[level.free_timer_slots[--level.free_timer_count]];
+        *timer = (gtimer_t){ .lifetime = timer->lifetime + 1, .generation = timer->generation + 1 };
+        return timer;
+    }
     if (level.num_timers >= MAX_TIMERS) return NULL;
     gtimer_t *timer = &level.timers[level.num_timers++];
-    memset(timer, 0, sizeof(*timer)); return timer;
+    memset(timer, 0, sizeof(*timer));
+    return timer;
 }
 
 timerdialog_t *G_AllocTimerDialog(gtimer_t *timer) {
@@ -100,7 +154,7 @@ void G_FormatTimerDialogValue(gtimer_t const *timer, string_t out, size_t out_si
 uint32_t G_TimerRemaining(gtimer_t const *timer) { return timer ? timer->remaining : 0; }
 
 void G_TimerStart(gtimer_t *timer, uint32_t timeout, bool periodic, jassFunc_t const *handler) {
-    if (!timer) return;
+    if (!timer || timer->destroyed) return;
     timer->generation++;
     timer->handler = handler; timer->duration = timeout; timer->remaining = timeout;
     timer->periodic = periodic; timer->paused = false; timer->running = true;
@@ -122,8 +176,9 @@ void G_TimerResume(gtimer_t *timer) {
 }
 
 void G_TimerDestroy(gtimer_t *timer) {
-    if (!timer) return;
+    if (!timer || timer->destroyed) return;
     timer->generation++;
+    timer->destroyed = true;
     timer->running = false;
     timer->paused = true;
 }
@@ -170,23 +225,38 @@ void G_UpdateTimerDialogs(void) {
 
 /* Timer callbacks enter the same coroutine/event path as authored map triggers. */
 void G_RunTimers(void) {
+    CollectTimers();
     FOR_LOOP(i, level.num_timers) {
         gtimer_t *timer = &level.timers[i];
         if (!timer->running || timer->paused) continue;
         /* Countdown rather than a level.time deadline: a save carries no clock-absolute
          * state, so a loaded timer resumes with exactly the time it had left. */
-        timer->remaining = timer->remaining > FRAMETIME ? timer->remaining - FRAMETIME : 0;
-        if (timer->remaining) continue;
-        timer->remaining = timer->periodic ? timer->duration : 0;
+        if (timer->remaining > FRAMETIME) {
+            timer->remaining -= FRAMETIME;
+            continue;
+        }
+        /* Carry fractional-frame time into the next period. Count all
+         * elapsed positive periods, but never spin on a zero-time timer.
+         * Each queued callback retains the generation so an earlier
+         * callback can cancel the rest by pausing/restarting/destroying. */
+        uint32_t const overrun = FRAMETIME - timer->remaining;
+        uint32_t const generation = timer->generation;
+        uint32_t count = 1;
+        if (timer->periodic && timer->duration) {
+            count += overrun / timer->duration;
+            timer->remaining = timer->duration - overrun % timer->duration;
+        } else timer->remaining = 0;
         timer->running = timer->periodic;
-        if (timer->handler)
-            jass_startcoroutine(level.vm, &MAKE(jassContext_t,
-                .func = timer->handler, .timer = timer,
-                .timer_generation = timer->generation, .timer_pending = true));
-        jass_settimercontext(timer);
-        FOR_EACH_EVENT(event)
-            if (event->type == EVENT_GAME_TIMER_EXPIRED && event->timer == timer)
-                jass_calltriggerwithtimer(level.vm, event->trigger, timer);
-        jass_settimercontext(NULL);
+        for (uint32_t n = 0; n < count && timer->generation == generation; n++) {
+            if (timer->handler)
+                jass_startcoroutine(level.vm, &MAKE(jassContext_t,
+                    .func = timer->handler, .timer = timer,
+                    .timer_generation = timer->generation, .timer_pending = true));
+            jass_settimercontext(timer);
+            FOR_EACH_EVENT(event)
+                if (event->type == EVENT_GAME_TIMER_EXPIRED && event->timer == timer)
+                    jass_calltriggerwithtimer(level.vm, event->trigger, timer);
+            jass_settimercontext(NULL);
+        }
     }
 }

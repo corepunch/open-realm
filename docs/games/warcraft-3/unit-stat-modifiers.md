@@ -40,6 +40,12 @@ inputs, as `Bdef` is in `G_UnitArmorValue`. `G_TransformUnitType` snapshots and
 reapplies temporary armor, attack, health, and mana modifiers around the new
 unit-type bind; add coverage there when introducing another persistent ledger.
 
+The `skill_bonus_agi`, `skill_bonus_intel` and `skill_bonus_str` fields
+record only the portion of each aggregate Hero bonus contributed by
+attribute skill aliases. `S_SyncHeroAttributeSkills` reconciles that portion
+against owned ranks after changes, distinct from item add/remove. Do not
+replace the aggregate with the latest cast or reapply the total on load.
+
 ## Damage paths are intentionally distinct
 
 Status-owned modifier resolution visits the fixed status slots and their
@@ -85,10 +91,21 @@ and death. It does not apply weapon-type multipliers or armor.
   Mana Shield is a finite damage-to-mana conversion. Keep these as distinct
   mechanics, not generic numeric modifiers.
 
-JASS `UnitDamageTarget` currently accepts but does not model its attack type,
-damage type, and weapon type arguments; it calls `T_Damage` with the supplied
-amount. Preserve that limitation explicitly until typed JASS damage is
-implemented.
+JASS `UnitDamageTarget` enters `T_ScriptDamage`. The attack-type ordinal is
+translated to the internal type before applying the active defense matrix for
+NORMAL, ENHANCED and MAGIC damage; only NORMAL also applies numeric armor.
+Do not apply attack dice or attack procs a second time. Other damage classes
+retain the direct-amount fallback. Weapon type and attack/ranged flags are
+accepted, not independently modeled. This is not a complete type matrix.
+
+Primary and script hits run damage listeners with the fractional amount
+before life is committed; a nested script hit must finish its immediate
+listeners before the native returns. A local event prevents draining unrelated
+queued notifications. Check identity, death and invulnerability again after
+callbacks. Non-lethal queued effects still use queued events. Regression:
+`wc3_jungle.nested_script_damage_reports_armor_before_return_without_draining_events`
+and `wc3_jungle.script_damage_can_protect_a_lethal_target_before_commit`.
+See also [runtime contracts](custom-map-script-contracts.md#runtime-contracts-for-long-running-custom-scenarios).
 
 ## Change and test checklist
 

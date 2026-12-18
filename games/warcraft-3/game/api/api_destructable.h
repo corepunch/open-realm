@@ -123,6 +123,14 @@ uint32_t EnumDestructablesInRect(jass_t *j) {
     currentdestructable = previousdestructable;
     return 0;
 }
+uint32_t GetDestructableName(jass_t *j) {
+    edict_t *d = jass_checkhandle(j, 1, "destructable");
+    if (!d || !d->inuse) return jass_pushstring(j, "");
+    DestructableData_t const *row = G_DestructableData(d->class_id);
+    cstring_t name = row && row->id ? row->displayName : NULL;
+    return jass_pushstring(j, name && *name ? G_LevelString(name) : G_ObjectName(d->class_id));
+}
+
 uint32_t GetDestructableTypeId(jass_t *j) {
     edict_t *d = jass_checkhandle(j, 1, "destructable");
     return jass_pushinteger(j, d ? (int32_t)d->class_id : 0);

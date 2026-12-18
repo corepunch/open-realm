@@ -114,16 +114,17 @@ ability_t const *S_SpellAbilityForCode(uint32_t code) {
 }
 
 uint32_t S_SpellLevel(edict_t *caster, uint32_t code) {
-    if (!caster) {
-        return 1;
-    }
+    /* A learned rank wins when the same command is also granted. Do not
+     * take a sibling's rank merely because the two share a base ability. */
+    if (!caster) return 1;
     FOR_LOOP(i, caster->unit_state ? MAX_HERO_ABILITIES : 0) {
         heroability_t const *ha = caster->unit_state->ranks + i;
         if (ha->level && ha->code == code) {
             return ha->level;
         }
     }
-    return 1;
+    uint32_t const granted = G_UnitGrantedAbilityLevel(caster, code);
+    return granted ? granted : 1;
 }
 
 float S_SpellNumber(uint32_t code, abilityNumber_t field, uint32_t level) {
@@ -439,6 +440,20 @@ bool S_UnitInvulnerable(edict_t const *unit) {
            unit_hasstatusstate(unit, WC3_STATUS_STATE_INVULNERABLE);
 }
 
+/* Slow and Cripple are hostile by default, but a custom alias can
+ * explicitly target friends. The ordinary mask is still authoritative
+ * for movement type, immunity, visibility and relationship restrictions. */
+bool S_SpellAllowsDebuffTarget(uint32_t code, edict_t *caster, edict_t *target) {
+    abilityLevel_t const *row;
+    if (!caster || !target || M_IsDead(target) || !S_SpellAllowsTarget(code, caster, target)) return false;
+    if (S_SpellIsEnemy(caster, target)) return true;
+    row = G_AbilityLevel(code, S_SpellLevel(caster, code));
+    /* A stock enemy,neutral mask is not a friendly-cast permission. */
+    return row && S_SpellIsFriend(caster, target) &&
+           (S_SpellTargetHasToken(row->targs, "friend", NULL) ||
+            S_SpellTargetHasToken(row->targs, caster->s.player == target->s.player ? "player" : "ally", NULL));
+}
+
 bool S_SpellAllowsTarget(uint32_t code, edict_t *caster, edict_t *target) {
     /* Sentinel is a tree-target spell. Ordinary unit-target masks are not
      * authoritative for destructables (which have no unit relationship). */
@@ -525,7 +540,12 @@ bool S_SpellAllowsAreaTarget(uint32_t code, edict_t *caster, edict_t *target) {
      * require the target to be invulnerable. */
     if (S_UnitInvulnerable(target) && !S_SpellTargetHasToken(targets, "invu", "invulnerable"))
         return false;
-    structure = G_UnitIsStructure(target);
+    /* UnitData.targType may classify a mobile unit as a structure
+     * independently of isbldg. Keep the runtime override for uprooted
+     * Ancients and do not admit non-unit widgets via this category. */
+    structure = G_UnitIsStructure(target) ||
+        ((target->svflags & SVF_MONSTER) && target->targtype == TARG_STRUCTURE &&
+         G_UnitTargetType(target) == TARG_STRUCTURE);
     {
         bool const allows_hero = S_SpellTargetHasToken(targets, "hero", NULL);
         bool const allows_nonhero = S_SpellTargetHasToken(targets, "nonhero", "nonh");
@@ -546,9 +566,14 @@ bool S_SpellAllowsAreaTarget(uint32_t code, edict_t *caster, edict_t *target) {
         !(S_SpellTargetHasToken(targets, "ward", NULL) && target->targtype == TARG_WARD)) {
         return false;
     }
-    /* organic/mechanical are targtype tokens, not air/ground; TFT Cyclone authors organic. */
-    if (strstr(targets, "organic") && target->targtype == TARG_MECHANICAL) return false;
-    if (strstr(targets, "mechanical") && target->targtype != TARG_MECHANICAL) return false;
+    /* As with hero/nonhero, material choices are alternatives within one
+     * filter. Keep the existing organic = non-mechanical classification. */
+    {
+        bool const allows_organic = strstr(targets, "organic") != NULL;
+        bool const allows_mechanical = strstr(targets, "mechanical") != NULL;
+        if ((allows_organic || allows_mechanical) &&
+            (target->targtype == TARG_MECHANICAL ? !allows_mechanical : !allows_organic)) return false;
+    }
     if (strstr(targets, "friend") && S_SpellIsFriend(caster, target)) {
         return true;
     }
@@ -864,14 +889,55 @@ static bool spell_validate_point(spellPointValidateParams_t const *params) {
 
 static void spell_cancel_target_approaches(edict_t *caster, edict_t *except);
 
+/* A Channel alias can be entirely script-driven. Snapshot the target at
+ * entry into the new cast, not when its cursor opens or while approaching.
+ * One event per scope already fans out to all of its registered actions. */
+static void spell_publish_channel_cast(edict_t *caster, uint32_t code, spellTarget_t const *target) {
+    uint32_t const count = G_EventRegistryHighWater();
+    edict_t *owner = G_GetPlayerEntityByNumber(caster->s.player);
+    bool player_cast = false, unit_cast = false;
+
+    for (uint32_t i = 0; i < count && !(player_cast && unit_cast); ++i) {
+        event_t *event = &level.events.handlers[i];
+        if (!event->inuse || !event->trigger) continue;
+        if (event->type == EVENT_PLAYER_UNIT_SPELL_CAST && owner && event->subject == owner)
+            player_cast = true;
+        if (event->type == EVENT_UNIT_SPELL_CAST && event->subject == caster && G_EventSubjectIsCurrent(event))
+            unit_cast = true;
+    }
+    if (!player_cast && !unit_cast) return;
+
+    /* Keep both existing EFFECT slots. Do not publish a partial CAST set. */
+    uint32_t const needed = 2u + player_cast + unit_cast;
+    if (level.events.write - level.events.read > MAX_EVENT_QUEUE - needed) {
+        fprintf(stderr, "WC3 event queue pressure: skipping Channel CAST to preserve EFFECT (read=%u write=%u)\n",
+                level.events.read, level.events.write);
+        return;
+    }
+
+    gameEventPointParams_t params = MAKE(gameEventPointParams_t, .edict = caster,
+        .source = target->type == SPELL_TARGET_UNIT ? target->entity : NULL, .value = (int32_t)code,
+        .point = target->type == SPELL_TARGET_POINT ? &target->point : NULL);
+    if (player_cast) {
+        params.type = EVENT_PLAYER_UNIT_SPELL_CAST;
+        G_PublishEventWithPoint(&params);
+    }
+    if (unit_cast) {
+        params.type = EVENT_UNIT_SPELL_CAST;
+        G_PublishEventWithPoint(&params);
+    }
+}
+
 /* Start channel: lock caster in place and record the origin for movement-cancel. */
-static void spell_begin_channel(edict_t *caster, uint32_t code) {
+static void spell_begin_channel(edict_t *caster, abilityitem_t const *item, spellTarget_t const *target) {
     channel_t *cast;
     if (caster->stand) caster->stand(caster);
     cast = G_AddChannel(caster);
     cast->serial++;
-    cast->code = code;
+    cast->code = item->code;
     cast->origin = caster->s.origin2;
+    if (item->ability->proc == CAbilityChannel)
+        spell_publish_channel_cast(caster, item->code, target);
 }
 
 /* Pre-execute common work: spend mana, start cooldown, then Mana Flare probes. */
@@ -973,7 +1039,7 @@ static bool spell_execute_unit_target(spellUnitTargetParams_t const *params, edi
     bool const blocked = !S_SpellShieldImpactDeferred(params->code) &&
         S_TryBlockSpellShield(params->caster, params->code, params->target);
     if (!blocked && (params->spell->flags & AB_CHANNEL))
-        spell_begin_channel(params->caster, params->code);
+        spell_begin_channel(params->caster, &item, &st);
     if (!blocked) spell_publish_effect(params->caster, params->code, st);
     bool const executed = blocked || S_AbilityMessage(params->caster, A_EXECUTE, &call);
     if (executed && params->source_item) G_CompleteItemUse(params->caster, params->source_item);
@@ -1000,7 +1066,7 @@ static bool spell_execute_point_target(edict_t *clent, edict_t *caster, uint32_t
 
     spell_commit(caster, code, level, active_approach, source_item);
     if (spell->flags & AB_CHANNEL)
-        spell_begin_channel(caster, code);
+        spell_begin_channel(caster, &item, &st);
     spell_publish_effect(caster, code, st);
     bool const executed = S_AbilityMessage(caster, A_EXECUTE, &call);
     if (executed && source_item) {
@@ -1455,7 +1521,7 @@ static void spell_no_target_execute(edict_t *clent) {
      * the rider has been created successfully. */
     if (spell->proc != CAbilityCoupleInstant)
         spell_commit(caster, code, level, NULL, source_item);
-    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, code);
+    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, &item, &st);
     spell_publish_effect(caster, code, st);
     if (spell_message(caster, A_EXECUTE, &item, &st) && source_item)
         G_CompleteItemUse(caster, source_item);
@@ -1516,7 +1582,7 @@ bool S_CastNoTargetSpell(edict_t *caster, uint32_t code) {
 
     spell_commit(caster, code, level, NULL, NULL);
     if (spell->flags & AB_CHANNEL) {
-        spell_begin_channel(caster, code);
+        spell_begin_channel(caster, &item, &target);
     }
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
@@ -1545,7 +1611,7 @@ bool S_CastPointTargetSpell(edict_t *caster, uint32_t code, vec2_t const *point)
     if (!spell_message(caster, A_VALIDATE, &item, &target)) return false;
 
     spell_commit(caster, code, level, NULL, NULL);
-    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, code);
+    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, &item, &target);
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
     return true;
@@ -1572,7 +1638,7 @@ bool S_CastUnitTargetSpell(edict_t *caster, uint32_t code, edict_t *unit) {
 
     spell_commit(caster, code, level, NULL, NULL);
     if (!S_SpellShieldImpactDeferred(code) && S_TryBlockSpellShield(caster, code, unit)) return true;
-    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, code);
+    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, &item, &target);
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
     return true;
@@ -1833,7 +1899,16 @@ static void status_apply_authored_modifiers(heroabilitystatus_t *slot, uint32_t 
     case MAKEFOURCC('B','U','f','a'):
     case MAKEFOURCC('B','H','t','c'): case MAKEFOURCC('B','N','d','h'): case MAKEFOURCC('B','N','h','t'):
         break;
-    default: return;
+    default:
+        /* A Slow variant can publish its own marker. The stock Bslo
+         * movement factor is read separately by S_HumanMoveFactor; it
+         * must not be applied a second time here. For a different marker
+         * retain both values on the status after a temporary cast. */
+        if (ability && G_AbilityCode(ability) == MAKEFOURCC('A','s','l','o')) {
+            status_authored_modifier(slot, WC3_STATUS_MOD_MOVE_SPEED_PERCENT, -S_SpellData(ability, rank, 1));
+            status_authored_modifier(slot, WC3_STATUS_MOD_ATTACK_SPEED_PERCENT, -S_SpellData(ability, rank, 2));
+        }
+        return;
     }
     /* Unknown/custom statuses own their descriptors: never erase them. */
     switch (slot->code) {
@@ -1898,7 +1973,8 @@ static void status_apply_authored_modifiers(heroabilitystatus_t *slot, uint32_t 
         status_authored_modifier(slot, WC3_STATUS_MOD_ATTACK_DAMAGE_PERCENT, S_SpellData(ability, rank, 1));
         break;
     case MAKEFOURCC('B','f','a','e'):
-        ability = MAKEFOURCC('A','f','a','e');
+        /* Shared Bfae does not imply the same DataA for every Faerie Fire caster. */
+        if (!ability) ability = MAKEFOURCC('A','f','a','e');
         status_authored_modifier(slot, WC3_STATUS_MOD_ARMOR_FLAT, -S_SpellData(ability, rank, 1));
         break;
     case MAKEFOURCC('B','H','t','c'):

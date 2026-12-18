@@ -85,6 +85,11 @@ are combined before the shared speed multiplier; other ability bonuses retain
 their existing consumers. Retail stacking and rounding still need parity
 verification.
 
+Faerie Fire's `Bfae` reads the armor reduction from the applying ability's
+ranked `DataA`, including `ACff` and `Afa2`. Only a status without an
+originating ability reads `Afae`. Refreshing replaces the prior reduction;
+dispel or expiry removes it. See `wc3_spell.faerie_fire_*`.
+
 ## Shared periodic deadline consumption
 
 Poison Attack, Disease Cloud, and Entangling Roots consume one-second pulses

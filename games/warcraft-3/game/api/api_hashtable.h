@@ -74,6 +74,7 @@ static uint32_t hashtable_handle_id(handle_t h) {
     uint32_t slot, generation;
     if (!h) return 0;
     if (hashtable_is_edict(h, &id)) return id;
+    if (G_JassTimerId(h, &id)) return id;
     if (G_HashtableIndex(h, &id)) return HASHTABLE_HANDLE_ID_BASE + 0x3000u + id;
     FOR_LOOP(i, game.max_clients)
         if (h == &game.clients[i].ps) return HASHTABLE_HANDLE_ID_BASE + (uint32_t)i;
@@ -116,6 +117,8 @@ static hashtableEntry_t *hashtable_ensure(hashtable_t *table, int32_t parent, in
 
 static void hashtable_remove_at(hashtable_t *table, uint32_t index) {
     if (!table || index >= table->num_entries) return;
+    hashtableEntry_t *entry = table->entries + index;
+    if (entry->owned_ref) jass_releaseownedhandle(entry->owned_ref, entry->value.handle);
     table->entries[index] = table->entries[table->num_entries - 1];
     table->num_entries--;
 }
@@ -132,12 +135,22 @@ static void hashtable_remove(hashtable_t *table, int32_t parent, int32_t child, 
     }
 }
 
-static handle_t hashtable_live_handle(handle_t h) {
+static handle_t hashtable_live_handle(jass_t *j, hashtableEntry_t const *e, cstring_t type) {
+    handle_t h = e->value.handle;
     uint32_t id;
     if (!h) return NULL;
     if (hashtable_is_edict(h, &id)) {
         edict_t *ent = (edict_t *)h;
-        if (!ent->inuse || G_IsDeferredFree(ent)) return NULL;
+        if (!ent->inuse || e->edict_lifetime != G_EdictLifetime(id)) return NULL;
+        if (G_IsDeferredFree(ent)) {
+            /* A sale action can consume the unit and then look up its name.
+             * Match GetSoldUnit only within that sale context, never for a
+             * different handle kind, unrelated removal or recycled slot. */
+            jassContext_t const *context = jass_getcontext(j);
+            if (strcmp(type, "unit") || strcmp(e->handle_type, "unit") ||
+                !context || context->soldUnit != ent ||
+                context->soldUnitSpawnTime != ent->spawn_time) return NULL;
+        }
         return h;
     }
     if (G_JassGroupIndex(h, &id) && !G_JassGroupValid(h)) return NULL;
@@ -191,12 +204,18 @@ uint32_t SaveStr(jass_t *j) {
     return jass_pushboolean(j, true);
 }
 
-static bool hashtable_save_handle(hashtable_t *table, int32_t parent, int32_t child, handle_t value, cstring_t type) {
+static bool hashtable_save_handle(jass_t *j, hashtable_t *table, int32_t parent, int32_t child, handle_t value, cstring_t type) {
     hashtableEntry_t *e;
     if (!table || !value || !type) return false;
     e = hashtable_ensure(table, parent, child, HT_HANDLE);
     if (!e) return false;
+    /* Retain first: the replacement can be the very same saved value. */
+    handle_t ref = jass_retainownedhandle(j, 4);
+    if (e->owned_ref) jass_releaseownedhandle(e->owned_ref, e->value.handle);
+    e->owned_ref = ref;
     e->value.handle = value;
+    uint32_t slot;
+    e->edict_lifetime = hashtable_is_edict(value, &slot) ? G_EdictLifetime(slot) : 0;
     snprintf(e->handle_type, sizeof(e->handle_type), "%s", type);
     return true;
 }
@@ -269,11 +288,7 @@ uint32_t RemoveSavedHandle(jass_t *j) {
 
 uint32_t FlushParentHashtable(jass_t *j) {
     hashtable_t *table = jass_checkhandle(j, 1, "hashtable");
-    if (table && table->inuse) {
-        if (table->entries) gi.MemFree(table->entries);
-        table->entries = NULL;
-        table->num_entries = table->capacity = 0;
-    }
+    if (table && table->inuse) G_ClearHashtableEntries(table);
     return 0;
 }
 
@@ -291,14 +306,18 @@ uint32_t FlushChildHashtable(jass_t *j) {
 
 #define HT_SAVE_HANDLE(Name, Type) \
 uint32_t Save##Name##Handle(jass_t *j) { \
-    return jass_pushboolean(j, hashtable_save_handle(jass_checkhandle(j, 1, "hashtable"), \
+    return jass_pushboolean(j, hashtable_save_handle(j, jass_checkhandle(j, 1, "hashtable"), \
         jass_checkinteger(j, 2), jass_checkinteger(j, 3), jass_checkhandle(j, 4, Type), Type)); \
 }
 #define HT_LOAD_HANDLE(Name, Type) \
 uint32_t Load##Name##Handle(jass_t *j) { \
     hashtableEntry_t *e = hashtable_find(jass_checkhandle(j, 1, "hashtable"), \
         jass_checkinteger(j, 2), jass_checkinteger(j, 3), HT_HANDLE); \
-    handle_t value = e ? hashtable_live_handle(e->value.handle) : NULL; \
+    if (e && e->owned_ref) { \
+        if (strcmp(e->handle_type, Type)) return jass_pushnullhandle(j, Type); \
+        return jass_pushownedalias(j, e->owned_ref, e->value.handle, Type); \
+    } \
+    handle_t value = e ? hashtable_live_handle(j, e, Type) : NULL; \
     return value ? jass_pushlighthandle(j, value, Type) : jass_pushnullhandle(j, Type); \
 }
 

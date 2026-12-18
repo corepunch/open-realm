@@ -175,6 +175,11 @@ void SP_SpawnItem(edict_t *self) {
 #endif
     self->movetype = MOVETYPE_NONE;
     self->targtype = TARG_ITEM;
+    /* Initialize widget life once, not on pickup, transfer, or load. A
+     * missing HP column remains unset; subsequent SetWidgetLife wins. */
+    if (self->data.ItemData->HP > 0) {
+        self->health.value = self->health.max_value = (float)self->data.ItemData->HP;
+    }
     rec = G_AddItem(self);
     rec->carrier = NULL;
     rec->inventory_slot = -1;
@@ -387,11 +392,41 @@ uint32_t G_ItemCharges(edict_t const *item) {
     return rec ? rec->charges : 0;
 }
 
+/* Attaching inventory state is independent of how an item was obtained.
+ * In particular, a script refund is not a second pickup or a score event. */
+static void G_StoreItemInSlot(edict_t *unit, edict_t *item, item_t *rec, uint32_t slot) {
+    item->s.renderfx |= RF_HIDDEN;
+    item->svflags |= SVF_NOCLIENT;
+    rec->in_world = false;
+    rec->carrier = unit;
+    rec->inventory_slot = (int32_t)slot;
+    G_InitInventory(unit);
+    unit->inventory->slots[slot] = item;
+    G_ApplyItemStats(unit, item, true);
+    G_RefreshInventoryUI(unit);
+}
+
 void G_SetItemCharges(edict_t *item, uint32_t charges) {
     item_t *rec = G_ItemState(item);
     if (!rec || rec->charges == charges) return;
     rec->charges = charges;
     if (rec->carrier) G_RefreshInventoryUI(rec->carrier);
+    /* The final use hides a perishable until the queued use event returns.
+     * SetItemCharges can refund that same item from the event. Never give it
+     * to a different lifetime of its old carrier or overwrite a new item. */
+    edict_t *unit = rec->pending_use_carrier;
+    if (charges && rec->pending_use_removal && unit && unit->inuse &&
+        unit->spawn_time == rec->pending_use_carrier_spawn_time && !G_IsDeferredFree(unit)) {
+        int32_t slot = rec->pending_use_slot;
+        if (slot < 0 || (uint32_t)slot >= G_InventoryCapacity(unit) || G_InventoryItem(unit, slot))
+            slot = G_FindFreeInventorySlot(unit);
+        if (slot < 0) return;
+        rec->pending_use_removal = false;
+        rec->pending_use_carrier = NULL;
+        rec->pending_use_carrier_spawn_time = 0;
+        rec->pending_use_slot = -1;
+        G_StoreItemInSlot(unit, item, rec, (uint32_t)slot);
+    }
 }
 
 void G_ConsumeItemCharge(edict_t *item) {
@@ -534,15 +569,7 @@ bool G_AddItemToSlotInternal(edict_t *unit, edict_t *item, uint32_t slot, bool p
     }
 
     gi.UnlinkEntity(item);
-    item->s.renderfx |= RF_HIDDEN;
-    item->svflags |= SVF_NOCLIENT;
-    rec->in_world = false;
-    rec->carrier = unit;
-    rec->inventory_slot = (int32_t)slot;
-    G_InitInventory(unit);
-    unit->inventory->slots[slot] = item;
-    G_ApplyItemStats(unit, item, true);
-    G_RefreshInventoryUI(unit);
+    G_StoreItemInSlot(unit, item, rec, slot);
     if (publish_event) {
         G_PlayerScoreItemGained(unit);
         G_PublishEventWithSource(unit, EVENT_PLAYER_UNIT_PICKUP_ITEM, item);
@@ -652,8 +679,9 @@ bool G_PickupItem(edict_t *unit, edict_t *item) {
         G_PublishEventWithSource(unit, EVENT_UNIT_PICKUP_ITEM, item);
         /* A quest powerup is consumed just once even without an ability.
          * Retain its live handle for pickup-trigger callbacks, but do not
-         * fabricate a use-item event for an ability-less pickup. */
-        G_GetItem(item)->charges = 0;
+         * fabricate a use-item event for an ability-less pickup. There is
+         * no use to spend its charges: scripts may copy or merge the whole
+         * stack during the pickup event. The pending flag prevents reuse. */
         G_RetainConsumedItemForUseEvent(item);
         return true;
     }
@@ -712,6 +740,10 @@ static void G_PickupItemThink(edict_t *unit) {
 }
 
 static umove_t item_move_pickup = { "walk", G_PickupItemThink, NULL, CAbilityInventory, .travel = true };
+
+bool G_UnitIsPickingUpItem(edict_t const *unit) {
+    return unit && unit->currentmove == &item_move_pickup && G_IsItem(unit->goalentity);
+}
 
 bool G_OrderPickupItem(edict_t *unit, edict_t *item) {
     if (!G_InventoryCanGetItems(unit) || !G_CanPickupItem(unit, item) ||
