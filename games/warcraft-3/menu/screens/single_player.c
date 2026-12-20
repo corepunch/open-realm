@@ -842,6 +842,31 @@ static bool SinglePlayer_ShowMission(singlePlayerCampaign_t const *campaign, uin
     return mission_index == 0 && SinglePlayer_ShowCampaign(campaign);
 }
 
+#ifdef BZ_FFMPEG
+static bool SinglePlayer_ShowEndCinematic(singlePlayerCampaign_t const *campaign) {
+    uint32_t best_difficulty;
+    int32_t campaign_index;
+
+    if (!campaign) return false;
+    if (!SinglePlayer_UnlockedOnly()) return true;
+    campaign_index = SinglePlayer_CampaignProgressIndex(campaign);
+    if (campaign_index < 0) return false;
+
+    /* End movies belong after the final playable mission. Availability alone
+     * must not expose them in an unlocked campaign; require its completion. */
+    for (uint32_t i = campaign->num_missions; i > 0; i--) {
+        uint32_t const mission_index = i - 1;
+        wc3CampaignProgressKey_t const key = MAKE(wc3CampaignProgressKey_t,
+            .edition = SinglePlayer_CampaignEdition(),
+            .campaign = (uint32_t)campaign_index,
+            .mission = mission_index);
+        if (!campaign->missions[mission_index].map_path[0]) continue;
+        return wc3_campaign_progress_best_difficulty(&campaign_progress, key, &best_difficulty);
+    }
+    return false;
+}
+#endif
+
 static void SinglePlayer_LaunchMission(singlePlayerCampaign_t const *campaign, uint32_t mission_index) {
     char command[MAX_PATHLEN + 7];
     cstring_t map_path;
@@ -881,6 +906,7 @@ static void SinglePlayer_AddCinematicItem(singlePlayerCampaign_t const *campaign
         mission_list.count >= UI_MAX_MAP_LIST_ITEMS) {
         return;
     }
+    if (kind == SINGLE_PLAYER_CINEMATIC_END && !SinglePlayer_ShowEndCinematic(campaign)) return;
     cinematic = &campaign->cinematics[kind];
     if (!cinematic->movie_path[0]) {
         return;

@@ -20,9 +20,13 @@ Import diagnostics are written to `ports/open-realm-wc3/patchlog.txt`; launch
 diagnostics are in `log.txt`.
 
 Thanks to Blizzard for Warcraft III, to the PortMaster team for bringing games
-to handhelds, to CorePunch for starting OpenRealm, and to everyone contributing
-to and testing the PortMaster build. Thanks to my wife for giving me time to
-contribute to OpenRealm.
+to handhelds, to CorePunch for starting the OpenRealm project and to everyone
+contributing to and testing the PortMaster build.
+
+Thanks to my wife for giving me time to contribute so much work to the OpenRealm
+project.
+
+Thanks to early testers of the portmaster version: Ganimoth, ddrsoul and DeadTed.
 
 [OpenRealm source and project information](https://github.com/corepunch/open-realm)
 
@@ -60,6 +64,8 @@ The left stick pans the world under the centered cursor. In modal menus it
 moves the pointer instead. Selection follows the game's ownership, visibility,
 and selection-limit rules.
 
+When the hover menu is open if there are more commands or hero items you can press RT to go to the next page and LT to go to previous.
+
 Configuration and save data are stored in the port's `conf/` directory. Use
 the in-game quick save/load controls or save menu.
 
@@ -80,7 +86,7 @@ original Warcraft III game data is not included.
 
 - **Game:** Warcraft III: Reign of Chaos and The Frozen Throne
 - **Original developer and publisher:** Blizzard Entertainment
-- **OpenRealm:** CorePunch and Sookyboo
+- **OpenRealm WC3:** CorePunch and Sookyboo and other OpenRealm contributors.
 - **Port / compatibility project:** [OpenRealm](https://github.com/corepunch/open-realm)
 - **Project license:** MIT; see `licenses/open-realm-LICENSE.txt`
 - **Game data:** Not included; provide data from a copy you legally own
