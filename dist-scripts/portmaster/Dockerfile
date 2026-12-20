@@ -157,7 +157,7 @@ RUN set -eux; \
     cp "${PM_SRC}/gameinfo.xml" \
        "${PKG_DIR}/gameinfo.xml"; \
     cp "${PM_SRC}/README.md" "${PKG_DIR}/README.md"; \
-    cp "${PM_SRC}/screenshot.png" "${PKG_ROOT}/screenshot.png"; \
+    cp "${PM_SRC}/screenshot.png" "${PKG_DIR}/screenshot.png"; \
     cp "${PM_SRC}/WC3-ISO-IMPORT.md" "${PKG_DIR}/WC3-ISO-IMPORT.md"; \
     \
     # Main ARM64 executable.
@@ -181,11 +181,11 @@ RUN set -eux; \
         for lib in libavcodec libavformat libavutil libswresample libswscale; do \
             soname="$(readelf -d "${FFMPEG_PREFIX}/lib/${lib}.so" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')"; \
             test -n "${soname}"; \
-            cp -L "${FFMPEG_PREFIX}/lib/${soname}" "${PKG_DIR}/ffmpeg.aarch64/${lib}.so"; \
+            cp -L "${FFMPEG_PREFIX}/lib/${soname}" "${PKG_DIR}/ffmpeg.aarch64/${soname}"; \
         done; \
-        mkdir -p "${PKG_DIR}/licenses/ffmpeg"; \
+        mkdir -p "${PKG_DIR}/licenses"; \
         cp /opt/ffmpeg-classic-licenses/COPYING.LGPLv2.1 \
-            "${PKG_DIR}/licenses/ffmpeg/"; \
+            "${PKG_DIR}/licenses/LICENSE-ffmpeg-lgpl-2.1.txt"; \
     fi; \
     \
     # OpenRealm's built-in configuration/resources.

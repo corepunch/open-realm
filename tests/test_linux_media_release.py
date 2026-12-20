@@ -2,6 +2,7 @@
 """Linux media packaging regressions; no FFmpeg or Linux host required."""
 
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -100,9 +101,20 @@ class LinuxMediaReleaseTests(unittest.TestCase):
         self.assertNotIn('bundle_media.py', dockerfile)
         self.assertIn('readelf -d "${FFMPEG_PREFIX}/lib/${lib}.so"', dockerfile)
         self.assertIn('cp -L "${FFMPEG_PREFIX}/lib/${soname}"', dockerfile)
-        self.assertIn('"${PKG_DIR}/ffmpeg.aarch64/${lib}.so"', dockerfile)
+        self.assertIn('"${PKG_DIR}/ffmpeg.aarch64/${soname}"', dockerfile)
+        self.assertNotIn('"${PKG_DIR}/ffmpeg.aarch64/${lib}.so"', dockerfile)
+        self.assertIn('"${PKG_DIR}/licenses/LICENSE-ffmpeg-lgpl-2.1.txt"', dockerfile)
+        self.assertIn('"${PKG_DIR}/screenshot.png"', dockerfile)
+        self.assertNotIn('"${PKG_DIR}/licenses/ffmpeg/"', dockerfile)
         self.assertNotIn("libavformat-dev", dockerfile)
         self.assertNotIn("--enable-vaapi", dockerfile)
+
+        gameinfo = (ROOT / "dist-scripts/portmaster/gameinfo.xml").read_text()
+        self.assertIn("<image>./open-realm-wc3/screenshot.png</image>", gameinfo)
+        port_json = json.loads((ROOT / "dist-scripts/portmaster/port.json").read_text())
+        self.assertEqual(port_json["items_opt"], [])
+        self.assertIsNone(port_json["attr"]["image"])
+        self.assertLess((ROOT / "dist-scripts/portmaster/screenshot.png").stat().st_size, 100 * 1024)
 
         launcher = (ROOT / "dist-scripts/portmaster/open-realm-wc3.sh").read_text()
         self.assertIn('"$GAMEDIR/libs.${DEVICE_ARCH}:$GAMEDIR/ffmpeg.${DEVICE_ARCH}:$LD_LIBRARY_PATH"', launcher)
