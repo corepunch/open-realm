@@ -170,6 +170,8 @@ progress is loaded unchanged; an invalid existing file is not replaced.
 - otherwise a campaign with `DefaultOpen=1` is shown;
 - an explicit `SetMissionAvailable` value wins when one has been written;
 - otherwise mission 0 is shown when its campaign is available.
+- a campaign ending cinematic is shown only after the last playable mission is
+  recorded as completed.
 
 `DefaultOpen` is parsed from the active `CampaignStrings` data rather than being
 hard-coded by race. Campaign and mission rows are rebuilt/reloaded when entering
