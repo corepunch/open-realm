@@ -65,7 +65,14 @@ static bool test_skip_menu_transitions;
 static bool test_background_birth_available = true;
 static int test_vid_native = -1;
 static cstring_t test_campaign_visibility;
-#define test_campaign_progress_path Test_TempPath("campaign-progress-menu-test.orcp")
+static PATHSTR test_campaign_progress_path_buffer;
+static cstring_t test_campaign_progress_path(void) {
+    if (!test_campaign_progress_path_buffer[0])
+        snprintf(test_campaign_progress_path_buffer, sizeof(test_campaign_progress_path_buffer), "%s",
+                 Test_TempPath("campaign-progress-menu-test.orcp"));
+    return test_campaign_progress_path_buffer;
+}
+#define test_campaign_progress_path test_campaign_progress_path()
 static vec2_t test_mouse_pos;
 static cstring_t test_map = "";
 static uint32_t map_reads, texture_releases;
@@ -3816,10 +3823,10 @@ static void test_single_player_campaign_profile(bool tft) {
         T_ASSERT(sp_row_shows("CampaignListBox", 0, "Sentinels Campaign", "Terror of the Tides", false, 0));
         T_ASSERT(sp_row_blank("CampaignListBox", 1));
     } else {
-        T_ASSERT(sp_row_shows("CampaignListBox", 0, "Prologue", "Exodus of the Horde", false, 0));
-        T_ASSERT(sp_row_blank("CampaignListBox", 2));
-        T_ASSERT(sp_row_shows("CampaignListBox", 2, "Human Campaign", "The Scourge of Lordaeron", false, 1));
-        T_ASSERT(sp_row_blank("CampaignListBox", 4));
+        /* This fixture's CampaignList excludes Tutorial/Prologue, so only the
+         * seeded Human opening campaign can appear in unlocked mode. */
+        T_ASSERT(sp_row_shows("CampaignListBox", 0, "Human Campaign", "The Scourge of Lordaeron", false, 0));
+        T_ASSERT(sp_row_blank("CampaignListBox", 1));
     }
     test_campaign_visibility = NULL;
     SinglePlayerMenu_ShowCampaign();

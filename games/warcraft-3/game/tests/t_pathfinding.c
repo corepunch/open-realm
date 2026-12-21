@@ -1413,12 +1413,16 @@ TEST(wc3_pathfinding, patrol_requests_collision_sized_route) {
 
     edict_t *unit = make_unit_at(2.0f, 5.0f);
     edict_t *wp = make_waypoint(8.0f, 5.0f);
+    edict_t *patrol_goal;
     unit->collision = 1.0f;
     order_patrol(unit, wp);
-    T_ASSERT(CM_BuildHeatmapForRadius(wp, unit->collision));
+    patrol_goal = unit->orders->patrol_goal;
+    T_NOT_NULL(patrol_goal);
+    T_NE(patrol_goal, wp); /* Patrol owns a stable endpoint waypoint, not the click target. */
+    T_ASSERT(CM_BuildHeatmapForRadius(patrol_goal, unit->collision));
     unit_changeangle(unit);
 
-    T_FEQ(wp->route->radius, unit->collision, 0.001f);
+    T_FEQ(patrol_goal->route->radius, unit->collision, 0.001f);
 }
 
 TEST(wc3_pathfinding, attack_move_requests_collision_sized_route) {
