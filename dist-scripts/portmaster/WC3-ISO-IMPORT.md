@@ -1,7 +1,7 @@
 # Original Warcraft III ISO import (PortMaster)
 
 Place your original **Reign of Chaos** and, optionally, **The Frozen Throne**
-`.iso` images directly in `open-realm-wc3/gamefiles/` and launch OpenRealm
+`.iso` images directly in `openrealmwc3/gamefiles/` and launch OpenRealm
 from PortMaster. `.ISO` is also accepted; names can contain spaces. Do **not**
 create an `isos/` subdirectory.
 
@@ -39,13 +39,13 @@ Keep your own backups if you want to retain the original disc images.
 If you imported with an older launcher, copy your original ISOs back into
 `gamefiles/` and relaunch to import the campaign movies.
 
-If identification fails, see `open-realm-wc3/log.txt`. An unrecognised retail
+If identification fails, see `openrealmwc3/log.txt`. An unrecognised retail
 edition may need a newer fingerprint or separately supplied **legally owned**
 installed-game MPQs. Neither the initial importer nor its synthetic tests
 prove support for every original retail ISO layout. The original Blizzard
 installer is never executed and no CD-key validation or DRM bypass is added.
 
-Troubleshooting: Check `open-realm-wc3/log.txt` after a failed import.
+Troubleshooting: Check `openrealmwc3/log.txt` after a failed import.
 The installer never replaces existing game archives. To retry importing a
 previously successful ISO, restore the ISO in `gamefiles/` and remove
 `gamefiles/warcraft-3/.portmaster-iso-import-v2` first.

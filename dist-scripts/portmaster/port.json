@@ -1,9 +1,9 @@
 {
     "version": 4,
-    "name": "open-realm-wc3.zip",
+    "name": "openrealmwc3.zip",
     "items": [
-        "open-realm-wc3.sh",
-        "open-realm-wc3"
+        "openrealmwc3.sh",
+        "openrealmwc3"
     ],
     "items_opt": [],
     "attr": {

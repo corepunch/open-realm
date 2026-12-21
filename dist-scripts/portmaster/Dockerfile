@@ -127,7 +127,7 @@ RUN set -eux; \
     \
     PM_SRC="/src/dist-scripts/portmaster"; \
     PKG_ROOT="/src/portmaster.package"; \
-    PKG_DIR="${PKG_ROOT}/open-realm-wc3"; \
+    PKG_DIR="${PKG_ROOT}/openrealmwc3"; \
     \
     rm -rf "${PKG_ROOT}"; \
     mkdir -p \
@@ -139,7 +139,7 @@ RUN set -eux; \
         "${PKG_DIR}/licenses"; \
     \
     # Verify the WC3 PortMaster files exist.
-    test -f "${PM_SRC}/open-realm-wc3.sh"; \
+    test -f "${PM_SRC}/openrealmwc3.sh"; \
     test -f "${PM_SRC}/patchscript.sh"; \
     test -f "${PM_SRC}/port.json"; \
     test -f "${PM_SRC}/gameinfo.xml"; \
@@ -147,9 +147,9 @@ RUN set -eux; \
     test -f "${PM_SRC}/screenshot.png"; \
     \
     # Top-level PortMaster launcher.
-    cp "${PM_SRC}/open-realm-wc3.sh" \
-       "${PKG_ROOT}/open-realm-wc3.sh"; \
-    chmod +x "${PKG_ROOT}/open-realm-wc3.sh"; \
+    cp "${PM_SRC}/openrealmwc3.sh" \
+       "${PKG_ROOT}/openrealmwc3.sh"; \
+    chmod +x "${PKG_ROOT}/openrealmwc3.sh"; \
     \
     # PortMaster metadata and controller mapping.
     cp "${PM_SRC}/port.json" \
@@ -204,9 +204,9 @@ RUN set -eux; \
     touch "${PKG_DIR}/gamefiles/warcraft-3/.gitkeep"; \
     \
     # Produce final PortMaster archive.
-    rm -f /src/release/open-realm-wc3.zip; \
+    rm -f /src/release/openrealmwc3.zip; \
     cd "${PKG_ROOT}"; \
-    zip -9 -r /src/release/open-realm-wc3.zip .; \
+    zip -9 -r /src/release/openrealmwc3.zip .; \
     \
     # Verify archive integrity.
-    unzip -t /src/release/open-realm-wc3.zip
+    unzip -t /src/release/openrealmwc3.zip
