@@ -16,7 +16,7 @@ source "$controlfolder/control.txt"
 [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
 get_controls
 
-GAMEDIR="/$directory/ports/open-realm-wc3"
+GAMEDIR="/$directory/ports/openrealmwc3"
 GAMEDATA="$GAMEDIR/gamefiles/warcraft-3"
 cd "$GAMEDIR"
 > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1

@@ -110,13 +110,16 @@ class LinuxMediaReleaseTests(unittest.TestCase):
         self.assertNotIn("--enable-vaapi", dockerfile)
 
         gameinfo = (ROOT / "dist-scripts/portmaster/gameinfo.xml").read_text()
-        self.assertIn("<image>./open-realm-wc3/screenshot.png</image>", gameinfo)
+        self.assertIn("<path>./openrealmwc3.sh</path>", gameinfo)
+        self.assertIn("<image>./openrealmwc3/screenshot.png</image>", gameinfo)
         port_json = json.loads((ROOT / "dist-scripts/portmaster/port.json").read_text())
+        self.assertEqual(port_json["name"], "openrealmwc3.zip")
+        self.assertEqual(port_json["items"], ["openrealmwc3.sh", "openrealmwc3"])
         self.assertEqual(port_json["items_opt"], [])
         self.assertIsNone(port_json["attr"]["image"])
         self.assertLess((ROOT / "dist-scripts/portmaster/screenshot.png").stat().st_size, 100 * 1024)
 
-        launcher = (ROOT / "dist-scripts/portmaster/open-realm-wc3.sh").read_text()
+        launcher = (ROOT / "dist-scripts/portmaster/openrealmwc3.sh").read_text()
         self.assertIn('"$GAMEDIR/libs.${DEVICE_ARCH}:$GAMEDIR/ffmpeg.${DEVICE_ARCH}:$LD_LIBRARY_PATH"', launcher)
 
     def test_portmaster_import_stages_loose_movie_payloads(self):
