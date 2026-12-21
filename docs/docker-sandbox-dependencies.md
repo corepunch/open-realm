@@ -60,8 +60,9 @@ against. The hook depends on that base: it is Debian 13, `radare2` is not packag
 the hook works around version skew between the base's preinstalled packages and its apt repository.
 To move to a newer Codex release:
 
-1. Change the tag in `sbxenv.yaml` (`docker buildx imagetools inspect docker.io/sbx/codex` lists
-   the published tags).
+1. Pick a tag from the [`sbx/codex` tag list on Docker Hub](https://hub.docker.com/r/sbx/codex/tags),
+   confirm it exists with `docker buildx imagetools inspect docker.io/sbx/codex:<tag>`, and change
+   the tag in `sbxenv.yaml`.
 2. Run the hook against the new image, e.g. `docker run --rm -u root --entrypoint bash
    docker.io/sbx/codex:<tag> -c '<hook script>'`, or just `sbx env rm` and `sbx env run`, and
    check `r2 -v`, `g++ --version`, `gdb --version` and `make openwarcraft3`.
