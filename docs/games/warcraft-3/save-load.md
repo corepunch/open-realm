@@ -1,5 +1,20 @@
 # Warcraft III Save/Load
 
+## Executing unit order (native 161 / browser 21)
+
+`unitOrders_t.active` holds the accepted command a unit is executing, beside
+its Shift FIFO in the saved `orders` pool. `G_GetActiveUnitOrder`, and through
+it `GetUnitCurrentOrder` and `S_IsExplicitMoveFollow`, read only this record.
+It was previously a process-wide table: a load restored `follow_target` and
+`currentmove` but not the order name, so an explicit Move-follow resumed as a
+Smart follow and attacked nearby enemies, and an in-process load kept orders
+from the abandoned session. Do not move it back outside the pool. The separate
+last-issued-order tables behind `GetIssuedOrderId` are still process-wide:
+they are neither saved nor cleared by a load.
+Native 160 and browser 20 are rejected. Regressions:
+`wc3_order_lifecycle.move_follow_save_reload_*` and
+`wc3_order_lifecycle.save_reload_idle_unit_drops_order_from_abandoned_session`.
+
 ## Alternate map icon and player handicap (native 160 / browser 20)
 
 The client record includes a per-viewer map icon path. Clear the transient

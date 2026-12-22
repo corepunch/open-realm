@@ -408,6 +408,131 @@ TEST(wc3_order_lifecycle, move_follow_active_order_ignores_enemy_until_queued_at
     T_NULL(unit->orders->follow_target);
 }
 
+/* A fresh process starts without any record of what a unit was executing, and
+ * an in-process reload starts with whatever the abandoned session left there.
+ * Drop or replace that record between save and load so only saved state counts. */
+static edict_t *move_follow_reload(cstring_t filename, uint32_t slot) {
+    static UnitWeapons_t const weapons = { .attacksEnabled = 3 };
+    T_ASSERT(ReadGame(filename));
+    remove(filename);
+    /* Loading rebinds authored rows and the archive has no UnitWeapons.slk.
+     * Rearm like alloc_test_unit, or the unit could never pick a fight. */
+    g_edicts[slot].data.UnitWeapons = &weapons;
+    return g_edicts + slot;
+}
+
+TEST(wc3_order_lifecycle, move_follow_save_reload_ignores_enemy_until_queued_attack) {
+    cstring_t filename = Test_TempPath("wc3-move-follow-save.bin");
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(900, 0);
+    edict_t *enemy = review_order_unit(160, 1);
+    uint32_t const slot = unit->s.number;
+    unitOrder_t active;
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "attack", enemy, true, 0));
+    T_ASSERT(WriteGame(filename));
+    G_ClearActiveUnitOrder(unit);
+    unit = move_follow_reload(filename, slot);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "move");
+    T_EQ(active.target_type, UNIT_ORDER_TARGET_ENTITY);
+    T_EQ(active.target_number, ally->s.number);
+    T_EQ(active.target_spawn_time, ally->spawn_time);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    /* The enemy is eligible on this very tick, yet the follower keeps following. */
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+    T_EQ(G_UnitQueuedOrderCount(unit), 1u);
+    T_Damage(unit, enemy, 1);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+    /* Scripts see the executing Move, not zero and not the queued Attack. */
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local group g = CreateGroup()\n"
+        "  call GroupEnumUnitsInRange(g, 0, 0, 100, null)\n"
+        "  call BJassAssert(GetUnitCurrentOrder(FirstOfGroup(g)) == 851986, \"restored move\")\n"
+        "  call DestroyGroup(g)\n"
+        "endfunction\n"));
+    ally->spawn_time++;
+    unit->currentmove->think(unit);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "attack");
+}
+
+TEST(wc3_order_lifecycle, move_follow_save_reload_stationary_does_not_retaliate) {
+    cstring_t filename = Test_TempPath("wc3-move-follow-stationary-save.bin");
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(40, 0);
+    edict_t *enemy = review_order_unit(160, 1);
+    uint32_t const slot = unit->s.number;
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    T_ASSERT(WriteGame(filename));
+    G_ClearActiveUnitOrder(unit);
+    unit = move_follow_reload(filename, slot);
+    float const before = unit->health.value;
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    T_Damage(unit, enemy, 1);
+    T_ASSERT(unit->health.value < before && !M_IsDead(unit));
+    unit->currentmove->think(unit);
+    T_NULL(unit->movement);
+    T_ASSERT(unit->currentmove->proc == CAbilityMove && unit->goalentity == ally);
+}
+
+/* Smart follow shares the walk behavior; only the saved order tells them apart. */
+TEST(wc3_order_lifecycle, move_follow_save_reload_smart_still_acquires) {
+    cstring_t filename = Test_TempPath("wc3-smart-follow-save.bin");
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(900, 0);
+    edict_t *enemy = review_order_unit(160, 1);
+    uint32_t const slot = unit->s.number;
+    unitOrder_t active;
+    T_ASSERT(unit_issuetargetorder(unit, "smart", ally));
+    T_ASSERT(WriteGame(filename));
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    unit = move_follow_reload(filename, slot);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "smart");
+    T_ASSERT(move_follow_scan_ready(unit, enemy));
+    unit->currentmove->think(unit);
+    T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
+}
+
+TEST(wc3_order_lifecycle, save_reload_idle_unit_drops_order_from_abandoned_session) {
+    cstring_t filename = Test_TempPath("wc3-idle-order-save.bin");
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0), *ally = review_order_unit(900, 0);
+    uint32_t const slot = unit->s.number;
+    unitOrder_t active;
+    T_ASSERT(WriteGame(filename));
+    T_ASSERT(unit_issuetargetorder(unit, "move", ally));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    unit = move_follow_reload(filename, slot);
+    T_ASSERT(!G_GetActiveUnitOrder(unit, &active));
+    T_NULL(unit->orders->follow_target);
+}
+
+/* A record attached to a freed edict would leak when the slot is reused. */
+TEST(wc3_order_lifecycle, active_order_never_attaches_to_removed_unit) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0);
+    unitOrder_t const order = { .order = "move" };
+    unitOrder_t active;
+    G_FreeEdict(unit);
+    G_SetActiveUnitOrder(unit, &order);
+    T_NULL(unit->orders);
+    T_ASSERT(!G_GetActiveUnitOrder(unit, &active));
+}
+
 TEST(wc3_order_lifecycle, move_follow_stationary_does_not_acquire_and_can_resume) {
     reset_entities();
     setup_test_world();

@@ -894,57 +894,40 @@ static uint32_t unit_order_event_id(cstring_t order) {
 
 /* Both GetUnitCurrentOrder and the optional observer API use execution
  * state. The last issued event can instead refer to a queued or completed
- * command; it remains available independently through GetIssuedOrderId. */
-static unitOrder_t active_unit_orders[MAX_ENTITIES];
-static uint32_t active_order_source_spawn_times[MAX_ENTITIES];
-
-static bool unit_active_order_lifetime_valid(edict_t const *self) {
-    return self && self->inuse && self->s.number >= 0 && self->s.number < globals.num_edicts &&
-           globals.edicts + self->s.number == self &&
-           active_order_source_spawn_times[self->s.number] == self->spawn_time;
-}
-
+ * command; it remains available independently through GetIssuedOrderId.
+ * Explicit Move-follow also decides on this record, so it lives in the
+ * unit's saved orders and ends with them, not in a process-wide table. */
 void G_SetActiveUnitOrder(edict_t *self, unitOrder_t const *order) {
-    if (!self || !order || self->s.number < 0 || self->s.number >= MAX_ENTITIES) return;
-    active_unit_orders[self->s.number] = *order;
-    active_order_source_spawn_times[self->s.number] = self->spawn_time;
+    /* A freed edict owns no records: its next occupant would leak this one. */
+    if (!self || !self->inuse || !order) return;
+    G_InitUnitOrders(self);
+    self->orders->active = *order;
 }
 
 void G_ClearActiveUnitOrder(edict_t *self) {
-    uint32_t number;
-    if (!self || self->s.number < 0 || self->s.number >= MAX_ENTITIES) return;
-    number = (uint32_t)self->s.number;
-    memset(&active_unit_orders[number], 0, sizeof(active_unit_orders[number]));
-    active_order_source_spawn_times[number] = 0;
+    if (!self || !self->orders) return;
+    memset(&self->orders->active, 0, sizeof(self->orders->active));
 }
 
 static void unit_set_active_order(edict_t *self, cstring_t order, unitOrderTargetType_t target_type,
                                   vec2_t const *point, edict_t *target, uint32_t issuer_player,
                                   float group_speed) {
-    unitOrder_t *active;
-    uint32_t number;
-    if (!self || !order || self->s.number < 0 || self->s.number >= MAX_ENTITIES) return;
-    number = (uint32_t)self->s.number;
-    active = &active_unit_orders[number];
-    memset(active, 0, sizeof(*active));
-    snprintf(active->order, sizeof(active->order), "%s", order);
-    active->target_type = target_type;
-    active->issuer_player = issuer_player;
-    active->group_speed = group_speed;
-    if (point) active->point = *point;
+    unitOrder_t active = { .target_type = target_type, .issuer_player = issuer_player, .group_speed = group_speed };
+    if (!order) return;
+    snprintf(active.order, sizeof(active.order), "%s", order);
+    if (point) active.point = *point;
     if (target && target->inuse && target->s.number < globals.num_edicts &&
         globals.edicts + target->s.number == target) {
-        active->target_number = target->s.number;
-        active->target_spawn_time = target->spawn_time;
+        active.target_number = target->s.number;
+        active.target_spawn_time = target->spawn_time;
     }
-    active_order_source_spawn_times[number] = self->spawn_time;
+    G_SetActiveUnitOrder(self, &active);
 }
 
 bool G_GetActiveUnitOrder(edict_t const *self, unitOrder_t *out) {
     if (out) memset(out, 0, sizeof(*out));
-    if (!out || !unit_active_order_lifetime_valid(self) || !active_unit_orders[self->s.number].order[0])
-        return false;
-    *out = active_unit_orders[self->s.number];
+    if (!out || !self || !self->inuse || !self->orders || !self->orders->active.order[0]) return false;
+    *out = self->orders->active;
     return true;
 }
 
@@ -975,7 +958,6 @@ void G_ClearIssuedOrderState(edict_t *self) {
     issued_order_target_numbers[number] = 0;
     issued_order_target_spawn_times[number] = 0;
     issued_order_target_valid[number] = false;
-    G_ClearActiveUnitOrder(self);
 }
 
 uint32_t G_GetIssuedOrderId(edict_t const *self) {

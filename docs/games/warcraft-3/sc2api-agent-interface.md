@@ -132,9 +132,9 @@ observation is accepted by transport.
 
 Orders expose the active accepted command followed by the real `unitOrderQueue_t` FIFO, including
 lifetime-checked targets and queued Build rawcodes. The trigger-facing last-issued-order tables are
-separate. Friendly producer orders use the normal training/research FIFO and progress. Active-order
-tracking exists only in SC2API builds. Spell-aware Shift queues and Warcraft Hero revival/progression
-extensions remain unsupported. Point rallies are published; entity rallies require active target
+separate. Friendly producer orders use the normal training/research FIFO and progress. Every build
+tracks the active order in `unitOrders_t.active`, where scripts, Move-follow and saves use it.
+Spell-aware Shift queues and Warcraft Hero revival/progression extensions remain unsupported. Point rallies are published; entity rallies require active target
 visibility. Untouched default SELF rallies are omitted, preventing a hidden target's automatic
 invalidation from becoming a death/position side channel.
 

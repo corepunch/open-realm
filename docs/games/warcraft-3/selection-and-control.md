@@ -254,7 +254,8 @@ While the active order is an explicit unit-target `move`, the follower does
 not auto-acquire or retaliate, including when stopped within follow range
 (`UI/TipStrings.txt`, Tip24). Damage and trigger callbacks still run. The test
 is on the current behavior and active order's live target incarnation, not
-the last order issued: a Shift successor does not take effect early.
+the last order issued: a Shift successor does not take effect early. That
+order is saved with the unit, so the distinction survives a load.
 Smart follow may still auto-acquire and resume after a combat detour.
 Point Move, Attack-Move, Patrol, Stop, Hold Position and an accepted explicit
 target Attack replace the persistent follow goal. Smart on Neutral Passive
