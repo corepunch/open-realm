@@ -2344,6 +2344,7 @@ typedef struct {
     edict_t *resource_goal; /* original mine/tree while returning carried resources */
     uint32_t resource_goal_spawn_time; /* reject recycled mine/tree edict */
     bool resource_return_explicit; /* one-shot player Return, not automatic Resume */
+    unitOrder_t active; /* accepted command being executed; empty order name when none */
     unitOrderQueue_t queue; /* Shift orders retained across travel/attack/work transitions */
     edict_t *item_drop; /* carried item owned by a pending point-drop/give approach */
 } unitOrders_t;

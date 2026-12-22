@@ -130,7 +130,7 @@ generic; no engine code tests a map rawcode.
   before the atomic save rename. See `wc3_save.long_sandbox_path_preserves_atomic_overwrite`
   and `wc3_save.failed_overwrite_preserves_previous_committed_save`.
 
-Save layouts for this revision: native 158, browser 18, JASS snapshot 12.
+Save layouts for this revision: native 161, browser 21, JASS snapshot 12.
 Use a fresh game; these changes do not migrate older saves. There is no
 custom map name, win condition, hero pool, drop probability or AI policy in
 the compatibility path.
