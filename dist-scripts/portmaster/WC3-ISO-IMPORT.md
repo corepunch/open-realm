@@ -9,7 +9,9 @@ The first launch may take time and needs free space for a temporary
 `Setup.mpq` and the recovered game archives. Both discs can be imported
 in one launch. Do not remove or rename an ISO during installation.
 Existing extracted MPQs in `gamefiles/warcraft-3/` continue to work without
-ISOs.
+ISOs. With an ISO present, the launcher always runs the importer, including
+when Reign of Chaos is already installed. This supports a later Frozen Throne
+upgrade and movie re-import without replacing the installed archives.
 
 The native importer copies the loose `Movies/` directory from the discs (the
 classic movie payloads use `.mpq` filenames but are AVI media, not MPQ archives),
@@ -34,6 +36,8 @@ fails, *all* ISOs are left untouched for retry. If the system cannot delete an
 ISO (for example, a read-only card), it reports the problem and leaves it in
 place; the game can still launch. The successful-import marker enables a later
 launch to clean up unchanged ISOs that remained after an interrupted cleanup.
+It is removed after all verified discs have been deleted. If the patcher is
+cancelled or verification fails, the launcher does not start the game.
 Keep your own backups if you want to retain the original disc images.
 
 If you imported with an older launcher, copy your original ISOs back into
@@ -47,8 +51,9 @@ installer is never executed and no CD-key validation or DRM bypass is added.
 
 Troubleshooting: Check `openrealmwc3/log.txt` after a failed import.
 The installer never replaces existing game archives. To retry importing a
-previously successful ISO, restore the ISO in `gamefiles/` and remove
-`gamefiles/warcraft-3/.portmaster-iso-import-v2` first.
+previously successful ISO, restore the ISO in `gamefiles/`. If an old or
+interrupted import left `gamefiles/warcraft-3/.portmaster-iso-import-v2`,
+remove that marker first to force a full re-import.
 
 ### Developer checks (run on your machine)
 
@@ -60,6 +65,9 @@ python3 tools/test_wc3setup_import.py build/bin/isoextract build/bin/wc3setup
 ```
 
 These fixtures check recursive ISO extraction, missing members, map manifest
-recognition, named and anonymous nested MPQ recovery, and duplicate rejection.
-Then use the actual RoC and TFT discs on a PortMaster device and verify that
+recognition, named and anonymous nested MPQ recovery, duplicate rejection,
+and the shipped launcher with an already installed base, a later expansion,
+repeat movie import, interrupted deletion, failed verification, and ordinary
+no-ISO launch. The launcher fixtures exercise actual importer binaries with
+only the PortMaster UI and game executable stubbed. Then use the actual RoC and TFT discs on a PortMaster device and verify that
 campaign/maps load. No retail disc content is bundled in the package or tests.

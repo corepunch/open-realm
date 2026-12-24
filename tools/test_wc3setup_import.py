@@ -4,7 +4,9 @@
 Run the regression suite (also part of `make test`) with:
     python3 tools/test_wc3setup_import.py build/bin/isoextract build/bin/wc3setup
 """
+import os
 import pathlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -82,7 +84,7 @@ def iso_record(extent, size, name, is_dir=False):
     return rec
 
 
-def iso_with_nested_setup(payload, movie=None):
+def iso_with_nested_setup(payload, movie=None, member=b'SETUP.MPQ'):
     sectors = [bytearray(2048) for _ in range(24 + (len(payload) + 2047) // 2048)]
     pvd = sectors[16]
     pvd[0] = 1
@@ -104,7 +106,7 @@ def iso_with_nested_setup(payload, movie=None):
     sectors[18][:len(root)] = root
     directory = (iso_record(19, 2048, b'\x00', True)
                  + iso_record(18, 2048, b'\x01', True)
-                 + iso_record(setup_extent, len(payload), b'SETUP.MPQ;1'))
+                 + iso_record(setup_extent, len(payload), member + b';1'))
     sectors[19][:len(directory)] = directory
     if movie:
         movies = (iso_record(20, 2048, b'\x00', True)
@@ -195,6 +197,193 @@ class TestImporter(unittest.TestCase):
         self.assertEqual((data / 'Movies' / 'INTROX.MPQ').read_bytes(), movie)
         self.assertEqual((data / 'War3x.mpq').read_bytes(), installed)
         self.assertFalse(iso.exists())
+
+    def launcher_fixture(self):
+        # Exercise the shipped launcher via a minimal PortMaster API stub.
+        # Never route a test into a real handheld installation.
+        if any(pathlib.Path(path).is_dir() for path in (
+                '/opt/system/Tools/PortMaster', '/opt/tools/PortMaster')):
+            self.skipTest('real PortMaster takes precedence over isolated XDG fixture')
+        package = self.root / 'ports' / 'openrealmwc3'
+        data = package / 'gamefiles' / 'warcraft-3'
+        data.mkdir(parents=True)
+        tools = package / 'tools'
+        tools.mkdir()
+        for name, tool in (('isoextract.test', self.iso_tool),
+                           ('wc3setup.test', self.setup_tool)):
+            shutil.copy2(tool, tools / name)
+        scripts = pathlib.Path(__file__).resolve().parents[1] / 'dist-scripts/portmaster'
+        shutil.copy2(scripts / 'patchscript.sh', tools / 'patchscript.sh')
+        control = self.root / 'xdg' / 'PortMaster'
+        (control / 'utils').mkdir(parents=True)
+        (control / 'control.txt').write_text(
+            'directory="${TEST_ROOT#/}"\nDEVICE_ARCH=test\nESUDO=env\nGPTOKEYB2=:\n'
+            'get_controls() { :; }\npm_show_error() { echo "$*"; }\n'
+            'pm_platform_helper() { :; }\npm_finish() { :; }\n')
+        # Real patcher.txt sources its UI, executes the patch, then runs
+        # pm_gptokeyb_finish. Its last status is NOT the import status.
+        (control / 'utils' / 'patcher.txt').write_text(
+            'echo patcher >> "$TEST_ROOT/events"\n'
+            'bash "$PATCHER_FILE"\ncd "$controlfolder"\nreturn 0\n')
+        engine = package / 'openwarcraft3.test'
+        engine.write_text('#!/bin/bash\necho engine >> "$TEST_ROOT/events"\n')
+        engine.chmod(0o755)
+        env = dict(os.environ, XDG_DATA_HOME=str(control.parent),
+                   TEST_ROOT=str(self.root))
+        return scripts / 'openrealmwc3.sh', data, env
+
+    def launch_fixture(self, launcher, env):
+        return subprocess.run(['bash', str(launcher)], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=30)
+
+    def launch_events(self):
+        events = self.root / 'events'
+        return events.read_text().splitlines() if events.exists() else []
+
+    def test_launcher_expands_installed_base(self):
+        launcher, data, env = self.launcher_fixture()
+        installed = mpq([('installed.txt', b'preserve this archive')])
+        (data / 'War3.mpq').write_bytes(installed)
+        expansion = self.expansion()
+        iso = data.parent / 'Frozen Throne.ISO'
+        iso.write_bytes(iso_with_nested_setup(mpq([('War3x.mpq', expansion)])))
+        proc = self.launch_fixture(launcher, env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['patcher', 'engine'])
+        self.assertEqual((data / 'War3.mpq').read_bytes(), installed)
+        self.assertEqual((data / 'War3x.mpq').read_bytes(), expansion)
+        self.assertFalse(iso.exists())
+
+    def test_launcher_reimports_movie_after_successful_cleanup(self):
+        launcher, data, env = self.launcher_fixture()
+        installed = mpq([('installed.txt', b'preserve this archive')])
+        (data / 'War3.mpq').write_bytes(installed)
+        (data / 'War3x.mpq').write_bytes(installed)
+        movie = b'RIFF synthetic classic movie payload'
+        iso_bytes = iso_with_nested_setup(mpq([('War3x.mpq', self.expansion())]),
+                                          ('IntroX.mpq', movie))
+        iso = data.parent / 'expansion.iso'
+        for _ in range(2):
+            iso.write_bytes(iso_bytes)
+            # Same path, size AND mtime: an actual restored ISO backup.
+            os.utime(iso, (1700000000, 1700000000))
+            proc = self.launch_fixture(launcher, env)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((data / 'War3.mpq').read_bytes(), installed)
+            self.assertEqual((data / 'War3x.mpq').read_bytes(), installed)
+            self.assertEqual((data / 'Movies' / 'INTROX.MPQ').read_bytes(), movie)
+            self.assertFalse(iso.exists())
+            (data / 'Movies' / 'INTROX.MPQ').unlink()
+        self.assertEqual(self.launch_events(), ['patcher', 'engine'] * 2)
+
+    def test_launcher_reimports_verified_loose_mpq_disc(self):
+        launcher, data, env = self.launcher_fixture()
+        installed = mpq([('installed.txt', b'preserve this archive')])
+        (data / 'War3.mpq').write_bytes(installed)
+        (data / 'War3x.mpq').write_bytes(installed)
+        movie = b'RIFF synthetic loose-disc movie payload'
+        iso = data.parent / 'expansion.iso'
+        iso.write_bytes(iso_with_nested_setup(self.expansion(), ('IntroX.mpq', movie),
+                                              member=b'WAR3X.MPQ'))
+        proc = self.launch_fixture(launcher, env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['patcher', 'engine'])
+        self.assertEqual((data / 'War3x.mpq').read_bytes(), installed)
+        self.assertEqual((data / 'Movies' / 'INTROX.MPQ').read_bytes(), movie)
+        self.assertFalse(iso.exists())
+
+    def test_launcher_finishes_verified_interrupted_cleanup(self):
+        launcher, data, env = self.launcher_fixture()
+        (data / 'War3.mpq').write_bytes(mpq([('installed.txt', b'base')]))
+        iso = data.parent / 'expansion.iso'
+        iso.write_bytes(iso_with_nested_setup(mpq([('War3x.mpq', self.expansion())])))
+        # Emulate an interrupted deletion without faking the verification or
+        # manufacturing a success marker. Real patchscript generates it.
+        commands = self.root / 'commands'
+        commands.mkdir()
+        rm = commands / 'rm'
+        rm.write_text('#!/bin/bash\nif [ "$#" -eq 2 ] && [ "$1" = -- ] && '
+                      '[ "$2" = "$KEEP_ISO" ]; then exit 1; fi\nexec /bin/rm "$@"\n')
+        rm.chmod(0o755)
+        marker = data / '.portmaster-iso-import-v2'
+        first = self.launch_fixture(launcher, dict(env, PATH=str(commands) + ':' + env['PATH'],
+                                                    KEEP_ISO=str(iso)))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertTrue(iso.exists())
+        self.assertTrue(marker.exists())
+        self.assertEqual((data / 'War3x.mpq').read_bytes(), self.expansion())
+        # A previous success marker is not authority to delete the disc if
+        # an installed archive was damaged since the successful import.
+        original_iso = iso.read_bytes()
+        (data / 'War3x.mpq').write_bytes(b'corrupt archive after interrupted cleanup')
+        second = self.launch_fixture(launcher, env)
+        self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(iso.read_bytes(), original_iso)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.launch_events(), ['patcher', 'engine', 'patcher'])
+        (data / 'War3x.mpq').write_bytes(self.expansion())
+        third = self.launch_fixture(launcher, env)
+        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
+        self.assertIn('data was already imported', third.stdout + third.stderr)
+        self.assertFalse(iso.exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.launch_events(), ['patcher', 'engine', 'patcher', 'patcher', 'engine'])
+
+    def test_launcher_failed_verification_preserves_disc_and_does_not_launch(self):
+        launcher, data, env = self.launcher_fixture()
+        (data / 'War3.mpq').write_bytes(b'corrupt, nonempty archive')
+        iso = data.parent / 'expansion.iso'
+        iso_bytes = iso_with_nested_setup(mpq([('War3x.mpq', self.expansion())]))
+        iso.write_bytes(iso_bytes)
+        proc = self.launch_fixture(launcher, env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['patcher'])
+        self.assertEqual(iso.read_bytes(), iso_bytes)
+        self.assertFalse((data / '.portmaster-iso-import-v2').exists())
+
+    def test_launcher_cancelled_patcher_never_launches(self):
+        launcher, data, env = self.launcher_fixture()
+        (data / 'War3.mpq').write_bytes(mpq([('installed.txt', b'base')]))
+        iso = data.parent / 'expansion.iso'
+        iso_bytes = iso_with_nested_setup(mpq([('War3x.mpq', self.expansion())]))
+        iso.write_bytes(iso_bytes)
+        patcher = pathlib.Path(env['XDG_DATA_HOME']) / 'PortMaster' / 'utils' / 'patcher.txt'
+        patcher.write_text('echo patcher >> "$TEST_ROOT/events"\nreturn 0\n')
+        proc = self.launch_fixture(launcher, env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['patcher'])
+        self.assertEqual(iso.read_bytes(), iso_bytes)
+        self.assertFalse(list(data.glob('.portmaster-iso-result.*')))
+
+    def test_launcher_refuses_unverified_duplicate_archive(self):
+        launcher, data, env = self.launcher_fixture()
+        installed = mpq([('installed.txt', b'base')])
+        (data / 'War3.mpq').write_bytes(installed)
+        (data / 'War3x.mpq').write_bytes(installed)
+        iso = data.parent / 'wrong-disc.iso'
+        iso_bytes = iso_with_nested_setup(b'not an MPQ', member=b'WAR3X.MPQ')
+        iso.write_bytes(iso_bytes)
+        proc = self.launch_fixture(launcher, env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['patcher'])
+        self.assertEqual((data / 'War3.mpq').read_bytes(), installed)
+        self.assertEqual((data / 'War3x.mpq').read_bytes(), installed)
+        self.assertEqual(iso.read_bytes(), iso_bytes)
+
+    def test_launcher_without_iso_keeps_regular_launch(self):
+        launcher, data, env = self.launcher_fixture()
+        (data / 'War3.mpq').write_bytes(mpq([('installed.txt', b'base')]))
+        proc = self.launch_fixture(launcher, env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), ['engine'])
+
+    def test_launcher_without_iso_reports_missing_base(self):
+        launcher, data, env = self.launcher_fixture()
+        proc = self.launch_fixture(launcher, env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('Game files missing', proc.stdout + proc.stderr)
+        self.assertEqual(self.launch_events(), [])
 
     def test_iso_cyclic_directory_tree_is_bounded(self):
         image_data = bytearray(iso_with_nested_setup(b'payload'))

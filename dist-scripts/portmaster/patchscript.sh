@@ -21,6 +21,30 @@ fail() {
   exit 1
 }
 
+# The PortMaster UI may mask the child exit status. Publish success only after
+# verification (also for the interrupted-cleanup path). Direct developer
+# invocation needs no receipt.
+confirm_import() {
+  if [ -n "$PATCHER_RESULT" ]; then
+    printf '%s\n' success > "$PATCHER_RESULT" || fail "Could not report verified import."
+  fi
+}
+
+# Keep the marker while any verified disc could not be removed. Once cleanup
+# is complete it must not suppress a later, deliberate restore of the same ISO.
+cleanup_isos() {
+  local removed=1
+  for iso in "${ISOS[@]}"; do
+    if ! rm -- "$iso"; then
+      echo "Could not delete ${iso##*/}; remove it manually"
+      removed=0
+    fi
+  done
+  if [ "$removed" -eq 1 ]; then
+    rm -f -- "$MARKER" || echo "Could not remove the completed import marker"
+  fi
+}
+
 mkdir -p "$DATA" || fail "Could not create the Warcraft III data folder."
 shopt -s nullglob nocaseglob
 ISOS=("$GAMEDIR"/gamefiles/*.iso)
@@ -30,7 +54,8 @@ shopt -u nullglob nocaseglob
 
 declare -a SIGNATURES=()
 for iso in "${ISOS[@]}"; do
-  SIGNATURES+=("$iso:$(stat -c '%s:%Y' "$iso" 2>/dev/null || echo missing)")
+  stamp=$(stat -c '%s:%Y' "$iso" 2>/dev/null || stat -f '%z:%m' "$iso" 2>/dev/null) || fail "Could not identify ${iso##*/}."
+  SIGNATURES+=("$iso:$stamp")
 done
 
 # Finish cleanup after a successful import interrupted during ISO deletion.
@@ -48,7 +73,8 @@ if [ -f "$MARKER" ] && [ -s "$DATA/War3.mpq" ]; then
       fi
     done
     if [ "$marker_matches" -eq 1 ]; then
-      for iso in "${ISOS[@]}"; do rm -- "$iso" || echo "Could not delete ${iso##*/}; remove it manually"; done
+      confirm_import
+      cleanup_isos
       echo "Warcraft III data was already imported."
       exit 0
     fi
@@ -80,10 +106,26 @@ for iso in "${ISOS[@]}"; do
   fi
 
   for name in "${ARCHIVES[@]}"; do
-    if [ -s "$DATA/$name" ] || [ -s "$STAGING/archives/$name" ]; then continue; fi
+    target="$STAGING/archives/$name"
+    duplicate=0
+    if [ -s "$DATA/$name" ] || [ -s "$target" ]; then
+      # An already installed loose-archive disc can still restore movies.
+      # Verify its actual archive, not just its filename, before deleting it.
+      target="$source/$name"
+      duplicate=1
+    fi
     rc=0
-    "$ISOEXTRACT" extract-file "$iso" "$name" "$STAGING/archives/$name" || rc=$?
-    case "$rc" in 0) recognized=1 ;; 2) ;; *) fail "Could not read $name from ${iso##*/}." ;; esac
+    "$ISOEXTRACT" extract-file "$iso" "$name" "$target" || rc=$?
+    case "$rc" in
+      0)
+        if [ "$duplicate" -eq 1 ]; then
+          "$SETUPREADER" verify "$target" || fail "$name on ${iso##*/} is not a valid archive."
+          rm -- "$target" || fail "Could not release temporary archive $name."
+        fi
+        recognized=1 ;;
+      2) ;;
+      *) fail "Could not read $name from ${iso##*/}." ;;
+    esac
   done
 
   rc=0
@@ -151,6 +193,7 @@ done
 printf '%s\n' "${SIGNATURES[@]}" > "$MARKER.part" || fail "Could not record the successful import."
 mv -f -- "$MARKER.part" "$MARKER" || fail "Could not record the successful import."
 rm -rf -- "$STAGING"
+confirm_import
 echo "Warcraft III import complete; deleting original ISO files."
-for iso in "${ISOS[@]}"; do rm -- "$iso" || echo "Could not delete ${iso##*/}; remove it manually"; done
+cleanup_isos
 echo "Warcraft III import finished."

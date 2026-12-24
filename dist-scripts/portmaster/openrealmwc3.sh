@@ -23,24 +23,39 @@ cd "$GAMEDIR"
 
 mkdir -p "$GAMEDIR/conf" "$GAMEDATA"
 
-if [ ! -s "$GAMEDATA/War3.mpq" ]; then
-  shopt -s nullglob nocaseglob
-  ISOS=("$GAMEDIR"/gamefiles/*.iso)
-  shopt -u nullglob nocaseglob
-  if [ "${#ISOS[@]}" -gt 0 ]; then
-    export DEVICE_ARCH
-    export PATCHER_FILE="$GAMEDIR/tools/patchscript.sh"
-    export PATCHER_GAME="Warcraft III"
-    export PATCHER_TIME="10-20 minutes"
-    export controlfolder
-    "$ESUDO" chmod +x "$PATCHER_FILE" "$GAMEDIR/tools/isoextract.${DEVICE_ARCH}" "$GAMEDIR/tools/wc3setup.${DEVICE_ARCH}"
-    if [ -f "$controlfolder/utils/patcher.txt" ]; then
-      source "$controlfolder/utils/patcher.txt"
-    else
-      pm_show_error "This port requires the latest PortMaster. Please update PortMaster and try again." --title "PortMaster update required" --type warning
-      exit 1
-    fi
+# An ISO supplied beside an existing installation is an explicit import or
+# retry (e.g. Frozen Throne, campaign movies, interrupted ISO cleanup).
+shopt -s nullglob nocaseglob
+ISOS=("$GAMEDIR"/gamefiles/*.iso)
+shopt -u nullglob nocaseglob
+if [ "${#ISOS[@]}" -gt 0 ]; then
+  if [ ! -f "$controlfolder/utils/patcher.txt" ]; then
+    pm_show_error "This port requires the latest PortMaster. Please update PortMaster and try again." --title "PortMaster update required" --type warning
+    exit 1
   fi
+  export DEVICE_ARCH
+  export PATCHER_FILE="$GAMEDIR/tools/patchscript.sh"
+  export PATCHER_GAME="Warcraft III"
+  export PATCHER_TIME="10-20 minutes"
+  export controlfolder
+  if ! "$ESUDO" chmod +x "$PATCHER_FILE" "$GAMEDIR/tools/isoextract.${DEVICE_ARCH}" "$GAMEDIR/tools/wc3setup.${DEVICE_ARCH}"; then
+    pm_show_error "The Warcraft III ISO importer tools are missing or unavailable." --title "Import failed" --type warning
+    exit 1
+  fi
+  # PortMaster's patcher helper returns after its own UI/controller cleanup,
+  # not necessarily the patchscript's exit code. Use an empty, unique receipt
+  # that only a verified import can fill; a stale marker is not a receipt.
+  PATCHER_RESULT=$(mktemp "$GAMEDATA/.portmaster-iso-result.XXXXXX") || exit 1
+  export PATCHER_RESULT
+  source "$controlfolder/utils/patcher.txt"
+  import_result=$(cat "$PATCHER_RESULT")
+  rm -f -- "$PATCHER_RESULT"
+  unset PATCHER_RESULT
+  if [ "$import_result" != success ]; then
+    pm_show_error "Warcraft III import did not complete. Check patchlog.txt and retry with your ISO files." --title "Import failed" --type warning
+    exit 1
+  fi
+  cd "$GAMEDIR" || exit 1
 fi
 
 if [ ! -s "$GAMEDATA/War3.mpq" ]; then
