@@ -28,17 +28,20 @@ map browser. The TFT `Setup.mpq` remains temporary. The game archives and movies
 are installed in `gamefiles/warcraft-3/`, with movies under `Movies/` so
 campaign playback can resolve them as loose files.
 
-**The ISO files are deleted automatically after successful import.** The
-launcher verifies the installed MPQ structures and checks that each supplied
-ISO contributed recognizable Warcraft III data before recording success and
-removing any disc images. If extraction, archive verification, or installation
-fails, *all* ISOs are left untouched for retry. If the system cannot delete an
-ISO (for example, a read-only card), it reports the problem and leaves it in
-place; the game can still launch. The successful-import marker enables a later
-launch to clean up unchanged ISOs that remained after an interrupted cleanup.
-It is removed after all verified discs have been deleted. If the patcher is
-cancelled or verification fails, the launcher does not start the game.
-Keep your own backups if you want to retain the original disc images.
+**An ISO is deleted automatically only after its recognized game archives and
+movies are recovered or already present byte-for-byte, and the installed
+archives verify.** Existing game files are never replaced. If a disc contains
+a different copy of an installed or already staged archive or movie, the
+importer still installs compatible new data (such as Frozen Throne) but retains
+that ISO. The log identifies the conflicting file; move the retained disc out
+of `gamefiles/` to avoid repeating the import. Keep your own backups.
+
+If extraction, archive verification or installation fails, all ISOs are kept
+and the launcher does not start the game. If deletion fails or SHA256 cannot
+be computed, the disc is also kept; the verified game can still launch. The
+pending-cleanup marker records SHA256 identities of each eligible disc and the
+installed game archives/movies. A subsequent launch can finish cleanup only
+if those exact bytes still match. Older size/mtime-only markers are ignored.
 
 If you imported with an older launcher, copy your original ISOs back into
 `gamefiles/` and relaunch to import the campaign movies.
@@ -51,9 +54,9 @@ installer is never executed and no CD-key validation or DRM bypass is added.
 
 Troubleshooting: Check `openrealmwc3/log.txt` after a failed import.
 The installer never replaces existing game archives. To retry importing a
-previously successful ISO, restore the ISO in `gamefiles/`. If an old or
-interrupted import left `gamefiles/warcraft-3/.portmaster-iso-import-v2`,
-remove that marker first to force a full re-import.
+previously successful ISO, restore the ISO in `gamefiles/`. Remove a remaining
+`gamefiles/warcraft-3/.portmaster-iso-import-v3` marker if you need to force a
+full re-import after an interrupted cleanup.
 
 ### Developer checks (run on your machine)
 
@@ -67,7 +70,10 @@ python3 tools/test_wc3setup_import.py build/bin/isoextract build/bin/wc3setup
 These fixtures check recursive ISO extraction, missing members, map manifest
 recognition, named and anonymous nested MPQ recovery, duplicate rejection,
 and the shipped launcher with an already installed base, a later expansion,
-repeat movie import, interrupted deletion, failed verification, and ordinary
-no-ISO launch. The launcher fixtures exercise actual importer binaries with
-only the PortMaster UI and game executable stubbed. Then use the actual RoC and TFT discs on a PortMaster device and verify that
-campaign/maps load. No retail disc content is bundled in the package or tests.
+repeat movie import, interrupted deletion, failed verification, different
+valid duplicate archives/movies, altered same-size/timestamp ISO, changed
+installed data, missing hash tools, mixed eligible/retained discs, a disc
+changed during native extraction, and ordinary no-ISO launch. The launcher
+fixtures exercise actual importer binaries with the PortMaster UI and game
+executable stubbed. Then use the actual RoC and TFT discs on a PortMaster
+device and verify that campaign/maps load. No retail disc content is bundled in the package or tests.

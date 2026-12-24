@@ -126,7 +126,11 @@ class LinuxMediaReleaseTests(unittest.TestCase):
         patchscript = (ROOT / "dist-scripts/portmaster/patchscript.sh").read_text()
         self.assertIn('extract-dir "$iso" Movies "$source/movies"', patchscript)
         self.assertIn('"$DATA/Movies/$movie_name"', patchscript)
-        self.assertIn('.portmaster-iso-import-v2', patchscript)
+        self.assertIn('.portmaster-iso-import-v3', patchscript)
+        self.assertNotIn('MARKER="$DATA/.portmaster-iso-import-v2"', patchscript)
+        self.assertIn('sha256sum < "$1"', patchscript)
+        self.assertIn('installed_manifest', patchscript)
+        self.assertIn('CLEANUP_SIGNATURES', patchscript)
 
     def test_missing_copyright_notice_fails_before_packaging(self):
         self.roots = [self.library_file(name + ".so.60") for name in media.REQUIRED]

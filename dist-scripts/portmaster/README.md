@@ -8,8 +8,10 @@ You must own Warcraft III and provide its game data. Copy original Reign of
 Chaos ISO files and, optionally, the Frozen Throne ISO directly into
 `ports/openrealmwc3/gamefiles/`. Launch the port to import them. Importing
 takes several minutes and needs temporary free storage. The importer deletes
-the ISOs only after successful extraction and verification; keep backups if you
-want to retain them.
+an ISO only after successful extraction and verification, and only if every
+recognized archive/movie is installed or already identical. Discs containing
+different copies of preserved existing data are retained and logged; keep
+backups if you want to retain them.
 
 Alternatively, place legally owned extracted 1.29 game data in
 `ports/openrealmwc3/gamefiles/warcraft-3/`. This folder should contain
