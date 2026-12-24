@@ -158,7 +158,8 @@ TEST(wc3_order_lifecycle, rejected_target_patrol_keeps_hold) {
     T_STREQ(active.order, "holdposition");
     T_EQ(G_GetIssuedOrderId(unit), G_OrderId("holdposition"));
     T_NULL(unit->orders->follow_target);
-    T_NULL(unit->orders->patrol_a);
+    T_ASSERT(!unit->orders->patrol_active);
+    T_NULL(unit->orders->patrol_goal);
     T_ASSERT(unit_issuetargetorder(unit, "move", ally));
     T_ASSERT(!unit->orders->holding_position);
     T_ASSERT(unit->orders->follow_target == ally);
@@ -174,7 +175,7 @@ TEST(wc3_order_lifecycle, rejected_target_patrol_keeps_fifo_and_continuation) {
     T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 0, 0));
     T_ASSERT(G_IssueUnitPointOrder(unit, "move", &c, true, 0, 0));
     T_ASSERT(G_IssueUnitPointOrder(unit, "move", &d, true, 0, 0));
-    unit->s.origin2 = unit->orders->patrol_b->s.origin2;
+    unit->s.origin2 = unit->orders->patrol_b;
     unit->s.origin.x = b.x;
     unit->s.origin.y = b.y;
     unit->currentmove->think(unit);
@@ -279,6 +280,130 @@ TEST(wc3_order_lifecycle, refused_move_target_accepts_valid_neutral_structure_ca
     T_ASSERT(!unit->orders->holding_position);
     T_ASSERT(unit->orders->follow_target == shop && unit->goalentity == shop);
     T_EQ(unit->orders->follow_target_spawn_time, shop->spawn_time);
+}
+
+/* The original Patrol remains the executing command when the user FIFO
+ * returns control, even after a save made during the intervening Move. */
+static void review_arrive_at(edict_t *unit, vec2_t point) {
+    unit->s.origin2 = point;
+    unit->s.origin.x = point.x;
+    unit->s.origin.y = point.y;
+    gi.LinkEntity(unit);
+    unit->currentmove->think(unit);
+}
+
+static void review_expect_same_patrol_order(edict_t const *unit, unitOrder_t const *original) {
+    unitOrder_t active;
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, original->order);
+    T_EQ(active.target_type, original->target_type);
+    T_FEQ(active.point.x, original->point.x, 0.001f);
+    T_FEQ(active.point.y, original->point.y, 0.001f);
+    T_EQ(active.issuer_player, original->issuer_player);
+    T_EQ(active.target_number, original->target_number);
+    T_EQ(active.target_spawn_time, original->target_spawn_time);
+    T_EQ(active.order_id, original->order_id);
+    T_FEQ(active.group_speed, original->group_speed, 0.001f);
+    T_EQ(active.group_move_id, original->group_move_id);
+    T_FEQ(active.group_goal.x, original->group_goal.x, 0.001f);
+    T_FEQ(active.group_goal.y, original->group_goal.y, 0.001f);
+}
+
+TEST(wc3_order_lifecycle, patrol_shift_save_reload_restores_executing_order) {
+    cstring_t filename = Test_TempPath("wc3-patrol-shift-save.bin");
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0);
+    uint32_t const slot = unit->s.number;
+    vec2_t const b = {600.0f, 0.0f}, c = {850.0f, 20.0f};
+    unitOrder_t original, move;
+    /* Preserve the original issuer, not the unit owner's or queued issuer's. */
+    T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 2, 0.0f));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &original));
+    T_EQ(original.issuer_player, 2u);
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &c, true, 0, 0.0f));
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("move"));
+    review_arrive_at(unit, b);
+    T_ASSERT(unit->orders->patrol_resume_pending);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &move));
+    T_STREQ(move.order, "move");
+    T_ASSERT(WriteGame(filename));
+    /* A cold or abandoned-session load cannot supply the prior patrol record. */
+    G_ClearActiveUnitOrder(unit);
+    G_ClearPatrolContinuation(unit);
+    T_ASSERT(ReadGame(filename));
+    remove(filename);
+    unit = g_edicts + slot;
+    T_ASSERT(unit->orders->patrol_resume_pending);
+    T_ASSERT(G_GetActiveUnitOrder(unit, &move));
+    T_STREQ(move.order, "move");
+    uint32_t const last_issued_id = G_GetIssuedOrderId(unit);
+    review_arrive_at(unit, c);
+    T_EQ(G_GetIssuedOrderId(unit), last_issued_id);
+    T_ASSERT(unit->currentmove->proc == CAbilityPatrol);
+    T_ASSERT(unit->orders->patrol_active && !unit->orders->patrol_to_b);
+    T_ASSERT(!unit->orders->patrol_resume_pending);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_FEQ(unit->goalentity->s.origin2.x, 0.0f, 0.01f);
+    review_expect_same_patrol_order(unit, &original);
+    T_ASSERT(run_test_jass(
+        "function main takes nothing returns nothing\n"
+        "  local group g = CreateGroup()\n"
+        "  call GroupEnumUnitsInRange(g, 850, 20, 100, null)\n"
+        "  call BJassAssert(GetUnitCurrentOrder(FirstOfGroup(g)) == 851990, \"restored patrol\")\n"
+        "  call DestroyGroup(g)\n"
+        "endfunction\n"));
+    T_ASSERT(WriteGame(filename));
+    G_ClearActiveUnitOrder(unit);
+    T_ASSERT(ReadGame(filename));
+    remove(filename);
+    unit = g_edicts + slot;
+    review_expect_same_patrol_order(unit, &original);
+    T_ASSERT(unit->orders->patrol_active && !unit->orders->patrol_to_b);
+}
+
+TEST(wc3_order_lifecycle, patrol_invalid_queued_target_preserves_executing_order) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0);
+    edict_t *ally = review_order_unit(900, 0);
+    vec2_t const b = {600.0f, 0.0f};
+    unitOrder_t original;
+    T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 2, 0.0f));
+    T_ASSERT(G_GetActiveUnitOrder(unit, &original));
+    T_ASSERT(G_IssueUnitTargetOrder(unit, "move", ally, true, 0));
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("move"));
+    ally->spawn_time++;
+    review_arrive_at(unit, b);
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
+    T_ASSERT(!unit->orders->patrol_resume_pending);
+    T_EQ(G_GetIssuedOrderId(unit), G_OrderId("move"));
+    T_ASSERT(unit->orders->patrol_active && !unit->orders->patrol_to_b);
+    T_ASSERT(unit->currentmove->proc == CAbilityPatrol);
+    T_FEQ(unit->goalentity->s.origin2.x, 0.0f, 0.01f);
+    review_expect_same_patrol_order(unit, &original);
+}
+
+TEST(wc3_order_lifecycle, patrol_replacement_discards_prior_continuation) {
+    reset_entities();
+    setup_test_world();
+    edict_t *unit = review_order_unit(0, 0);
+    vec2_t const b = {600, 0}, c = {850, 20};
+    unitOrder_t active;
+    T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &b, false, 2, 0.0f));
+    T_ASSERT(G_IssueUnitPointOrder(unit, "move", &c, true, 0, 0.0f));
+    review_arrive_at(unit, b);
+    T_ASSERT(unit->orders->patrol_resume_pending);
+    T_STREQ(unit->orders->patrol_resume_order.order, "patrol");
+    T_ASSERT(G_GetActiveUnitOrder(unit, &active));
+    T_STREQ(active.order, "move");
+    T_ASSERT(unit_issueimmediateorder(unit, "stop"));
+    T_ASSERT(!unit->orders->patrol_resume_pending);
+    T_ASSERT(!unit->orders->patrol_resume_order.order[0]);
+    T_ASSERT(!unit->orders->patrol_active);
+    T_NULL(unit->orders->patrol_goal);
+    T_ASSERT(!G_ResumePatrolContinuation(unit));
+    T_EQ(G_UnitQueuedOrderCount(unit), 0u);
 }
 
 /* No queued successor: ordinary Patrol continues alternating A/B. A blocked
@@ -609,7 +734,8 @@ TEST(wc3_order_lifecycle, move_follow_point_patrol_still_acquires) {
     T_ASSERT(G_IssueUnitPointOrder(unit, "patrol", &point, false, 0, 0));
     T_ASSERT(move_follow_scan_ready(unit, enemy));
     unit->currentmove->think(unit);
-    T_NOT_NULL(unit->orders->patrol_target);
+    T_ASSERT(unit->orders->patrol_active);
+    T_NOT_NULL(unit->orders->patrol_goal);
     T_ASSERT(unit->currentmove->proc == CAbilityAttack && unit->goalentity == enemy);
 }
 

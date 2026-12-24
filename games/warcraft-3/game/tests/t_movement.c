@@ -4583,12 +4583,14 @@ TEST(wc3_movement, touch_order_stale_cursor_requires_trace_visibility_and_contro
     T_ASSERT(G_GetMainSelectedUnit(clent->client) == unit);
     T_NOT_NULL(clent->client->menu.on_location_selected);
     T_NULL(unit->goalentity);
-    T_NULL(unit->orders->patrol_a);
+    T_ASSERT(!unit->orders->patrol_active);
+    T_NULL(unit->orders->patrol_goal);
     G_ClientCommand(clent, 1, cancel);
     T_NULL(clent->client->menu.on_location_selected);
     G_ClientCommand(clent, 5, select);
     T_ASSERT(G_GetMainSelectedUnit(clent->client) == hit);
-    T_NULL(unit->orders->patrol_a);
+    T_ASSERT(!unit->orders->patrol_active);
+    T_NULL(unit->orders->patrol_goal);
 }
 
 /* Do not feed the two point coordinates back to ordinary selection as IDs. */
@@ -4790,7 +4792,8 @@ TEST(wc3_movement, touch_order_tree_canopy_respects_target_and_permissions) {
     G_ClientCommand(g_edicts, 2, (cstring_t[]){ "button", "CmdPatrol" });
     G_ClientCommand(g_edicts, 5, hit);
     T_NOT_NULL(g_edicts->client->menu.on_location_selected);
-    T_NULL(unit->orders->patrol_a);
+    T_ASSERT(!unit->orders->patrol_active);
+    T_NULL(unit->orders->patrol_goal);
     G_ClientCommand(g_edicts, 1, (cstring_t[]){ "cancel" });
     T_NULL(unit->goalentity);
     unit->data.UnitAbilities = &harvest_abilities;

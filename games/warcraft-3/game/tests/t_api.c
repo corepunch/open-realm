@@ -11731,14 +11731,16 @@ TEST(wc3_jungle, patrol_target_hostile_point_once_and_not_follow) {
     T_STREQ(active.order, "patrol");
     T_FEQ(active.point.x, snapshot.x, 0.001f);
     T_FEQ(active.point.y, snapshot.y, 0.001f);
-    T_NOT_NULL(hero->orders->patrol_a);
-    T_NOT_NULL(hero->orders->patrol_b);
-    if (!hero->orders->patrol_a || !hero->orders->patrol_b) return;
-    T_ASSERT(hero->goalentity == hero->orders->patrol_b);
+    T_ASSERT(hero->orders->patrol_active && hero->orders->patrol_to_b);
+    T_NOT_NULL(hero->orders->patrol_goal);
+    if (!hero->orders->patrol_active || !hero->orders->patrol_goal) return;
+    T_ASSERT(hero->goalentity == hero->orders->patrol_goal);
     T_ASSERT(hero->goalentity != other);
-    T_FEQ(hero->orders->patrol_a->s.origin2.x, start.x, 0.001f);
-    T_FEQ(hero->orders->patrol_a->s.origin2.y, start.y, 0.001f);
-    vec2_t const target_b = hero->orders->patrol_b->s.origin2;
+    T_FEQ(hero->orders->patrol_a.x, start.x, 0.001f);
+    T_FEQ(hero->orders->patrol_a.y, start.y, 0.001f);
+    vec2_t const target_b = hero->orders->patrol_b;
+    T_FEQ(hero->orders->patrol_goal->s.origin2.x, target_b.x, 0.001f);
+    T_FEQ(hero->orders->patrol_goal->s.origin2.y, target_b.y, 0.001f);
     T_FEQ(target_b.x, legal.x, 0.001f);
     T_FEQ(target_b.y, legal.y, 0.001f);
 
@@ -11747,9 +11749,13 @@ TEST(wc3_jungle, patrol_target_hostile_point_once_and_not_follow) {
     T_FEQ(other->s.origin2.x, snapshot.x + 128, 0.001f);
     T_FEQ(other->s.origin2.y, snapshot.y, 0.001f);
     T_ASSERT(run_owned_order_step("PointControl"));
-    T_NOT_NULL(hero->orders->patrol_b);
-    if (!hero->orders->patrol_b) return;
-    vec2_t const vacant_b = hero->orders->patrol_b->s.origin2;
+    T_ASSERT(hero->orders->patrol_active && hero->orders->patrol_to_b);
+    T_NOT_NULL(hero->orders->patrol_goal);
+    if (!hero->orders->patrol_active || !hero->orders->patrol_goal) return;
+    vec2_t const vacant_b = hero->orders->patrol_b;
+    T_ASSERT(hero->goalentity == hero->orders->patrol_goal);
+    T_FEQ(hero->orders->patrol_goal->s.origin2.x, vacant_b.x, 0.001f);
+    T_FEQ(hero->orders->patrol_goal->s.origin2.y, vacant_b.y, 0.001f);
     T_FEQ(vacant_b.x, snapshot.x, 0.001f);
     T_FEQ(vacant_b.y, snapshot.y, 0.001f);
     T_ASSERT(run_owned_order_step("Restore"));
@@ -11760,9 +11766,13 @@ TEST(wc3_jungle, patrol_target_hostile_point_once_and_not_follow) {
     T_FEQ(other->s.origin2.y, snapshot.y, 0.001f);
     T_ASSERT(run_owned_order_step("PointControl"));
     T_ASSERT(run_owned_order_step("VerifyControl"));
-    T_NOT_NULL(hero->orders->patrol_b);
-    if (!hero->orders->patrol_b) return;
-    vec2_t const occupied_b = hero->orders->patrol_b->s.origin2;
+    T_ASSERT(hero->orders->patrol_active && hero->orders->patrol_to_b);
+    T_NOT_NULL(hero->orders->patrol_goal);
+    if (!hero->orders->patrol_active || !hero->orders->patrol_goal) return;
+    vec2_t const occupied_b = hero->orders->patrol_b;
+    T_ASSERT(hero->goalentity == hero->orders->patrol_goal);
+    T_FEQ(hero->orders->patrol_goal->s.origin2.x, occupied_b.x, 0.001f);
+    T_FEQ(hero->orders->patrol_goal->s.origin2.y, occupied_b.y, 0.001f);
     fprintf(stderr, "PATROLPOINT raw=(%g,%g) legal=(%g,%g) targetB=(%g,%g) vacantB=(%g,%g) occupiedB=(%g,%g)\n",
             snapshot.x, snapshot.y, legal.x, legal.y, target_b.x, target_b.y,
             vacant_b.x, vacant_b.y, occupied_b.x, occupied_b.y);
@@ -11800,7 +11810,8 @@ TEST(wc3_jungle, patrol_target_respects_direction_and_invalid_handles) {
     if (!hero) return;
     T_ASSERT(hero->orders->holding_position);
     T_EQ(G_GetIssuedOrderId(hero), 851993);
-    T_NULL(hero->orders->patrol_a);
+    T_ASSERT(!hero->orders->patrol_active);
+    T_NULL(hero->orders->patrol_goal);
     T_NULL(hero->orders->follow_target);
 }
 
@@ -11826,10 +11837,12 @@ TEST(wc3_jungle, patrol_target_neutral_hostile_not_short_or_invalid_point) {
     edict_t *other = find_test_unit(MAKEFOURCC('h','p','e','a'));
     T_ASSERT(hero && other);
     if (!hero || !other) return;
-    T_NULL(hero->orders->patrol_a);
+    T_ASSERT(!hero->orders->patrol_active);
+    T_NULL(hero->orders->patrol_goal);
     T_ASSERT(run_owned_order_step("Far"));
     T_EQ(G_GetIssuedOrderId(hero), 851990);
-    T_NOT_NULL(hero->orders->patrol_b);
+    T_ASSERT(hero->orders->patrol_active && hero->orders->patrol_to_b);
+    T_NOT_NULL(hero->orders->patrol_goal);
     T_NULL(hero->orders->follow_target);
     T_ASSERT(unit_issueimmediateorder(hero, "holdposition"));
     hero->aiflags |= AI_IMMOBILE;

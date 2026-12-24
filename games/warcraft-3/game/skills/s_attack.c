@@ -1509,7 +1509,7 @@ bool S_OrderAttack(edict_t *self, edict_t *target) {
     self->orders->patrol_goal_serial = 0;
     self->orders->follow_target = NULL;
     self->orders->follow_target_spawn_time = 0;
-    self->orders->patrol_resume_pending = false;
+    G_ClearPatrolContinuation(self);
     self->orders->chase_unreachable_since = 0;
     self->orders->holding_position = false;
     order_attack(self, target);

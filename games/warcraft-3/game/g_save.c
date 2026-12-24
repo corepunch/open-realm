@@ -183,7 +183,7 @@ static uint32_t const save_commit = MAKEFOURCC('W', '3', 'O', 'K');
 /* Browser version 19 mirrors native 159. */
 /* Browser version 20 mirrors native 160. */
 /* Browser version 21 mirrors native 161. */
-/* Browser version 22 mirrors native 162. */
+/* Browser version 22 mirrors native 162: stable Patrol endpoints, waypoint generation and original continuation order. */
 static uint32_t const save_version = 22;
 #else
 /* Version 137 appends Stampede channel, beast and blast callbacks to the save roster. */
@@ -210,7 +210,7 @@ static uint32_t const save_version = 22;
 /* Version 159 expands saved texttag labels from 96 to 128 bytes. */
 /* Version 160 persists the per-viewer map icon path and uses native handicap multipliers. */
 /* Version 161 retains the executing unit order beside its Shift queue. */
-/* Version 162 persists Patrol endpoints, active leg, and waypoint generation. */
+/* Version 162 persists Patrol endpoints, active leg, waypoint generation and continuation order. */
 static uint32_t const save_version = 162;
 
 #endif

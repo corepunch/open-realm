@@ -1,5 +1,23 @@
 #include "s_skills.h"
 
+void G_ClearPatrolContinuation(edict_t *self) {
+    if (!self || !self->orders) return;
+    self->orders->patrol_resume_pending = false;
+    memset(&self->orders->patrol_resume_order, 0,
+           sizeof(self->orders->patrol_resume_order));
+}
+
+/* The execution record and the issued-order event have different lifetimes.
+ * Returning to Patrol is not a new order issued by the player. */
+static void patrol_restore_executing_order(edict_t *ent) {
+    unitOrder_t const original = ent->orders->patrol_resume_order;
+    G_ClearPatrolContinuation(ent);
+    if (!strncmp(original.order, "patrol", sizeof(original.order)))
+        G_SetActiveUnitOrder(ent, &original);
+    else
+        G_ClearActiveUnitOrder(ent);
+}
+
 /* Do not borrow a FIFO slot for an infinite Patrol. Remember one owner-
  * local continuation while accepted user commands execute at the leg boundary. */
 static void patrol_defer_after_queue(edict_t *ent) {
@@ -8,6 +26,12 @@ static void patrol_defer_after_queue(edict_t *ent) {
     orders->patrol_resume_b = orders->patrol_b;
     orders->patrol_resume_to_b = orders->patrol_to_b;
     orders->patrol_resume_owner_spawn = ent->spawn_time;
+    /* Keep the originally accepted point and issuer, even when the pathable
+     * endpoint was snapped or the intervening order was issued by an ally. */
+    G_GetActiveUnitOrder(ent, &orders->patrol_resume_order);
+    if (strncmp(orders->patrol_resume_order.order, "patrol",
+                sizeof(orders->patrol_resume_order.order)))
+        memset(&orders->patrol_resume_order, 0, sizeof(orders->patrol_resume_order));
     orders->patrol_resume_pending = true;
 }
 
@@ -18,11 +42,10 @@ bool G_ResumePatrolContinuation(edict_t *self) {
     orders = self->orders;
     if (!orders->patrol_resume_pending || G_UnitQueuedOrderCount(self)) return false;
     if (orders->patrol_resume_owner_spawn != self->spawn_time) {
-        orders->patrol_resume_pending = false;
+        G_ClearPatrolContinuation(self);
         return false;
     }
     to_b = orders->patrol_resume_to_b;
-    orders->patrol_resume_pending = false; /* consume exactly once */
     orders->patrol_a = orders->patrol_resume_a;
     orders->patrol_b = orders->patrol_resume_b;
     orders->patrol_active = true;
@@ -32,6 +55,7 @@ bool G_ResumePatrolContinuation(edict_t *self) {
     orders->attackmove_waypoint = NULL;
     orders->follow_target = NULL;
     orders->follow_target_spawn_time = 0;
+    patrol_restore_executing_order(self); /* consume before changing the move */
     order_patrol_resume(self);
     return true;
 }
@@ -67,7 +91,7 @@ static void ai_patrol_walk(edict_t *ent) {
         if (G_UnitQueuedOrderCount(ent)) {
             patrol_defer_after_queue(ent);
             if (G_UnitStartNextQueuedOrder(ent)) return;
-            ent->orders->patrol_resume_pending = false; /* invalid queued entries */
+            patrol_restore_executing_order(ent); /* invalid queued entries */
         }
         ent->orders->patrol_goal = Waypoint_add(ent->orders->patrol_to_b ?
             &ent->orders->patrol_b : &ent->orders->patrol_a);
@@ -105,7 +129,7 @@ void order_patrol(edict_t *self, edict_t *b) {
         return;
     S_SpellCancelChannel(self);
     self->orders->attackmove_waypoint = NULL;
-    self->orders->patrol_resume_pending = false; /* a fresh Patrol replaces old continuation */
+    G_ClearPatrolContinuation(self); /* a fresh Patrol replaces old continuation */
     self->orders->patrol_a = self->s.origin2;
     self->orders->patrol_b = b->s.origin2;
     self->orders->patrol_active = true;

@@ -2319,6 +2319,7 @@ typedef struct {
     vec2_t patrol_resume_a, patrol_resume_b;
     bool patrol_resume_to_b, patrol_resume_pending;
     uint32_t patrol_resume_owner_spawn;
+    unitOrder_t patrol_resume_order; /* original executing command, not the queued successor */
     edict_t *follow_target;        // persistent unit-target Move/Smart goal; resumed after combat
     uint32_t follow_target_spawn_time; /* reject reused slots during follow/return */
     /* Suppress a failed automatic chase temporarily; explicit Attack bypasses it. */
@@ -4383,6 +4384,7 @@ void G_ClearUnitGuardPosition(edict_t *);
 void order_attackmove(edict_t *, edict_t *);
 void order_patrol(edict_t *, edict_t *);
 void order_patrol_resume(edict_t *);
+void G_ClearPatrolContinuation(edict_t *);
 bool G_ResumePatrolContinuation(edict_t *); /* after the authoritative FIFO empties */
 bool G_CanStartUnitFollow(edict_t const *, edict_t const *);
 void order_follow(edict_t *, edict_t *);

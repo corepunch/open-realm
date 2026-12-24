@@ -1099,7 +1099,7 @@ void G_ClearUnitOrderQueue(edict_t *self) {
 
     if (!self || !self->orders) return;
     /* Called by unqueued replacement/Stop/death, not by FIFO activation. */
-    self->orders->patrol_resume_pending = false;
+    G_ClearPatrolContinuation(self);
     self->orders->patrol_active = false;
     self->orders->patrol_goal = NULL;
     self->orders->patrol_goal_serial = 0;

@@ -48,7 +48,7 @@ static void order_stop_state(edict_t *ent, bool preserve_queue, bool record_guar
     ent->orders->patrol_active = false;
     ent->orders->patrol_goal = NULL;
     ent->orders->patrol_goal_serial = 0;
-    ent->orders->patrol_resume_pending = false;
+    G_ClearPatrolContinuation(ent);
     ent->orders->follow_target = NULL;
     ent->orders->follow_target_spawn_time = 0;
     ent->orders->holding_position = false;
