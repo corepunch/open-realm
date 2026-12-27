@@ -4144,6 +4144,7 @@ void G_ResetAttackAlerts(void);
 void G_WC3_AttackAlert(edict_t *victim, edict_t *attacker);
 color32_t G_SmartTargetIndicatorColor(uint32_t, edict_t const *);
 void G_SendWidgetIndicator(edict_t *, color32_t, player_t *);
+void G_SendWidgetGlowIndicator(edict_t *, color32_t, player_t *);
 void G_CommandErrorReset(void);
 void G_UpdateCommandError(edict_t *);
 cstring_t G_ResolveCommandErrorText(gameClient_t const *, cstring_t);

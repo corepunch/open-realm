@@ -114,8 +114,13 @@ typedef struct {
 } smartIndicatorCapture_t;
 
 static smartIndicatorCapture_t smart_indicator_capture;
+static bool smart_indicator_capture_active;
 
 static void movement_capture_indicator_write(pfWriteType_t type, void const *value) {
+    if (!smart_indicator_capture_active && type == PF_BYTE && value &&
+        *(int32_t const *)value == svc_temp_entity)
+        smart_indicator_capture_active = true;
+    if (!smart_indicator_capture_active) return;
     uint32_t slot = smart_indicator_capture.count++;
     if (slot >= 4) return;
     smart_indicator_capture.type[slot] = type;
@@ -2293,6 +2298,7 @@ TEST(wc3_movement, smart_unit_target_sends_classic_relationship_indicator) {
 
     setup_test_world();
     memset(&smart_indicator_capture, 0, sizeof(smart_indicator_capture));
+    smart_indicator_capture_active = false;
     gi.Write = movement_capture_indicator_write;
     gi.unicast = movement_capture_indicator_unicast;
     G_SetClientConnected(clent, true);
@@ -2331,6 +2337,7 @@ TEST(wc3_movement, smart_without_accepted_unit_target_sends_no_indicator) {
 
     setup_test_world();
     memset(&smart_indicator_capture, 0, sizeof(smart_indicator_capture));
+    smart_indicator_capture_active = false;
     gi.Write = movement_capture_indicator_write;
     gi.unicast = movement_capture_indicator_unicast;
     G_SetClientConnected(clent, true);
@@ -2345,6 +2352,49 @@ TEST(wc3_movement, smart_without_accepted_unit_target_sends_no_indicator) {
 
     gi.Write = old_write;
     gi.unicast = old_unicast;
+}
+
+TEST(wc3_movement, smart_lumber_tree_target_sends_yellow_glow_indicator) {
+    slkTestData_t *rows, *old_abilities;
+    void (*old_write)(pfWriteType_t, void const *) = gi.Write;
+    void (*old_unicast)(edict_t *) = gi.unicast;
+    edict_t *clent = &g_edicts[0];
+    gameClient_t *client = clent->client;
+    edict_t *worker, *tree;
+    char tree_number[16];
+    cstring_t command[] = { "smart", tree_number, "96", "0" };
+
+    memset(&smart_indicator_capture, 0, sizeof(smart_indicator_capture));
+    smart_indicator_capture_active = false;
+    gi.Write = movement_capture_indicator_write;
+    gi.unicast = movement_capture_indicator_unicast;
+    worker = make_moving_unit(0.0f, 0.0f);
+    old_abilities = install_ghoul_harvest_test_data(&rows);
+    worker->data.UnitAbilities = &ghoul_harvest_abilities;
+    worker->s.player = client->ps.number;
+    tree = make_harvest_tree(96.0f, 0.0f, 100.0f);
+    G_SetClientConnected(clent, true);
+    G_SelectEntity(client, worker);
+    snprintf(tree_number, sizeof(tree_number), "%u", (unsigned)tree->s.number);
+
+    G_ClientCommand(clent, 4, command);
+
+    T_ASSERT(worker->goalentity == tree);
+    T_ASSERT(smart_indicator_capture.count >= 4);
+    T_EQ(smart_indicator_capture.type[0], PF_BYTE);
+    T_EQ(smart_indicator_capture.value[0], svc_temp_entity);
+    T_EQ(smart_indicator_capture.type[1], PF_BYTE);
+    T_EQ(smart_indicator_capture.value[1], TE_ENTITY_INDICATOR);
+    T_EQ(smart_indicator_capture.type[2], PF_LONG);
+    T_EQ(smart_indicator_capture.value[2], -(int32_t)tree->s.number);
+    T_EQ(smart_indicator_capture.type[3], PF_LONG);
+    T_EQ((uint32_t)smart_indicator_capture.value[3], 0xff00ffffu);
+    T_EQ(smart_indicator_capture.recipient, clent);
+
+    gi.Write = old_write;
+    gi.unicast = old_unicast;
+    G_SetSLKRows("AbilityData", old_abilities);
+    free_slk_rows(rows);
 }
 
 /* Entity picking wins over the terrain trace on a bridge. Preserve that

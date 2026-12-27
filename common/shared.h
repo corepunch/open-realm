@@ -985,7 +985,8 @@ typedef enum {
      * font int16_t, lifetime int32_t ms, fade-start int32_t ms, velocity float/float px/s. */
     TE_FLOATING_TEXT,
     /* Generic transient entity highlight. Payload: entity int32_t, RGBA int32_t.
-     * The client owns the fixed two-flash lifetime and follows the entity while visible. */
+     * Negative entity IDs also pulse a white model glow with the ring. The client
+     * owns the fixed two-flash lifetime and follows the entity while visible. */
     TE_ENTITY_INDICATOR,
     /* Transient terrain deformation. Payload is a typed deformation descriptor or stop command. */
     TE_TERRAIN_DEFORM,

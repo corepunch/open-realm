@@ -179,6 +179,7 @@ typedef struct {
     bool tint_valid; /* distinguishes explicit alpha 0 from an unset tint */
     color32_t indicator; /* optional transient entity ground-ring RGBA; alpha 0 = none */
     texture_t const *game_image; /* optional game-authored overlay, independent of the model skin */
+    float glow; /* optional transient white model emission strength, 0..1 */
 } renderEntity_t;
 
 typedef struct {

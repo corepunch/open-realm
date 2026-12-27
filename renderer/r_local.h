@@ -232,6 +232,7 @@ typedef struct modelState_s {
     mat3_t opacityUV;
     vec4_t opacityParams; /* one-based channel, signed multiplier, clamp insets */
 #endif
+    float entityGlow;
     mat3_t uvMatrix;
     bool alphaKey;
     float alphaCutoff;
