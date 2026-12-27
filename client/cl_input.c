@@ -60,6 +60,7 @@ typedef struct {
     bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
          paint, paint_additive, paint_remove, status_panel_mode, build_queue_mode;
+    vec2_t a_origin;
     bool left_stick_neutral_required;
     bool down_dpad[4];
     bool dpad_hero_shortcut[4];
@@ -369,10 +370,14 @@ static void CL_GamepadHandleARelease(SDL_Event *event) {
     gamepad_a_cancel_release = false;
 }
 
-static void CL_GamepadClick(uint8_t button) {
-    int const x = (int)mouse.origin.x, y = (int)mouse.origin.y;
+static void CL_GamepadClickAt(uint8_t button, vec2_t origin) {
+    int const x = (int)origin.x, y = (int)origin.y;
     CL_GamepadDispatchPointer(SDL_MOUSEBUTTONDOWN, button, x, y);
     CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, button, x, y);
+}
+
+static void CL_GamepadClick(uint8_t button) {
+    CL_GamepadClickAt(button, mouse.origin);
 }
 
 static void CL_GamepadFaceX(bool down) {
@@ -596,10 +601,11 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
         gamepad.paint = gamepad.paint_additive = gamepad.paint_remove = false;
         if (gamepad.lt) gamepad.lt_used = true;
         if (SCR_GamepadRadialActive()) return;
+        gamepad.a_origin = mouse.origin;
         if (CL_GamepadModal()) {
             gamepad_a_pointer_down = true;
             CL_GamepadDispatchPointer(SDL_MOUSEBUTTONDOWN, SDL_BUTTON_LEFT,
-                    (int)mouse.origin.x, (int)mouse.origin.y);
+                    (int)gamepad.a_origin.x, (int)gamepad.a_origin.y);
         }
         return;
     }
@@ -609,7 +615,7 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
         gamepad_a_release_pending = true;
         if (CL_GamepadModal())
             CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_LEFT,
-                                      (int)mouse.origin.x, (int)mouse.origin.y);
+                                      (int)gamepad.a_origin.x, (int)gamepad.a_origin.y);
         else {
             gamepad_a_cancel_release = true;
             CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_LEFT, -1, -1);
@@ -633,18 +639,18 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
     }
     if (CL_GamepadPointTargetActive()) {
         gamepad.last_a_released = 0;
-        CL_GamepadClick(SDL_BUTTON_LEFT);
+        CL_GamepadClickAt(SDL_BUTTON_LEFT, gamepad.a_origin);
         return;
     }
     if (gamepad.status_panel_mode) {
         gamepad.last_a_released = 0;
-        CL_GamepadClick(SDL_BUTTON_LEFT);
+        CL_GamepadClickAt(SDL_BUTTON_LEFT, gamepad.a_origin);
         CL_GamepadExitStatusPanelMode();
         return;
     }
     if (gamepad.build_queue_mode) {
         gamepad.last_a_released = 0;
-        CL_GamepadClick(SDL_BUTTON_LEFT);
+        CL_GamepadClickAt(SDL_BUTTON_LEFT, gamepad.a_origin);
         CL_GamepadExitBuildQueueMode();
         return;
     }
@@ -663,7 +669,7 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
             CL_GamepadSelectChange(&ent, 1, 1);
         gamepad.last_a_released = 0;
     } else {
-        CL_GamepadClick(SDL_BUTTON_LEFT);
+        CL_GamepadClickAt(SDL_BUTTON_LEFT, gamepad.a_origin);
     }
     if (!gamepad.rt) gamepad.last_a_released = time;
 }
@@ -4013,6 +4019,9 @@ TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
     T_FEQ(mouse.origin.x, 512, 0.001f);
     T_FEQ(mouse.origin.y, 384, 0.001f);
     CL_GamepadFaceA(true, 130);
+    /* The shared pointer can change while controller input and UI cursor
+     * events are processed. The click must stay at the aimed position. */
+    mouse.origin = (vec2_t){ 0, 0 };
     CL_GamepadFaceA(false, 140);
 
     while (SDL_PollEvent(&event)) {
