@@ -8463,11 +8463,16 @@ TEST(wc3_spell, command_card_cast_clears_stop_guard) {
     gameClient_t *client = &game.clients[0];
     char number[16];
     cstring_t button[] = { "button", "AHhb" }, select[] = { "select", number };
+    cstring_t repeat[] = { "repeatlastspell" };
 
     old = G_SetSLKRows("AbilityData", rows);
     clent->client = client;
+    clent->inuse = true;
+    client->connected = true;
     caster->data.UnitAbilities = &abilities;
     caster->s.player = target->s.player = client->ps.number;
+    client->last_building_code = MAKEFOURCC('h','b','a','r');
+    client->repeat_action = CLIENT_REPEAT_ACTION_BUILDING;
     target->svflags |= SVF_MONSTER;
     target->targtype = TARG_GROUND;
     target->health.value = 100; target->health.max_value = 500;
@@ -8481,6 +8486,12 @@ TEST(wc3_spell, command_card_cast_clears_stop_guard) {
 
     T_FEQ(target->health.value, 300, 0.001f);
     T_ASSERT(caster->orders->guard_state == GUARD_NONE);
+    T_EQ(client->repeat_action, CLIENT_REPEAT_ACTION_SPELL);
+    T_EQ(client->last_spell_code, MAKEFOURCC('A','H','h','b'));
+    G_ClientCommand(clent, 1, repeat);
+    T_NOT_NULL(client->menu.on_entity_selected);
+    T_NULL(client->menu.on_location_selected);
+    T_EQ(client->menu.build_project, 0);
     G_SetSLKRows("AbilityData", old);
     free_slk_rows(rows);
 }

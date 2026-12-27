@@ -2453,6 +2453,8 @@ static void G_ClientBegin(edict_t *edict) {
     client->last_spell_caster = 0;
     client->last_spell_caster_spawn_time = 0;
     client->last_spell_code = 0;
+    client->repeat_action = CLIENT_REPEAT_ACTION_NONE;
+    client->last_building_code = 0;
     UI_WriteUnitShortcutLayer(edict);
     G_SendUnitShortcutVitals(edict, true);
 

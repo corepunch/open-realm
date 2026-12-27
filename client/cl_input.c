@@ -93,6 +93,10 @@ static bool CL_GamepadModal(void) {
            (cls.key_dest == key_game && SCR_GamepadRadialActive());
 }
 
+static bool CL_GamepadPointTargetActive(void) {
+    return (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT) != 0;
+}
+
 /* Controller buttons are ordinary keys (JOYA.., AUX1..), bound in config.cfg
  * with `bind`, e.g. `bind JOYA "+select"` or `bind AUX3 "+attack"`. The controller verbs
  * commands are the pad's gameplay verbs; a "+command" gets "-command" on
@@ -518,7 +522,7 @@ static void CL_GamepadPaintFrame(void) {
     uint32_t visible[MAX_CLIENT_ENTITIES];
     uint32_t count, previous_painted_count;
     bool const was_painting = gamepad.paint;
-    if (!gamepad.a || !CL_GameplayInputReady() || SCR_GamepadRadialActive() ||
+    if (!gamepad.a || !CL_GameplayInputReady() || CL_GamepadPointTargetActive() || SCR_GamepadRadialActive() ||
         (uint32_t)(SDL_GetTicks() - gamepad.a_pressed) <
                  (uint32_t)MAX(0, Cvar_Integer("cl_gamepad_hold_ms", 180))) return;
     if (!was_painting) {
@@ -598,6 +602,11 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
     SCR_GamepadSelectionCircle(mouse.origin, 0, false);
     if (CL_GamepadModal()) {
         gamepad.last_a_released = 0;
+        return;
+    }
+    if (CL_GamepadPointTargetActive()) {
+        gamepad.last_a_released = 0;
+        CL_GamepadClick(SDL_BUTTON_LEFT);
         return;
     }
     if (gamepad.status_panel_mode) {
@@ -3124,6 +3133,9 @@ static bool CL_TestSmartEntity(viewDef_t const *view, float x, float y, uint32_t
 static bool CL_TestSelectEntity(viewDef_t const *view, float x, float y, uint32_t *number) {
     (void)view; (void)x; (void)y; *number = 7; return true;
 }
+static bool CL_TestNoEntityAtCursor(viewDef_t const *view, float x, float y, uint32_t *number) {
+    (void)view; (void)x; (void)y; (void)number; return false;
+}
 static bool CL_TestSmartLocation(viewDef_t const *view, float x, float y, vec3_t *point) {
     (void)view; (void)x; (void)y; *point = (vec3_t){ 123, 456, 0 }; return true;
 }
@@ -3929,6 +3941,68 @@ TEST(client_input, gamepad_dpad_moves_pointer_through_start_menu_controls) {
     menu = old_menu;
     gamepad = old_gamepad;
     mouse = old_mouse;
+}
+
+TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    uint32_t old_cursor_flags = cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS];
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+    bool old_pointer_down = gamepad_a_pointer_down;
+    bool old_release_pending = gamepad_a_release_pending;
+    bool old_cancel_release = gamepad_a_cancel_release;
+    bool old_radial_active = SCR_GamepadRadialActive();
+    SDL_Event event;
+    bool down_seen = false, up_seen = false;
+
+    T_EQ(SDL_InitSubSystem(SDL_INIT_EVENTS), 0);
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SCR_GamepadRadialCancel();
+    gamepad = (__typeof__(gamepad)){ .a = true, .last_a_released = 100 };
+    gamepad_a_pointer_down = false;
+    gamepad_a_release_pending = false;
+    gamepad_a_cancel_release = false;
+    cls.state = ca_active;
+    cls.key_dest = key_game;
+    input.focus = true;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceEntity = CL_TestNoEntityAtCursor;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+    mouse.origin = (vec2_t){ 320, 240 };
+    T_ASSERT(CL_GameplayInputReady());
+    T_ASSERT(!CL_GamepadModal());
+    T_ASSERT(!SCR_GamepadRadialActive());
+    T_ASSERT(CL_GamepadPointTargetActive());
+
+    CL_GamepadFaceA(false, 120);
+    T_EQ(gamepad.last_a_released, 0);
+
+    while (SDL_PollEvent(&event)) {
+        if (event.type != SDL_MOUSEBUTTONDOWN && event.type != SDL_MOUSEBUTTONUP) continue;
+        if (event.button.button != SDL_BUTTON_LEFT || event.button.x != 320 || event.button.y != 240) continue;
+        if (event.type == SDL_MOUSEBUTTONDOWN) down_seen = true;
+        else up_seen = true;
+    }
+    T_ASSERT(down_seen);
+    T_ASSERT(up_seen);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    gamepad = old_gamepad;
+    gamepad_a_pointer_down = old_pointer_down;
+    gamepad_a_release_pending = old_release_pending;
+    gamepad_a_cancel_release = old_cancel_release;
+    if (old_radial_active) SCR_GamepadRadialOpen();
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = old_cursor_flags;
+    cls.state = old_state;
+    cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
 }
 
 TEST(client_input, gamepad_start_tap_opens_menu_and_start_rb_uses_chord) {

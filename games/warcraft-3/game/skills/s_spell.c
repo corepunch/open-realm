@@ -991,6 +991,7 @@ static void spell_publish_effect(edict_t *caster, uint32_t code, spellTarget_t t
             client->last_spell_caster = caster->s.number;
             client->last_spell_caster_spawn_time = caster->spawn_time;
             client->last_spell_code = code;
+            client->repeat_action = CLIENT_REPEAT_ACTION_SPELL;
         }
     }
 }
