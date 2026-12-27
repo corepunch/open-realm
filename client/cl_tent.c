@@ -53,6 +53,7 @@ typedef struct {
 
 typedef struct {
     bool active;
+    bool glow;
     uint32_t entity;
     color32_t color;
     uint32_t starttime;
@@ -225,12 +226,16 @@ void CL_ParseTEnt(sizeBuf_t *msg) {
         case TE_ENTITY_INDICATOR:
             {
                 entityIndicator_t *indicator;
-                int32_t number = MSG_ReadLong(msg);
+                int32_t encoded_number = MSG_ReadLong(msg);
+                bool const glow = encoded_number < 0;
+                uint32_t const number = glow
+                    ? (uint32_t)(-(int64_t)encoded_number) : (uint32_t)encoded_number;
                 uint32_t packed = (uint32_t)MSG_ReadLong(msg);
 
-                if (number <= 0 || number >= MAX_CLIENT_ENTITIES) break;
-                indicator = CL_AllocIndicator((uint32_t)number);
-                indicator->entity = (uint32_t)number;
+                if (!number || number >= MAX_CLIENT_ENTITIES) break;
+                indicator = CL_AllocIndicator(number);
+                indicator->entity = number;
+                indicator->glow = glow;
                 indicator->color = MAKE(color32_t,
                     packed & 0xffu, (packed >> 8) & 0xffu,
                     (packed >> 16) & 0xffu, (packed >> 24) & 0xffu);
@@ -1354,14 +1359,18 @@ TEST(client_tent, terrain_deform_temp_events_reach_the_renderer_intact) {
     re = api;
 }
 
-static void CL_TestReceiveIndicator(uint32_t entity, uint32_t packed) {
+static void CL_TestReceiveIndicatorEvent(uint32_t entity, uint32_t packed, bool glow) {
     uint8_t bytes[16];
     sizeBuf_t msg = { .data = bytes, .maxsize = sizeof(bytes) };
     MSG_WriteByte(&msg, TE_ENTITY_INDICATOR);
-    MSG_WriteLong(&msg, (int32_t)entity);
+    MSG_WriteLong(&msg, glow ? -(int32_t)entity : (int32_t)entity);
     MSG_WriteLong(&msg, (int32_t)packed);
     CL_ParseTEnt(&msg);
     T_EQ(msg.readcount, msg.cursize);
+}
+
+static void CL_TestReceiveIndicator(uint32_t entity, uint32_t packed) {
+    CL_TestReceiveIndicatorEvent(entity, packed, false);
 }
 
 TEST(client_tent, indicator_lookup_preserves_flash_events_and_hash_collisions) {
@@ -1426,6 +1435,54 @@ TEST(client_tent, indicator_lookup_preserves_flash_events_and_hash_collisions) {
 
     memcpy(tents.indicators, saved, sizeof(saved));
     indicator_lookup.valid = false;
+    cl.time = saved_time;
+}
+
+TEST(client_tent, glow_indicator_matches_both_ring_flash_windows) {
+    uint8_t saved_tents[sizeof(tents)];
+    __typeof__(indicator_lookup) saved_lookup = indicator_lookup;
+    uint32_t const saved_time = cl.time;
+    renderEntity_t ent;
+
+    memcpy(saved_tents, &tents, sizeof(tents));
+    memset(tents.indicators, 0, sizeof(tents.indicators));
+    indicator_lookup.valid = false;
+    cl.time = 1000;
+    CL_TestReceiveIndicatorEvent(42, 0xff00ffffu, true);
+
+    ent = (renderEntity_t){ .number = 42 };
+    CL_ApplyIndicator(&ent);
+    T_EQ(ent.indicator.r, 255);
+    T_EQ(ent.indicator.g, 255);
+    T_EQ(ent.indicator.b, 0);
+    T_FEQ(ent.glow, 0.12f, 0.001f);
+
+    cl.time = 1250;
+    ent = (renderEntity_t){ .number = 42 };
+    CL_ApplyIndicator(&ent);
+    T_EQ(ent.indicator.a, 0);
+    T_FEQ(ent.glow, 0.0f, 0.001f);
+
+    cl.time = 1500;
+    ent = (renderEntity_t){ .number = 42 };
+    CL_ApplyIndicator(&ent);
+    T_EQ(ent.indicator.a, 255);
+    T_FEQ(ent.glow, 0.12f, 0.001f);
+
+    cl.time = 1750;
+    ent = (renderEntity_t){ .number = 42 };
+    CL_ApplyIndicator(&ent);
+    T_EQ(ent.indicator.a, 0);
+    T_FEQ(ent.glow, 0.0f, 0.001f);
+
+    cl.time = 2000;
+    ent = (renderEntity_t){ .number = 42 };
+    CL_ApplyIndicator(&ent);
+    T_EQ(ent.indicator.a, 0);
+    T_FEQ(ent.glow, 0.0f, 0.001f);
+
+    memcpy(&tents, saved_tents, sizeof(tents));
+    indicator_lookup = saved_lookup;
     cl.time = saved_time;
 }
 
@@ -1516,7 +1573,9 @@ void CL_ApplyIndicator(renderEntity_t *ent) {
     uint32_t slot;
     entityIndicator_t const *indicator;
 
-    if (!ent || !ent->number) return;
+    if (!ent) return;
+    ent->glow = 0.0f;
+    if (!ent->number) return;
     CL_BuildIndicatorLookup();
     if (!indicator_lookup.count) return;
     slot = CL_IndicatorHash(ent->number);
@@ -1524,8 +1583,10 @@ void CL_ApplyIndicator(renderEntity_t *ent) {
         indicator = &tents.indicators[indicator_lookup.slots[slot] - 1];
         if (indicator->entity == ent->number) {
             uint32_t const age = cl.time - indicator->starttime;
-            if (age % ENTITY_INDICATOR_PERIOD < ENTITY_INDICATOR_ON_TIME)
+            if (age % ENTITY_INDICATOR_PERIOD < ENTITY_INDICATOR_ON_TIME) {
                 ent->indicator = indicator->color;
+                if (indicator->glow) ent->glow = 0.12f;
+            }
             return;
         }
         slot = (slot + 1) & (ENTITY_INDICATOR_LOOKUP_SIZE - 1);

@@ -1158,6 +1158,7 @@ CLIENTCOMMAND(Smart) {
     gameClient_t *client = clent->client;
     bool issued = false;
     bool rallied = false;
+    bool lumber_tree_accepted = false;
     bool queued;
     bool have_click_point = false;
     vec2_t click_point = { 0 };
@@ -1189,8 +1190,10 @@ CLIENTCOMMAND(Smart) {
          * walkable surface from falling back to the queued ground move. */
         if (queued && have_click_point && G_DestructableIsWalkable(target) &&
             !G_DestructableAcceptsSmartAttack(ent, target)) continue;
+        bool const lumber_tree = target->targtype == TARG_TREE && S_HarvestCanLumber(ent);
         if (G_IssueUnitTargetOrder(ent, "smart", target, queued, client->ps.number)) {
             if (G_UnitHasRally(ent)) rallied = true;
+            if (lumber_tree) lumber_tree_accepted = true;
             issued = true;
         }
     }
@@ -1210,6 +1213,8 @@ CLIENTCOMMAND(Smart) {
          * the issuing player and the existing indicator event owns timing. */
         if (target->svflags & SVF_MONSTER)
             G_SendWidgetIndicator(target, G_SmartTargetIndicatorColor(client->ps.number, target), &client->ps);
+        else if (lumber_tree_accepted)
+            G_SendWidgetGlowIndicator(target, MAKE(color32_t, 255, 255, 0, 255), &client->ps);
         G_QueueOrderSound(G_GetMainControllableUnit(client));
         if (rallied) G_PlayUISoundForPlayer(clent, "RallyPointPlace");
         Get_Commands_f(clent);

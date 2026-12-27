@@ -442,6 +442,7 @@ static void MDLX_ResetGeosetState(bool forceUnshaded) {
     shader->state.unshaded = forceUnshaded;
     shader->state.layerAlpha = 1.0f;
     shader->state.geosetColor = (vec4_t){ 1.0f, 1.0f, 1.0f, 1.0f };
+    shader->state.entityGlow = 0.0f;
 }
 
 uint32_t MDLX_RemapAnimation(mdxModel_t const *model, uint32_t frame, cstring_t str) {
@@ -623,6 +624,8 @@ static void MDLX_RenderGeosets(renderEntity_t const *entity,
     bool forceUnshaded = (entity->flags & RF_NO_LIGHTING) != 0;
     texture_t const *skin = entity->skin;
     uint32_t skin_slot = entity->skin_slot;
+    modelProg_t *shader = mdlx.shader;
+    shader->state.entityGlow = MIN(1.0f, MAX(0.0f, entity->glow));
     /* Cliff/cave meshes usually have an empty TEXS path for replacement ID 11.
      * Resolve their map-specific image only when an explicit skin is absent. */
     if (!skin) {
@@ -774,6 +777,7 @@ void MDLX_DrawRibbonVerts(mdxModel_t const *model, vertex_t *verts, uint32_t nve
     shader->state.bones[0] = identity;
     shader->state.boneCount = 1;
     shader->state.geosetColor = (vec4_t){ 1, 1, 1, 1 };
+    shader->state.entityGlow = 0.0f;
     shader->state.layerAlpha = 1.0f;
     R_Call(glBindVertexArray, ribbon_buf.vao);
     R_Call(glBindBuffer, GL_ARRAY_BUFFER, ribbon_buf.vbo);
@@ -830,6 +834,7 @@ void MDLX_RenderRibbonEmitters(renderEntity_t const *entity, mdxModel_t const *m
     shader->state.fogEnable = saved_fog;
     shader->state.layerAlpha = 1.0f;
     shader->state.geosetColor = (vec4_t){ 1, 1, 1, 1 };
+    shader->state.entityGlow = 0.0f;
     R_Call(glEnable, GL_CULL_FACE);
     R_Call(glDepthMask, GL_TRUE);
     R_SetAlphaKeyState(false);
