@@ -1837,7 +1837,7 @@ void order_attackmove(edict_t *self, edict_t *waypoint) {
     unit_setmove(self, &attackmove_move_walk);
 }
 
-static bool attackmove_selectlocation(edict_t *clent, vec2_t const *location) {
+bool S_AttackPointOrder(edict_t *clent, vec2_t const *location) {
     bool any = false;
 
     FOR_CONTROLLABLE_SELECTED_UNITS(clent->client, ent) {
@@ -1862,7 +1862,7 @@ static bool attackmove_selectlocation(edict_t *clent, vec2_t const *location) {
 BZ_COMMAND_PROC(AbilityAttack) {
     UI_AddCancelButton(clent);
     clent->client->menu.on_entity_selected = attack_menu_selecttarget;
-    clent->client->menu.on_location_selected = attackmove_selectlocation;
+    clent->client->menu.on_location_selected = S_AttackPointOrder;
     clent->client->menu.supports_order_queue = true;
 }
 
