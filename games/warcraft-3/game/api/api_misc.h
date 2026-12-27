@@ -1673,8 +1673,9 @@ uint32_t SetSkyModel(jass_t *j) {
 uint32_t EnableUserControl(jass_t *j) {
     bool b = jass_checkboolean(j, 1);
     /* Fast-forwarding must preserve the script's input lock; early edge scrolling overwrote its final camera snap. */
-    if (currentplayer) {
-        PLAYER_CLIENT(currentplayer)->no_control = !b;
+    player_t *player = currentplayer ? currentplayer : G_SingleViewer();
+    if (player) {
+        PLAYER_CLIENT(player)->no_control = !b;
     }
     return 0;
 }
@@ -1708,7 +1709,7 @@ uint32_t GetTimeOfDayScale(jass_t *j) {
 uint32_t ShowInterface(jass_t *j) {
     bool flag = jass_checkboolean(j, 1);
     float fadeDuration = jass_checknumber(j, 2);
-    player_t *player = currentplayer;
+    player_t *player = currentplayer ? currentplayer : G_SingleViewer();
     /* Fast-forwarding compresses time, but the script still owns the cinematic-to-game UI transition. */
     if (player)
         UI_ShowInterface(PLAYER_ENT(player), flag, fadeDuration);
