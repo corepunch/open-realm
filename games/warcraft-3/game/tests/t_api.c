@@ -1962,6 +1962,7 @@ TEST(wc3_api, escape_restores_game_camera_ui_and_control) {
     gc->camera.state.target_distance = 900;
     gc->camera.state.fov = 35;
     currentplayer = NULL;
+    G_SetClientConnected(&g_edicts[0], true);
     T_ASSERT(run_test_jass(
         "function cleanup takes nothing returns nothing\n"
         "  if GetLocalPlayer() == Player(1) then\n"
@@ -2000,6 +2001,7 @@ TEST(wc3_api, escape_restores_game_camera_ui_and_control) {
     T_FEQ(gc->ps.znear, WC3_CAMERA_DEFAULT_NEAR_Z, 0.001f);
     T_FEQ(gc->ps.zfar, WC3_CAMERA_DEFAULT_FAR_Z, 0.001f);
     T_FEQ(gc->ps.viewangles.x, 326.0f, 0.001f); T_FEQ(gc->ps.viewangles.z, 0.0f, 0.001f);
+    G_SetClientConnected(&g_edicts[0], false);
 }
 
 TEST(wc3_api, fly_height_native_keeps_authored_default_separate) {
