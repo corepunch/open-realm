@@ -2385,6 +2385,34 @@ TEST(wc3_movement, smart_walkable_bridge_falls_back_to_clicked_ground_point) {
     gi.unicast = old_unicast;
 }
 
+TEST(wc3_movement, attackpoint_issues_attack_order_without_entering_target_mode) {
+    void (*old_write)(pfWriteType_t, void const *) = gi.Write;
+    void (*old_unicast)(edict_t *) = gi.unicast;
+    edict_t *clent = &g_edicts[0];
+    gameClient_t *client = clent->client;
+    edict_t *worker;
+    cstring_t command[] = { "attackpoint", "192", "64" };
+
+    setup_test_world();
+    gi.Write = movement_noop_write;
+    gi.unicast = movement_noop_unicast;
+    worker = make_moving_unit(0.0f, 0.0f);
+    G_SelectEntity(client, worker);
+    client->menu.on_location_selected = S_AttackPointOrder;
+
+    G_ClientCommand(clent, 3, command);
+
+    T_NOT_NULL(worker->orders->attackmove_waypoint);
+    T_NOT_NULL(worker->goalentity);
+    T_FEQ(worker->orders->attackmove_waypoint->s.origin2.x, 192.0f, 0.01f);
+    T_FEQ(worker->orders->attackmove_waypoint->s.origin2.y, 64.0f, 0.01f);
+    T_NULL(client->menu.on_entity_selected);
+    T_NULL(client->menu.on_location_selected);
+
+    gi.Write = old_write;
+    gi.unicast = old_unicast;
+}
+
 TEST(wc3_movement, smart_nonwalkable_destructable_does_not_fall_back_to_move) {
     static DestructableData_t const wall_data = {
         .file = "Doodads/TestWall.mdx",

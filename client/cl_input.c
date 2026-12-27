@@ -31,6 +31,7 @@ static void CL_UpdateHover(float x, float y);
 static void CL_ZoomSteps(float steps, bool block_over_ui);
 static void CL_InputKeyEvent(keyCode_t key, uint32_t mods, bool down, uint32_t time);
 static void CL_GamepadDispatchPointer(uint32_t type, uint8_t button, int x, int y);
+static bool CL_GamepadStartAttackChord(void);
 
 
 static struct {
@@ -56,7 +57,7 @@ typedef struct {
     uint32_t web_buttons, web_generation;
     int16_t web_axes[BZ_WEB_GAMEPAD_AXES];
 #endif
-    bool a, b, x, x_radial, y, y_radial_hold, y_radial_closed, y_repeat_spell,
+    bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
          paint, paint_additive, paint_remove, status_panel_mode, build_queue_mode;
     bool left_stick_neutral_required;
@@ -161,12 +162,10 @@ static void CL_GamepadReleaseBound(void) {
 static void CL_GamepadReset(void) {
     CL_GamepadReleaseBound();
     CL_GamepadCancelARelease();
-    if (gamepad.x && !gamepad.x_radial)
-        CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_RIGHT,
-                                  (int)mouse.origin.x, (int)mouse.origin.y);
     gamepad.a = gamepad.b = gamepad.x = gamepad.y = gamepad.paint = false;
     gamepad.y_repeat_spell = gamepad.lb_used = false;
     gamepad.x_radial = false;
+    gamepad.x_attack_chord = false;
     gamepad.y_radial_hold = false;
     gamepad.y_radial_closed = false;
     gamepad.painted_count = 0;
@@ -190,12 +189,10 @@ static void CL_GamepadReset(void) {
 static void CL_GamepadResetHeld(void) {
     CL_GamepadReleaseBound();
     CL_GamepadCancelARelease();
-    if (gamepad.x && !gamepad.x_radial)
-        CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_RIGHT,
-                                  (int)mouse.origin.x, (int)mouse.origin.y);
     gamepad.a = gamepad.b = gamepad.x = gamepad.paint = false;
     gamepad.y_repeat_spell = gamepad.lb_used = false;
     gamepad.x_radial = false;
+    gamepad.x_attack_chord = false;
     gamepad.y_radial_hold = false;
     gamepad.y_radial_closed = false;
     gamepad.painted_count = 0;
@@ -382,15 +379,24 @@ static void CL_GamepadFaceX(bool down) {
     if (gamepad.x == down) return;
     gamepad.x = down;
     if (down) {
+        if (gamepad.lb && !gamepad.start) {
+            if (CL_GamepadStartAttackChord()) return;
+        }
         gamepad.x_radial = SCR_GamepadRadialActive();
         if (gamepad.x_radial) return;
-    } else if (gamepad.x_radial) {
+        return;
+    }
+    if (gamepad.x_attack_chord) {
+        gamepad.x_attack_chord = false;
+        gamepad.x_radial = false;
+        return;
+    }
+    if (gamepad.x_radial) {
         gamepad.x_radial = false;
         SCR_GamepadRadialSecondaryClick();
         return;
     }
-    CL_GamepadDispatchPointer(down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP,
-                             SDL_BUTTON_RIGHT, (int)mouse.origin.x, (int)mouse.origin.y);
+    CL_GamepadClick(SDL_BUTTON_RIGHT);
 }
 
 static void CL_GamepadRightStick(bool down) {
@@ -411,6 +417,23 @@ static void CL_GamepadExecuteAction(cstring_t cvar, bool append_cursor_point) {
         strlcpy(command, action, sizeof(command));
     }
     Cmd_ExecuteString(command);
+}
+
+static void CL_GamepadAttackPoint(void) {
+    vec3_t point;
+    if (!re.TraceLocation(&cl.viewDef, mouse.origin.x, mouse.origin.y, &point)) return;
+    MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
+    SZ_Printf(&cls.netchan.message, "attackpoint %d %d", (int)point.x, (int)point.y);
+}
+
+static bool CL_GamepadStartAttackChord(void) {
+    if (gamepad.x_attack_chord) return true;
+    gamepad.x_attack_chord = true;
+    gamepad.x_radial = false;
+    gamepad.lb_used = true;
+    SCR_GamepadRadialCancel();
+    CL_GamepadAttackPoint();
+    return true;
 }
 
 static void CL_GamepadSelectFocusedSubgroup(void) {
@@ -596,6 +619,10 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
     if (SCR_GamepadRadialActive()) {
         gamepad.left_stick_neutral_required = gamepad.lx != 0.0f || gamepad.ly != 0.0f;
         SCR_GamepadRadialRelease();
+        /* A radial command can enter point-target mode. X is ignored while
+         * the radial owns input, so make sure the next A click starts from a
+         * valid gameplay cursor position instead of the initial (0, 0). */
+        if (CL_GamepadPointTargetActive()) CL_GamepadCenterCursor();
         gamepad.last_a_released = 0;
         return;
     }
@@ -948,7 +975,7 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
                     gamepad.lb_used = true;
                     SCR_GamepadRadialCancel();
                     CL_GamepadExecuteAction("cl_gamepad_repeat_cast_action", false);
-                }
+                } else if (gamepad.x) (void)CL_GamepadStartAttackChord();
             } else if (!gamepad.start &&
                        ts - gamepad.lb_pressed <= CL_GAMEPAD_LB_TAP_MS &&
                        !gamepad.lb_used && CL_GameplayInputReady()) {
@@ -3948,6 +3975,7 @@ TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
     __typeof__(input) old_input = input;
     mouseEvent_t old_mouse = mouse;
     refExport_t old_re = re;
+    viewDef_t old_view = cl.viewDef;
     uint32_t old_cursor_flags = cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS];
     int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
     bool old_pointer_down = gamepad_a_pointer_down;
@@ -3969,20 +3997,27 @@ TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
     input.focus = true;
     cl.playerstate.client_ui_state = CLIENT_UI_GAME;
     re.GetWindowSize = CL_TestWindowSize;
+    cl.viewDef.viewport = (rect_t){ .w = 1.0f, .h = 1.0f };
+    re.TraceLocation = CL_TestSmartLocation;
     re.TraceEntity = CL_TestNoEntityAtCursor;
     cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
-    mouse.origin = (vec2_t){ 320, 240 };
+    mouse.origin = (vec2_t){ 0, 0 };
     T_ASSERT(CL_GameplayInputReady());
     T_ASSERT(!CL_GamepadModal());
     T_ASSERT(!SCR_GamepadRadialActive());
     T_ASSERT(CL_GamepadPointTargetActive());
 
+    SCR_GamepadRadialOpen();
     CL_GamepadFaceA(false, 120);
     T_EQ(gamepad.last_a_released, 0);
+    T_FEQ(mouse.origin.x, 512, 0.001f);
+    T_FEQ(mouse.origin.y, 384, 0.001f);
+    CL_GamepadFaceA(true, 130);
+    CL_GamepadFaceA(false, 140);
 
     while (SDL_PollEvent(&event)) {
         if (event.type != SDL_MOUSEBUTTONDOWN && event.type != SDL_MOUSEBUTTONUP) continue;
-        if (event.button.button != SDL_BUTTON_LEFT || event.button.x != 320 || event.button.y != 240) continue;
+        if (event.button.button != SDL_BUTTON_LEFT || event.button.x != 512 || event.button.y != 384) continue;
         if (event.type == SDL_MOUSEBUTTONDOWN) down_seen = true;
         else up_seen = true;
     }
@@ -3999,9 +4034,96 @@ TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
     input = old_input;
     mouse = old_mouse;
     re = old_re;
+    cl.viewDef = old_view;
     cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = old_cursor_flags;
     cls.state = old_state;
     cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
+}
+
+TEST(client_input, gamepad_lb_x_runs_attack_without_right_click_in_either_press_order) {
+    uint8_t message_data[128];
+    sizeBuf_t old_message = cls.netchan.message;
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    viewDef_t old_view = cl.viewDef;
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+    bool old_pointer_down = gamepad_a_pointer_down;
+    bool old_release_pending = gamepad_a_release_pending;
+    bool old_cancel_release = gamepad_a_cancel_release;
+    bool old_radial_active = SCR_GamepadRadialActive();
+    char command[64];
+    SDL_Event event;
+    bool right_click = false;
+
+    T_EQ(SDL_InitSubSystem(SDL_INIT_EVENTS), 0);
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SCR_GamepadRadialCancel();
+    gamepad = (__typeof__(gamepad)){0};
+    gamepad_a_pointer_down = gamepad_a_release_pending = gamepad_a_cancel_release = false;
+    cls.state = ca_active; cls.key_dest = key_game;
+    input.focus = true;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceLocation = CL_TestSmartLocation;
+    cl.viewDef.viewport = (rect_t){0};
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    SZ_Init(&cls.netchan.message, message_data, sizeof(message_data));
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, true, 100);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 110);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 120);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, false, 130);
+    T_EQ(MSG_ReadByte(&cls.netchan.message), clc_stringcmd);
+    MSG_ReadString(&cls.netchan.message, command);
+    T_STREQ(command, "attackpoint 123 456");
+    while (SDL_PollEvent(&event))
+        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.button == SDL_BUTTON_RIGHT) right_click = true;
+    T_ASSERT(!right_click);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SZ_Init(&cls.netchan.message, message_data, sizeof(message_data));
+    gamepad = (__typeof__(gamepad)){0};
+    right_click = false;
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 200);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, true, 210);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 220);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, false, 230);
+    T_EQ(MSG_ReadByte(&cls.netchan.message), clc_stringcmd);
+    MSG_ReadString(&cls.netchan.message, command);
+    T_STREQ(command, "attackpoint 123 456");
+    while (SDL_PollEvent(&event))
+        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.button == SDL_BUTTON_RIGHT) right_click = true;
+    T_ASSERT(!right_click);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SZ_Init(&cls.netchan.message, message_data, sizeof(message_data));
+    gamepad = (__typeof__(gamepad)){0};
+    right_click = false;
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 300);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 310);
+    while (SDL_PollEvent(&event))
+        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.button == SDL_BUTTON_RIGHT) right_click = true;
+    T_ASSERT(right_click);
+    T_EQ(cls.netchan.message.cursize, 0);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    gamepad = old_gamepad;
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.viewDef = old_view;
+    cls.netchan.message = old_message;
+    gamepad_a_pointer_down = old_pointer_down;
+    gamepad_a_release_pending = old_release_pending;
+    gamepad_a_cancel_release = old_cancel_release;
+    if (old_radial_active) SCR_GamepadRadialOpen();
+    cls.state = old_state; cls.key_dest = old_dest;
     cl.playerstate.client_ui_state = old_ui;
 }
 

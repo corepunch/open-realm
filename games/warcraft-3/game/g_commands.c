@@ -1122,6 +1122,27 @@ CLIENTCOMMAND(Point) {
     }
 }
 
+/* Issue the normal Attack point order directly. This is used by controller
+ * shortcuts that should attack immediately rather than arm mouse target mode. */
+CLIENTCOMMAND(AttackPoint) {
+    gameClient_t *client = clent ? clent->client : NULL;
+    vec2_t location;
+    bool const queued = G_CommandQueueRequested(argc, argv, 3);
+    bool const old_queued = client ? client->menu.order_queued : false;
+    bool accepted;
+
+    if (!client || argc < 3) return;
+    /* A previous target command may still own the cursor. Tear it down before
+     * issuing this immediate attack order so the next click cannot be
+     * consumed by stale target mode. */
+    G_CancelTargetMode(clent);
+    location = (vec2_t){ atoi(argv[1]), atoi(argv[2]) };
+    client->menu.order_queued = queued;
+    accepted = S_AttackPointOrder(clent, &location);
+    client->menu.order_queued = old_queued;
+    if (accepted && !queued) Get_Commands_f(clent);
+}
+
 CLIENTCOMMAND(OrderQueueRelease) {
     gameClient_t *client = clent ? clent->client : NULL;
 
@@ -3553,6 +3574,7 @@ clientCommand_t clientCommands[] = {
     { "herokey", CMD_HeroKey },
     { "idleworker", CMD_IdleWorker },
     { "point", CMD_Point },
+    { "attackpoint", CMD_AttackPoint },
     { "orderqueuerelease", CMD_OrderQueueRelease },
     { "smart", CMD_Smart },
     { "smartpoint", CMD_SmartPoint },
