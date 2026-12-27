@@ -1333,7 +1333,12 @@ CLIENTCOMMAND(RepeatLastSpell) {
     cstring_t select_argv[] = { "select", entity_arg };
     cstring_t button_argv[] = { "button", code_arg };
 
-    if (!client || !client->last_spell_code) return;
+    if (!client) return;
+    if (client->repeat_action == CLIENT_REPEAT_ACTION_BUILDING) {
+        if (client->last_building_code) build_menu_selectlocation(clent, client->last_building_code);
+        return;
+    }
+    if (client->repeat_action != CLIENT_REPEAT_ACTION_SPELL || !client->last_spell_code) return;
     item = S_AbilityItem(client->last_spell_code);
     if (!S_AbilityHasCommand(item.ability)) return;
 

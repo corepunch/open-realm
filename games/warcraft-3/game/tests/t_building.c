@@ -8256,6 +8256,28 @@ TEST(wc3_building, build_placement_enables_shift_queue_targeting) {
     T_ASSERT(!clent->client->menu.order_queue_chained);
 }
 
+TEST(wc3_building, repeat_last_action_reopens_last_building_placement) {
+    edict_t *clent;
+    uint32_t const barracks = MAKEFOURCC('h','b','a','r');
+    cstring_t repeat[] = { "repeatlastspell" };
+    cstring_t point[] = { "point", "64", "64" };
+    edict_t *worker;
+
+    worker = building_begin_barracks_placement(&clent);
+    /* A previously cast spell remains recorded, but choosing this building is newer. */
+    clent->client->last_spell_code = MAKEFOURCC('A','H','h','b');
+    T_ASSERT(G_CancelBuildPlacement(clent));
+    T_NULL(clent->client->menu.on_location_selected);
+    G_ClientCommand(clent, 1, repeat);
+
+    T_EQ(clent->client->menu.build_project, barracks);
+    T_ASSERT(clent->client->menu.on_location_selected == build_menu_send_builder);
+    T_ASSERT(clent->client->menu.supports_order_queue);
+    T_EQ(clent->client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS], CURSOR_INPUT_LOCATION_POINT);
+    G_ClientCommand(clent, 3, point);
+    T_EQ(worker->orders->build_project, barracks);
+}
+
 TEST(wc3_building, normal_build_click_clears_placement_overlay) {
     void (*old_write)(pfWriteType_t, void const *) = gi.Write;
     edict_t *clent;

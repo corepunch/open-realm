@@ -762,6 +762,12 @@ typedef struct {
     uint32_t count;
 } messageLog_t;
 
+typedef enum {
+    CLIENT_REPEAT_ACTION_NONE,
+    CLIENT_REPEAT_ACTION_SPELL,
+    CLIENT_REPEAT_ACTION_BUILDING,
+} clientRepeatAction_t;
+
 /* Game-owned player state and HUD authoring caches; the universal client receives only authored results. */
 struct client_s {
     player_t ps;
@@ -799,8 +805,10 @@ struct client_s {
     /* Persistent Hero/idle-worker HUD is rebuilt only after gameplay marks it
      * dirty. last_idle_worker is the cycling cursor, not a per-frame cache. */
     unitShortcutState_t shortcuts;
-    /* Last successfully executed spell for the gamepad repeat-cast shortcut. */
+    /* Most recent spell cast or building chosen for the gamepad repeat shortcut. */
+    clientRepeatAction_t repeat_action;
     uint32_t last_spell_caster, last_spell_caster_spawn_time, last_spell_code;
+    uint32_t last_building_code;
     edict_t *rally_indicator;
     playerMessage_t message;
     messageLog_t message_log;
@@ -3882,6 +3890,7 @@ bool G_CancelBuildPlacement(edict_t *clent);
 void G_ShowRootPlacementCursor(edict_t *clent, edict_t *unit);
 void G_ClearRootPlacementCursor(edict_t *clent);
 bool build_menu_send_builder(edict_t *clent, vec2_t const *location);
+void build_menu_selectlocation(edict_t *ent, uint32_t building_id);
 void Get_Portrait_f(edict_t *);
 void G_RefreshInventoryLayer(edict_t *);
 void G_InvalidateUnitInfoPanel(edict_t *);

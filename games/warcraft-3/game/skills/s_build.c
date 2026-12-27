@@ -675,6 +675,8 @@ void build_menu_selectlocation(edict_t *ent, uint32_t building_id) {
     ent->client->menu.supports_order_queue = true;
     ent->client->menu.order_queue_chained = false;
     ent->client->menu.build_project = building_id;
+    ent->client->last_building_code = building_id;
+    ent->client->repeat_action = CLIENT_REPEAT_ACTION_BUILDING;
 }
 
 void ui_builds(gameClient_t *client) {
