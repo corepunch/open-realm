@@ -59,7 +59,8 @@ typedef struct {
 #endif
     bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
-         paint, paint_additive, paint_remove, status_panel_mode, build_queue_mode;
+         start_a_chord, start_x_chord, paint, paint_additive, paint_remove,
+         status_panel_mode, build_queue_mode;
     vec2_t a_origin;
     bool left_stick_neutral_required;
     bool down_dpad[4];
@@ -175,6 +176,7 @@ static void CL_GamepadReset(void) {
     memset(gamepad.dpad_group_assigned, 0, sizeof(gamepad.dpad_group_assigned));
     gamepad.rt = gamepad.rt_used = gamepad.lt = gamepad.lt_used = gamepad.start = false;
     gamepad.start_used = false;
+    gamepad.start_a_chord = gamepad.start_x_chord = false;
     gamepad.back = false;
     gamepad.rb = gamepad.rb_used = false;
     gamepad.lb = gamepad.status_panel_mode = gamepad.build_queue_mode = false;
@@ -202,6 +204,7 @@ static void CL_GamepadResetHeld(void) {
     memset(gamepad.dpad_group_assigned, 0, sizeof(gamepad.dpad_group_assigned));
     gamepad.rt = gamepad.rt_used = gamepad.lt = gamepad.lt_used = gamepad.start = false;
     gamepad.start_used = false;
+    gamepad.start_a_chord = gamepad.start_x_chord = false;
     gamepad.back = false;
     gamepad.rb = gamepad.rb_used = false;
     gamepad.lb = gamepad.status_panel_mode = gamepad.build_queue_mode = false;
@@ -380,15 +383,40 @@ static void CL_GamepadClick(uint8_t button) {
     CL_GamepadClickAt(button, mouse.origin);
 }
 
+static void CL_GamepadStartAChord(void) {
+    if (gamepad.start_a_chord) return;
+    gamepad.start_a_chord = gamepad.start_used = true;
+    if (gamepad_a_pointer_down) {
+        CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_LEFT, -1, -1);
+        gamepad_a_pointer_down = gamepad_a_release_pending = gamepad_a_cancel_release = false;
+    }
+    if (cls.key_dest == key_console) CON_CycleInput("cl_gamepad_start_a_cycle");
+}
+
+static void CL_GamepadStartXChord(void) {
+    if (gamepad.start_x_chord) return;
+    gamepad.start_x_chord = gamepad.start_used = true;
+    CON_ToggleConsole();
+}
+
 static void CL_GamepadFaceX(bool down) {
     if (gamepad.x == down) return;
     gamepad.x = down;
     if (down) {
+        if (gamepad.start) {
+            CL_GamepadStartXChord();
+            return;
+        }
         if (gamepad.lb && !gamepad.start) {
             if (CL_GamepadStartAttackChord()) return;
         }
         gamepad.x_radial = SCR_GamepadRadialActive();
         if (gamepad.x_radial) return;
+        return;
+    }
+    if (gamepad.start_x_chord) {
+        gamepad.start_x_chord = false;
+        gamepad.x_radial = false;
         return;
     }
     if (gamepad.x_attack_chord) {
@@ -595,6 +623,12 @@ static void CL_GamepadPaintFrame(void) {
 static void CL_GamepadFaceA(bool down, uint32_t time) {
     if (down) {
         if (gamepad.a) return;
+        if (gamepad.start) {
+            gamepad.a = true;
+            gamepad.a_pressed = time;
+            CL_GamepadStartAChord();
+            return;
+        }
         if (gamepad.rt) gamepad.rt_used = true;
         gamepad.a = true; gamepad.a_pressed = time;
         gamepad.painted_count = 0;
@@ -611,6 +645,10 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
     }
     if (!gamepad.a) return;
     gamepad.a = false;
+    if (gamepad.start_a_chord) {
+        gamepad.start_a_chord = false;
+        return;
+    }
     if (gamepad_a_pointer_down) {
         gamepad_a_release_pending = true;
         if (CL_GamepadModal())
@@ -1009,7 +1047,11 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
                 gamepad.start_used = true;
                 Cmd_ExecuteString("quit");
             }
-            if (down && (gamepad.rb || gamepad.lb || gamepad.lt || gamepad.rt ||
+            if (down && (gamepad.a || gamepad.x)) {
+                if (gamepad.a) CL_GamepadStartAChord();
+                if (gamepad.x) CL_GamepadStartXChord();
+            }
+            if (down && (gamepad.a || gamepad.x || gamepad.rb || gamepad.lb || gamepad.lt || gamepad.rt ||
                          gamepad.down_dpad[0] || gamepad.down_dpad[1] ||
                          gamepad.down_dpad[2] || gamepad.down_dpad[3]))
                 gamepad.start_used = true;
@@ -3045,6 +3087,7 @@ void CL_InitInput(void) {
     Cvar_Get("cl_gamepad_zoom_rate", "3.0", CVAR_ARCHIVE);
     Cvar_Get("cl_gamepad_menu_cursor_speed", "600", CVAR_ARCHIVE);
     Cvar_Get("cl_gamepad_fast_pan_multiplier", "5.0", CVAR_ARCHIVE);
+    Cvar_Get("cl_gamepad_start_a_cycle", "", CVAR_ARCHIVE);
     FOR_LOOP(i, sizeof(gamepad_action_cvars) / sizeof(gamepad_action_cvars[0]))
         Cvar_Get(gamepad_action_cvars[i], "", CVAR_ARCHIVE);
     FOR_LOOP(i, sizeof(gamepad_point_cvars) / sizeof(gamepad_point_cvars[0]))
@@ -4167,6 +4210,57 @@ TEST(client_input, gamepad_start_tap_opens_menu_and_start_rb_uses_chord) {
     Cvar_Set("cl_gamepad_start_right_shoulder_action", old_rb_action);
     Cvar_Set("cl_gamepad_start_test", "0");
     gamepad = old_gamepad;
+}
+
+TEST(client_input, gamepad_start_x_toggles_console_and_start_a_is_consumed) {
+    __typeof__(gamepad) old_gamepad = gamepad;
+    keydest_t const old_dest = cls.key_dest;
+    bool const old_pointer_down = gamepad_a_pointer_down;
+    bool const old_release_pending = gamepad_a_release_pending;
+    bool const old_cancel_release = gamepad_a_cancel_release;
+
+    gamepad = (__typeof__(gamepad)){ .status_panel_mode = true };
+    gamepad_a_pointer_down = gamepad_a_release_pending = gamepad_a_cancel_release = false;
+    cls.key_dest = key_game;
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, 100);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 110);
+    T_EQ(cls.key_dest, key_console);
+    T_ASSERT(gamepad.start_x_chord && gamepad.start_used);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 120);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 130);
+    T_EQ(cls.key_dest, key_console);
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, 200);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_A, true, 210);
+    T_ASSERT(gamepad.start_a_chord && !gamepad_a_pointer_down);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_A, false, 220);
+    T_ASSERT(!gamepad.start_a_chord && !gamepad_a_pointer_down);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 230);
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_A, true, 250);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, 260);
+    T_ASSERT(gamepad.start_a_chord && !gamepad_a_pointer_down);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_A, false, 270);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 280);
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, 300);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 310);
+    T_EQ(cls.key_dest, key_game);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 320);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 330);
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 400);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, 410);
+    T_EQ(cls.key_dest, key_console);
+    T_ASSERT(gamepad.start_x_chord && gamepad.start_used);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 420);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 430);
+
+    gamepad = old_gamepad;
+    gamepad_a_pointer_down = old_pointer_down;
+    gamepad_a_release_pending = old_release_pending;
+    gamepad_a_cancel_release = old_cancel_release;
+    cls.key_dest = old_dest;
 }
 
 TEST(client_input, gamepad_reset_cancels_pending_modal_a_release) {
