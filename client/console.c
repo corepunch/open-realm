@@ -171,6 +171,33 @@ TEST(client_console, gamepad_cycle_replaces_console_input_and_wraps) {
     CON_SetInput(saved_input);
     con_cursor = MIN(saved_cursor, (uint32_t)strlen(con_input));
 }
+
+TEST(client_console, gamepad_submit_input_executes_only_when_console_is_open) {
+    keydest_t const saved_dest = cls.key_dest;
+    uint32_t const saved_cursor = con_cursor;
+    char saved_input[CON_INPUT_LEN];
+    cstring_t old_value = Cvar_String("cl_gamepad_console_submit_test", "0");
+    char saved_value[16];
+
+    strlcpy(saved_input, con_input, sizeof(saved_input));
+    strlcpy(saved_value, old_value ? old_value : "0", sizeof(saved_value));
+    Cvar_Set("cl_gamepad_console_submit_test", "0");
+    CON_SetInput("set cl_gamepad_console_submit_test 1");
+    cls.key_dest = key_game;
+    CON_SubmitInput();
+    T_STREQ(Cvar_String("cl_gamepad_console_submit_test", ""), "0");
+    T_STREQ(con_input, "set cl_gamepad_console_submit_test 1");
+
+    cls.key_dest = key_console;
+    CON_SubmitInput();
+    T_STREQ(Cvar_String("cl_gamepad_console_submit_test", ""), "1");
+    T_STREQ(con_input, "");
+
+    Cvar_Set("cl_gamepad_console_submit_test", saved_value);
+    cls.key_dest = saved_dest;
+    CON_SetInput(saved_input);
+    con_cursor = MIN(saved_cursor, (uint32_t)strlen(con_input));
+}
 #endif
 
 void CON_printf(cstring_t fmt, ...) {
@@ -318,6 +345,10 @@ static void CON_Submit(void) {
     CON_ClearInput();
     Cbuf_Execute();
     CON_PrintCvarResult(command);
+}
+
+void CON_SubmitInput(void) {
+    if (cls.key_dest == key_console) CON_Submit();
 }
 
 static void CON_History(int dir) {
