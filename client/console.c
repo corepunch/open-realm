@@ -25,6 +25,7 @@ static uint32_t con_cursor;
 static char con_history[CON_HISTORY][CON_INPUT_LEN];
 static uint32_t con_history_count;
 static uint32_t con_history_pos;
+static uint32_t con_cycle_input_index;
 static keydest_t con_prev_key_dest = key_game;
 
 static void CON_PrintCvarResult(cstring_t command);
@@ -79,6 +80,98 @@ static void CON_SetInput(cstring_t text) {
     snprintf(con_input, sizeof(con_input), "%s", text ? text : "");
     con_cursor = (uint32_t)strlen(con_input);
 }
+
+/* Game configs may provide a semicolon-separated cycle list for Start+A. */
+void CON_CycleInput(cstring_t cvar) {
+    cstring_t list;
+    cstring_t segment;
+    uint32_t count = 0, selected, total;
+    char command[CON_INPUT_LEN] = "";
+
+    if (cls.key_dest != key_console) return;
+    list = cvar ? Cvar_String(cvar, "") : "";
+    if (!list || !*list) {
+        con_cycle_input_index = 0;
+        CON_ClearInput();
+        return;
+    }
+    for (segment = list; ; ) {
+        cstring_t end = strchr(segment, ';');
+        cstring_t trimmed = segment;
+        size_t length = end ? (size_t)(end - segment) : strlen(segment);
+        while (length && isspace((unsigned char)*trimmed)) trimmed++, length--;
+        while (length && isspace((unsigned char)trimmed[length - 1])) length--;
+        if (length) count++;
+        if (!end) break;
+        segment = end + 1;
+    }
+    if (!count) {
+        con_cycle_input_index = 0;
+        CON_ClearInput();
+        return;
+    }
+    total = count;
+    selected = con_cycle_input_index % total;
+    count = 0;
+    for (segment = list; ; ) {
+        cstring_t end = strchr(segment, ';');
+        cstring_t trimmed = segment;
+        size_t length = end ? (size_t)(end - segment) : strlen(segment);
+        while (length && isspace((unsigned char)*trimmed)) trimmed++, length--;
+        while (length && isspace((unsigned char)trimmed[length - 1])) length--;
+        if (length) {
+            if (count++ == selected) {
+                size_t const copy = MIN(length, sizeof(command) - 1);
+                memcpy(command, trimmed, copy);
+                command[copy] = '\0';
+                break;
+            }
+        }
+        if (!end) break;
+        segment = end + 1;
+    }
+    con_cycle_input_index = (selected + 1) % total;
+    CON_SetInput(command);
+}
+
+#ifdef BZ_TESTS
+#include "shared/test.h"
+TEST(client_console, gamepad_cycle_replaces_console_input_and_wraps) {
+    keydest_t const saved_dest = cls.key_dest;
+    uint32_t const saved_index = con_cycle_input_index;
+    uint32_t const saved_cursor = con_cursor;
+    char saved_input[CON_INPUT_LEN];
+    char saved_cycle[CON_INPUT_LEN];
+    cstring_t old_cycle = Cvar_String("cl_gamepad_start_a_cycle", "");
+
+    strlcpy(saved_input, con_input, sizeof(saved_input));
+    strlcpy(saved_cycle, old_cycle ? old_cycle : "", sizeof(saved_cycle));
+    Cvar_Set("cl_gamepad_start_a_cycle", "first command; second command ;third");
+    cls.key_dest = key_console;
+    CON_SetInput("typed text to replace");
+
+    CON_CycleInput("cl_gamepad_start_a_cycle");
+    T_STREQ(con_input, "first command");
+    T_EQ(con_cursor, strlen(con_input));
+    CON_CycleInput("cl_gamepad_start_a_cycle");
+    T_STREQ(con_input, "second command");
+    CON_CycleInput("cl_gamepad_start_a_cycle");
+    T_STREQ(con_input, "third");
+    CON_CycleInput("cl_gamepad_start_a_cycle");
+    T_STREQ(con_input, "first command");
+
+    cls.key_dest = key_game;
+    CON_SetInput("leave this untouched");
+    CON_CycleInput("cl_gamepad_start_a_cycle");
+    T_STREQ(con_input, "leave this untouched");
+
+    Cvar_Set("cl_gamepad_start_a_cycle", saved_cycle);
+    cls.key_dest = saved_dest;
+    con_cycle_input_index = saved_index;
+    CON_SetInput(saved_input);
+    con_cursor = MIN(saved_cursor, (uint32_t)strlen(con_input));
+}
+#endif
 
 void CON_printf(cstring_t fmt, ...) {
     consoleMessage_t *msg = &messages[current_message++ % MAX_CONSOLE_MESSAGES];
