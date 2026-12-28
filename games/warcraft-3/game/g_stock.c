@@ -217,7 +217,9 @@ bool G_CanUseItemShop(gameClient_t *client, edict_t const *shop) {
 }
 
 bool G_CanUseUnitShop(gameClient_t *client, edict_t const *shop) {
-    return G_IsUnitShop(shop) && G_CanUseShop(client, shop);
+    bool const is_shop = G_IsUnitShop(shop);
+    bool const can_use = is_shop && G_CanUseShop(client, shop);
+    return can_use;
 }
 
 /* Aneu/Aall DataA is the neutral-building activation radius in Warcraft and
@@ -274,6 +276,9 @@ enum {
 
 static int32_t G_ShopInteractionType(edict_t const *shop) {
     cstring_t abilities;
+#if BZ_COMPAT_WORKAROUNDS
+    bool missing_interaction_data = false;
+#endif
 
     if (!shop || !shop->data.UnitAbilities) return 0;
     abilities = shop->data.UnitAbilities->abilList;
@@ -288,7 +293,19 @@ static int32_t G_ShopInteractionType(edict_t const *shop) {
         /* S_SpellData takes (level, Data-slot); neutral interaction is DataB1. */
         type = (int32_t)S_SpellData(FS_SLKKey(ability), 1, 2);
         if (type > 0) return type;
+#if BZ_COMPAT_WORKAROUNDS
+        /* RoC AbilityData has Aneu DataA (the radius) but no DataB field.
+         * Retail's later Aneu DataB1 is 1: select a nearby inventory unit as
+         * the shop patron. Preserve that authored compatibility behavior only
+         * when the row has no interaction type at all. */
+        missing_interaction_data = true;
+#endif
     }
+#if BZ_COMPAT_WORKAROUNDS
+    if (missing_interaction_data) {
+        return SHOP_INTERACT_INVENTORY;
+    }
+#endif
     return 0;
 }
 
