@@ -973,6 +973,11 @@ void G_SpawnEntities(cstring_t map_path, mapLoadYield_t yield) {
     G_FowShutdown();
     G_BlightShutdown();
     memset(&level, 0, sizeof(level));
+#if BZ_COMPAT_WORKAROUNDS
+    /* RoC's shipped Blizzard.j omits InitNeutralBuildings' unit-slot setup;
+     * neutral mercenary stock otherwise starts with zero available entries. */
+    level.stock.unit_slots = 11;
+#endif
     G_ResetSelectionSoundState();
     G_CommandErrorReset();
     G_ResetHeroPassiveCaches();
@@ -1149,6 +1154,10 @@ static edict_t *SP_SpawnAtLocationInternal(uint32_t class_id, uint32_t player, v
     /* SP_SpawnUnit fills collision and the server broad-phase bounds depend on
      * that value. Link only after the class-owned spawn initializer runs. */
     gi.LinkEntity(ent);
+    WC3_UNIT_SPAWN_LOG("created unit=%ld type=%.4s player=%u at=(%.1f,%.1f) angle=%.3f collision=%.1f move=%d hidden=%d model=%u birth=%d\n",
+                       (long)(ent - g_edicts), (cstring_t)&class_id, player, ent->s.origin2.x, ent->s.origin2.y,
+                       ent->s.angle, ent->collision, ent->movetype, !!(ent->s.renderfx & RF_HIDDEN), ent->s.model,
+                       play_birth);
     /* Dynamic unit creation must establish Hero progression independently of
      * presentation data.  SP_SpawnUnit already initializes normal Heroes, but
      * custom/minimal data may omit UnitUI/model rows while still defining Hero
@@ -1305,11 +1314,13 @@ bool SP_FindEmptySpaceAround(edict_t *townhall, uint32_t class_id, vec2_t *out, 
 }
 
 static bool SP_CanPlaceUnitAt(edict_t *unit, vec2_t const *point) {
-    uint8_t const blocked_flags = M_UnitStaticPathingFlags(unit);
     if (!unit || !point) {
         return false;
     }
+    uint8_t const blocked_flags = M_UnitStaticPathingFlags(unit);
     if (!CM_PointIsPathableForRadiusFlags(point, unit->collision, blocked_flags)) {
+        WC3_UNIT_SPAWN_LOG("candidate unit=%ld at=(%.1f,%.1f) rejected=static-path collision=%.1f flags=0x%02x\n",
+                           (long)(unit - g_edicts), point->x, point->y, unit->collision, blocked_flags);
         return false;
     }
 
@@ -1325,6 +1336,10 @@ static bool SP_CanPlaceUnitAt(edict_t *unit, vec2_t const *point) {
         }
         delta = Vector2_sub(&other->s.origin2, point);
         if (Vector2_len(&delta) < unit->collision + other->collision) {
+            WC3_UNIT_SPAWN_LOG("candidate unit=%ld at=(%.1f,%.1f) rejected=unit-overlap blocker=%ld type=%.4s pos=(%.1f,%.1f) radii=(%.1f,%.1f)\n",
+                               (long)(unit - g_edicts), point->x, point->y, (long)(other - g_edicts),
+                               (cstring_t)&other->class_id, other->s.origin2.x, other->s.origin2.y,
+                               unit->collision, other->collision);
             return false;
         }
     }
@@ -1406,9 +1421,66 @@ typedef struct {
     float     spacing;
     vec2_t *out;
     float    *angle;
+    uint32_t candidate_index;
 } unitExitCtx_t;
 
-static bool SP_TryUnitExitCandidate(unitExitCtx_t const *ctx, int grid_x, int grid_y) {
+static void SP_LogUnitSpawnFootprint(cstring_t label, edict_t const *ent) {
+    pathTex_t const *pathtex = ent ? ent->pathtex : NULL;
+    uint32_t blocked = 0;
+    if (!WC3_UNIT_SPAWN_DEBUG_ENABLED() || !ent) return;
+    if (pathtex) {
+        FOR_LOOP(i, (uint32_t)pathtex->width * pathtex->height)
+            if (pathtex->map[i].b) blocked++;
+    }
+    WC3_UNIT_SPAWN_LOG("%s entity=%ld type=%.4s pos=(%.1f,%.1f) collision=%.1f footprint=%ux%u blocked=%u\n",
+                       label, (long)(ent - g_edicts), (cstring_t)&ent->class_id,
+                       ent->s.origin2.x, ent->s.origin2.y, ent->collision,
+                       pathtex ? pathtex->width : 0, pathtex ? pathtex->height : 0, blocked);
+    if (!pathtex) return;
+    /* Keep a useful authored mask in the log without allowing malformed or
+     * unexpectedly large art to produce an unbounded console dump. */
+    uint32_t const width = MIN((uint32_t)pathtex->width, 64u);
+    uint32_t const height = MIN((uint32_t)pathtex->height, 64u);
+    char row[65];
+    FOR_LOOP(y, height) {
+        FOR_LOOP(x, width) row[x] = pathtex->map[x + y * pathtex->width].b ? '#' : '.';
+        row[width] = '\0';
+        WC3_UNIT_SPAWN_LOG("%s-mask entity=%ld row=%u%s\n", label, (long)(ent - g_edicts), y, row);
+    }
+    if (height != pathtex->height || width != pathtex->width)
+        WC3_UNIT_SPAWN_LOG("%s-mask entity=%ld clipped-from=%ux%u\n", label, (long)(ent - g_edicts),
+                           pathtex->width, pathtex->height);
+}
+
+static void SP_LogNearbySpawnEntities(edict_t *producer, edict_t *unit) {
+    float const capture_radius = 768.0f;
+    if (!WC3_UNIT_SPAWN_DEBUG_ENABLED()) return;
+    FOR_LOOP(i, globals.num_edicts) {
+        edict_t *other = &globals.edicts[i];
+        vec2_t delta;
+        float distance;
+        float footprint_distance;
+        bool building;
+        if (other == producer || other == unit || !other->inuse || !(other->svflags & SVF_MONSTER)) continue;
+        building = G_UnitIsBuilding(other->class_id);
+        if (!building && other->movetype == MOVETYPE_NONE) continue;
+        delta = Vector2_sub(&other->s.origin2, &producer->s.origin2);
+        distance = Vector2_len(&delta);
+        footprint_distance = building ? CM_DistanceToPathingFootprint(other, &producer->s.origin2) : distance;
+        if ((!building && distance > capture_radius + MAX(0.0f, other->collision)) ||
+            (building && footprint_distance > capture_radius)) continue;
+        WC3_UNIT_SPAWN_LOG("nearby entity=%ld kind=%s type=%.4s pos=(%.1f,%.1f) center-distance=%.1f footprint-distance=%.1f collision=%.1f move=%d same-layer=%d dead=%d hidden=%d\n",
+                           (long)(other - g_edicts), building ? "building" : "unit", (cstring_t)&other->class_id,
+                           other->s.origin2.x, other->s.origin2.y, distance, footprint_distance,
+                           other->collision, other->movetype,
+                           M_UnitsShareCollisionDomain(other, unit), !!(other->svflags & SVF_DEADMONSTER),
+                           !!(other->s.renderfx & RF_HIDDEN));
+        SP_LogUnitSpawnFootprint("nearby-footprint", other);
+    }
+}
+
+static bool SP_TryUnitExitCandidate(unitExitCtx_t *ctx, int grid_x, int grid_y) {
+    uint32_t const index = ctx->candidate_index++;
     vec2_t const candidate = {
         ctx->producer->s.origin2.x + (float)grid_x * ctx->spacing,
         ctx->producer->s.origin2.y + (float)grid_y * ctx->spacing,
@@ -1417,14 +1489,22 @@ static bool SP_TryUnitExitCandidate(unitExitCtx_t const *ctx, int grid_x, int gr
     /* MOVETYPE_NONE buildings are omitted from the dynamic collision scan;
      * their authored pathing footprint still owns the space the new unit
      * must clear before it becomes visible. */
-    if (CM_DistanceToPathingFootprint(ctx->producer, &candidate) < ctx->unit->collision)
+    float const footprint_distance = CM_DistanceToPathingFootprint(ctx->producer, &candidate);
+    if (footprint_distance < ctx->unit->collision) {
+        WC3_UNIT_SPAWN_LOG("candidate=%u unit=%ld grid=(%d,%d) at=(%.1f,%.1f) rejected=producer-footprint distance=%.1f unit-radius=%.1f\n",
+                           index, (long)(ctx->unit - g_edicts), grid_x, grid_y,
+                           candidate.x, candidate.y, footprint_distance, ctx->unit->collision);
         return false;
+    }
     if (!SP_CanPlaceUnitAt(ctx->unit, &candidate)) {
         return false;
     }
     *ctx->out = candidate;
     *ctx->angle = atan2f(candidate.y - ctx->producer->s.origin2.y,
                          candidate.x - ctx->producer->s.origin2.x);
+    WC3_UNIT_SPAWN_LOG("candidate=%u unit=%ld grid=(%d,%d) selected at=(%.1f,%.1f) angle=%.3f producer-footprint-distance=%.1f\n",
+                       index, (long)(ctx->unit - g_edicts), grid_x, grid_y,
+                       candidate.x, candidate.y, *ctx->angle, footprint_distance);
     return true;
 }
 
@@ -1441,7 +1521,14 @@ bool SP_FindUnitExitPosition(edict_t *producer, edict_t *unit, vec2_t *out, floa
         return false;
     }
 
-    ctx = (unitExitCtx_t){ producer, unit, 64.0f, out, angle };
+    ctx = (unitExitCtx_t){ producer, unit, 64.0f, out, angle, 0 };
+    WC3_UNIT_SPAWN_LOG("search begin producer=%ld type=%.4s center=(%.1f,%.1f) unit=%ld type=%.4s collision=%.1f\n",
+                       (long)(producer - g_edicts), (cstring_t)&producer->class_id,
+                       producer->s.origin2.x, producer->s.origin2.y, (long)(unit - g_edicts),
+                       (cstring_t)&unit->class_id, unit->collision);
+    SP_LogUnitSpawnFootprint("producer-footprint", producer);
+    SP_LogUnitSpawnFootprint("unit", unit);
+    SP_LogNearbySpawnEntities(producer, unit);
 
     for (int ring = 1; tested < max_candidates; ring++) {
         int const lo = -ring;
@@ -1460,5 +1547,7 @@ bool SP_FindUnitExitPosition(edict_t *producer, edict_t *unit, vec2_t *out, floa
             if (SP_TryUnitExitCandidate(&ctx, lo, y)) return true;
         }
     }
+    WC3_UNIT_SPAWN_LOG("search failed producer=%ld unit=%ld candidates=%u\n",
+                       (long)(producer - g_edicts), (long)(unit - g_edicts), ctx.candidate_index);
     return false;
 }
