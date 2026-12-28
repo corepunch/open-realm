@@ -73,13 +73,17 @@ the in-game quick save/load controls or save menu.
 
 ## Compile
 
-Build the aarch64 PortMaster package from the repository root with Docker
-Buildx and ARM64 emulation enabled:
+Build the aarch64 PortMaster package from the repository root. The script uses
+Docker Buildx when Docker is installed, and falls back to Podman when Docker is
+not installed. On x86 hosts, enable ARM64 emulation with the matching engine:
 
 ```sh
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 dist-scripts/portmaster/build.sh
 ```
+
+For Podman, use `podman run --privileged --rm tonistiigi/binfmt --install
+arm64` instead.
 
 The build uses Ubuntu 22.04, SDL2, GLES3, and bundled FFmpeg libraries. The
 original Warcraft III game data is not included.
