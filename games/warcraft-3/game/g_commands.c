@@ -36,6 +36,11 @@ static cheatToggleValue_t const cheat_toggle_values[] = {
  * gameplay relationship. Keep it out of GAMECLIENT so save compatibility does
  * not depend on which multiselect subgroup happened to own the HUD. */
 static uint32_t selection_focus[MAX_CLIENTS];
+typedef struct {
+    uint32_t entity;
+    uint32_t spawn_time;
+} gamepadPortraitCamera_t;
+static gamepadPortraitCamera_t gamepad_portrait_camera[MAX_CLIENTS];
 #ifdef BZ_TESTS
 static uint32_t test_selection_checks;
 void G_ResetTestSelectionChecks(void) { test_selection_checks = 0; }
@@ -3139,6 +3144,51 @@ static void CMD_PortraitCameraDown(edict_t *clent, uint32_t argc, cstring_t argv
     clent->client->camera.target_mode = CAMERA_TARGET_FOLLOW;
 }
 
+static int32_t G_ClientIndex(gameClient_t *client) {
+    ptrdiff_t index;
+
+    if (!client || !game.clients) return -1;
+    index = client - game.clients;
+    return index >= 0 && index < MAX_CLIENTS ? (int32_t)index : -1;
+}
+
+static void CMD_GamepadPortraitCameraDown(edict_t *clent, uint32_t argc, cstring_t argv[]) {
+    gameClient_t *client = clent ? clent->client : NULL;
+    edict_t *target;
+    int32_t index = G_ClientIndex(client);
+
+    (void)argc;
+    (void)argv;
+    if (index < 0) return;
+    target = G_GetMainSelectedUnit(client);
+    if (client->no_control || client->camera.target_controller || !target ||
+        !G_IsEntitySelected(client, target)) return;
+    G_ClientSetCameraPosition(clent, &target->s.origin2);
+    client->camera.target_controller = target;
+    client->camera.target_offset = (vec2_t){ 0, 0 };
+    client->camera.target_mode = CAMERA_TARGET_FOLLOW;
+    gamepad_portrait_camera[index] = (gamepadPortraitCamera_t){ target->s.number, target->spawn_time };
+}
+
+static void CMD_GamepadPortraitCameraUp(edict_t *clent, uint32_t argc, cstring_t argv[]) {
+    gameClient_t *client = clent ? clent->client : NULL;
+    gamepadPortraitCamera_t *held;
+    edict_t *target;
+    int32_t index = G_ClientIndex(client);
+
+    (void)argc;
+    (void)argv;
+    if (index < 0) return;
+    held = &gamepad_portrait_camera[index];
+    if (held->entity > 0 && held->entity < globals.num_edicts) {
+        target = &globals.edicts[held->entity];
+        if (target->inuse && target->spawn_time == held->spawn_time &&
+            client->camera.target_controller == target)
+            G_ClearCameraTarget(client, "CMD_GamepadPortraitCameraUp");
+    }
+    *held = (gamepadPortraitCamera_t){ 0, 0 };
+}
+
 /* Gamepad shortcuts are server commands, not client-side selection/order hacks.
  * This keeps shared-control, visibility, and rally permissions authoritative. */
 CLIENTCOMMAND(GamepadRally) {
@@ -3571,6 +3621,8 @@ clientCommand_t clientCommands[] = {
     { "cyclesubgroupback", CMD_CycleSubgroupBack },
     { "+portraitcamera", CMD_PortraitCameraDown },
     { "-portraitcamera", CMD_PortraitCameraUp },
+    { "+gamepadportraitcamera", CMD_GamepadPortraitCameraDown },
+    { "-gamepadportraitcamera", CMD_GamepadPortraitCameraUp },
     { "quickcamera", CMD_QuickCamera },
     { "gamepadrally", CMD_GamepadRally },
     { "gamepadbase", CMD_GamepadBase },

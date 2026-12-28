@@ -36,7 +36,8 @@ inverts) apply; `joy_name` labels the pad. Recognized pads keep using
 Defaults: `JOYA` `+select` (same command as `MOUSE1`), `JOYX` `+smart` (as
 `MOUSE2`), `JOYB` `+cancel`, `JOYY` `+radial`, `JOYLB` `+statuspanel`, `JOYRB`
 `+selectvisible`, `JOYLT` `+selectremove`, `JOYRT` `+selectadd`, `JOYSTART`
-`+system`, `JOYBACK` `+escape`, `JOYRSTICK` `zoomdefault`, D-pad
+`+system`, `JOYBACK` `+escape`, `JOYLSTICK` `+portraitcamera` (follow the
+focused selected unit while held), `JOYRSTICK` `zoomdefault`, D-pad
 `+dpadup/right/down/left`. A standalone Start tap opens the game menu when
 Start is released. Holding Start with another button uses the configured
 modifier action instead; for example, Start+RB opens the menu. Bound to a

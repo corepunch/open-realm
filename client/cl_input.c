@@ -60,7 +60,7 @@ typedef struct {
     bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
          start_a_chord, start_a_submitted, start_x_chord, paint, paint_additive, paint_remove,
-         status_panel_mode, build_queue_mode;
+         status_panel_mode, build_queue_mode, left_stick_camera;
     vec2_t a_origin;
     bool left_stick_neutral_required;
     bool down_dpad[4];
@@ -161,7 +161,23 @@ static void CL_GamepadReleaseBound(void) {
         if (gamepad_bind_held[i][0]) CL_GamepadRunBound((int)i, false, SDL_GetTicks());
 }
 
+/* Match the selected-unit portrait's momentary camera follow behavior. The
+ * server resolves the focused unit and remembers it until the matching release. */
+static void CL_GamepadLeftStickCamera(bool down) {
+    if (down) {
+        if (gamepad.left_stick_camera || !CL_GameplayInputReady() || CL_GamepadModal() ||
+            !cl.selection.num_selected) return;
+        Cmd_ExecuteString("cmd +gamepadportraitcamera");
+        gamepad.left_stick_camera = true;
+        return;
+    }
+    if (!gamepad.left_stick_camera) return;
+    Cmd_ExecuteString("cmd -gamepadportraitcamera");
+    gamepad.left_stick_camera = false;
+}
+
 static void CL_GamepadReset(void) {
+    CL_GamepadLeftStickCamera(false);
     CL_GamepadReleaseBound();
     CL_GamepadCancelARelease();
     gamepad.a = gamepad.b = gamepad.x = gamepad.y = gamepad.paint = false;
@@ -192,6 +208,7 @@ static void CL_GamepadReset(void) {
 }
 
 static void CL_GamepadResetHeld(void) {
+    CL_GamepadLeftStickCamera(false);
     CL_GamepadReleaseBound();
     CL_GamepadCancelARelease();
     gamepad.a = gamepad.b = gamepad.x = gamepad.paint = false;
@@ -1068,7 +1085,9 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
         case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
             CL_GamepadRightStick(down);
             break;
-        case SDL_CONTROLLER_BUTTON_LEFTSTICK: break;
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+            CL_GamepadLeftStickCamera(down);
+            break;
         case SDL_CONTROLLER_BUTTON_START:
             if (gamepad.start == down) break;
             gamepad.start = down;
@@ -1105,6 +1124,7 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
  * to a controller key they take the pad route (virtual cursor, paint, radial). */
 static struct { cstring_t name; int role; } const gamepad_commands[] = {
     {"cancel", SDL_CONTROLLER_BUTTON_B}, {"radial", SDL_CONTROLLER_BUTTON_Y},
+    {"portraitcamera", SDL_CONTROLLER_BUTTON_LEFTSTICK},
     {"statuspanel", SDL_CONTROLLER_BUTTON_LEFTSHOULDER}, {"selectvisible", SDL_CONTROLLER_BUTTON_RIGHTSHOULDER},
     {"selectremove", CL_GAMEPAD_LT}, {"selectadd", CL_GAMEPAD_RT},
     {"system", SDL_CONTROLLER_BUTTON_START}, {"escape", SDL_CONTROLLER_BUTTON_BACK},
@@ -2213,6 +2233,7 @@ static void CL_ScrollFrame(void) {
     if (cam_south) dy -= 1.0f;
     if (CL_GamepadConnected() && Cvar_Integer("cl_gamepad", 0) && !gamepad.y &&
         !gamepad.status_panel_mode && !gamepad.build_queue_mode &&
+        !gamepad.left_stick_camera &&
         !gamepad.left_stick_neutral_required &&
         !SCR_GamepadRadialActive()) {
         float const pan_scale = gamepad.lb && !gamepad.status_panel_mode && !gamepad.build_queue_mode
