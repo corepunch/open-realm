@@ -61,6 +61,8 @@ Thanks to early testers of the portmaster version: Ganimoth, ddrsoul and DeadTed
 | **Start + D-pad up/down** | Quick save / quick load. |
 | **Select** | Escape/cancel; also skips many cinematics. |
 | **Start** | Open the in-game main menu. |
+| **LB + X**| Repeat last cast / repeat last building placement |
+| **LB + Y** | Attack current cursor position |
 
 The left stick pans the world under the centered cursor. In modal menus it
 moves the pointer instead. Selection follows the game's ownership, visibility,
@@ -70,6 +72,11 @@ When the hover menu is open if there are more commands or hero items you can pre
 
 Configuration and save data are stored in the port's `conf/` directory. Use
 the in-game quick save/load controls or save menu.
+
+Cheats
+| **Start + Y** | Open/close console |
+| **Start + B** | Cycle through cheats while console open |
+| **Start + Hold B** | Apply cheat while console open and cheat selected|
 
 ## Compile
 
