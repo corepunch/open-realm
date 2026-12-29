@@ -175,11 +175,11 @@ TEST(sc2_control, unit_behavior_expire_effect_runs_after_authored_duration) {
     T_FEQ(unit->unit.behaviors[0].duration,0.2f,0.001f);
     SC2_RunFrame();
     T_ASSERT(SC2_UnitAlive(&unit->unit));
-    sc2_test_time=150; SC2_RunFrame();
+    T_FEQ(unit->unit.behaviors[0].duration,0.1f,0.001f);
+    sc2_test_time+=FRAMETIME; SC2_RunFrame();
     T_ASSERT(SC2_UnitAlive(&unit->unit));
-    sc2_test_time=200; SC2_RunFrame();
-    T_ASSERT(SC2_UnitAlive(&unit->unit));
-    sc2_test_time=250; SC2_RunFrame();
+    T_EQ(unit->unit.behavior_n,0u);
+    sc2_test_time+=FRAMETIME; SC2_RunFrame();
     T_ASSERT(!SC2_UnitAlive(&unit->unit));
     sc2_runtime_combat_end(&saved);
 }
