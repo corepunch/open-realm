@@ -1,4 +1,5 @@
 /* galaxy_ui.h — UI, objective, ping, and help-panel natives */
+#include "../hud/hud.h"
 /* Objectives are server-owned script state; IDs remain stable until map shutdown. */
 #define BZ_SC2_OBJECTIVES 256 // objectives/map; bounds script-owned mission records; used as objective capacity
 
@@ -80,6 +81,38 @@ static uint32_t sc2_HelpPanelDisplayPage(jass_t *j){ (void)j; return jass_pushnu
 static uint32_t sc2_HelpPanelEnableTechTreeButton(jass_t *j){ (void)j; return jass_pushnull(j); }
 static uint32_t sc2_DialogControlSetPropertyAsText(jass_t *j){ (void)j; return jass_pushnull(j); }
 static uint32_t sc2_DialogControlSetVisible(jass_t *j)       { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_DialogControlHookupStandard(jass_t *j) {
+    int32_t type = jass_checkinteger(j, 1);
+    cstring_t path = jass_checkstring(j, 2);
+    if (jass_rterror_pending(j)) return 0;
+    int32_t control = 0;
+    if (!SC2_HUD_DialogControlHookup(type, path, &control)) {
+        jass_rterror(j, "DialogControlHookupStandard: unsupported type or unresolved standard layout path");
+        return 0;
+    }
+    return jass_pushinteger(j, control);
+}
+static uint32_t sc2_DialogControlLastCreated(jass_t *j) {
+    return jass_pushinteger(j, SC2_HUD_DialogControlLastCreated());
+}
+static uint32_t sc2_DialogControlSetPosition(jass_t *j) {
+    int32_t control = jass_checkinteger(j, 1);
+    sc2GGroup_t *players = sc2_player_group_arg(j, 2);
+    int32_t anchor = jass_checkinteger(j, 3);
+    int32_t offset_x = jass_checkinteger(j, 4), offset_y = jass_checkinteger(j, 5);
+    if (jass_rterror_pending(j)) return 0;
+    if (!players) {
+        jass_rterror(j, "DialogControlSetPosition: invalid playergroup");
+        return 0;
+    }
+    for (int32_t i = 0; i < players->count; i++)
+        if (!SC2_HUD_DialogControlSetPosition(control, (uint32_t)players->items[i],
+                                              anchor, offset_x, offset_y)) {
+            jass_rterror(j, "DialogControlSetPosition: invalid control, player, or anchor");
+            return 0;
+        }
+    return 0;
+}
 static uint32_t sc2_HelpPanelAddTutorial(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelShowTechTreeRace(jass_t *j)     { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_PingCreate(jass_t *j)                    { (void)j; return jass_pushnull(j); }

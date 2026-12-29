@@ -4,21 +4,36 @@
 static char sc2_command_click[SC2_COMMAND_SLOTS][160];
 static char sc2_command_tip[SC2_COMMAND_SLOTS][512];
 
-bool SC2_HUD_CommandEnabled(edict_t const *unit, cstring_t abilcmd) {
-    if (!unit || !SC2_UnitAlive(&unit->unit) || (unit->unit.states & (1u<<SC2_UNIT_PAUSED))) return false;
-    char ability[64], command[64];
-    if (sscanf(abilcmd,"%63[^,],%63s",ability,command)!=2) return false;
-    for (int i=0;i<unit->unit.abil_n;i++) {
-        sc2UnitAbil_t const *abil=&unit->unit.abils[i];
-        if (strcmp(abil->link,ability)) continue;
-        return !abil->disabled && !abil->hidden && SC2_CommandSupported(ability,command);
+static bool sc2_hud_command_position(sc2CardButton_t const *card,uint32_t *position) {
+    if (!card || !position) return false;
+    uint32_t row=card->row,column=card->column;
+    if (!card->row_present || !card->column_present) {
+        *position=card->index;
+        return *position<SC2_COMMAND_SLOTS;
     }
-    return false;
+    if (row>=3u || column>=5u) return false;
+    *position=row*5u+column;
+    return *position<SC2_COMMAND_SLOTS;
 }
-void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2BaseFrame_t *root, edict_t const *unit) {
+
+static bool sc2_hud_card_visible(edict_t const *unit,sc2CardButton_t const *card) {
+    if (!unit || !card || !card->abilcmd[0]) return true;
+    char ability[64],command[64];
+    if (sscanf(card->abilcmd,"%63[^,],%63s",ability,command)!=2) return true;
+    sc2TechAction_t const *action=NULL;
+    sc2TechLookupStatus_t const status=SC2_MapTechActionByAbilCmd(unit->unit.type,ability,command,&action);
+    return status!=SC2_TECH_LOOKUP_FOUND || !action ||
+        SC2_TechTreeActionVisibleForProducer(unit,action);
+}
+
+void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2BaseFrame_t *root, edict_t *client, edict_t const *unit) {
     if (!frames || !root) return;
-    sc2UnitPresentation_t presentation={0};
-    if (unit) SC2_MapUnitPresentation(unit->unit.type,&presentation);
+    sc2CardButton_t const *cards=NULL;
+    uint32_t card_count=0;
+    if (unit && client && client->client &&
+        SC2_MapUnitCardView(unit->unit.type,client->client->command_card,&cards,&card_count)!=SC2_TECH_LOOKUP_FOUND) {
+        cards=NULL; card_count=0;
+    }
     for (uint32_t i=0;i<count;i++) {
         sc2BaseFrame_t *btn=&frames[i]; int slot;
         if (btn->sc2_type!=SC2_FRAMETYPE_COMMAND_BUTTON || btn->parent_index!=root->number) continue;
@@ -29,12 +44,14 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
             frames[j].ui_flags|=SC2_UIFLAG_HIDDEN;
             if (frames[j].sc2_type==SC2_FRAMETYPE_IMAGE) frames[j].image=0;
         }
-        for (int n=0;n<SC2_COMMAND_SLOTS;n++) {
-            sc2CardButton_t const *card=&presentation.cards[n];
-            if (!*card->face || card->row*5+card->column!=(uint32_t)slot) continue;
+        for (uint32_t n=0;n<card_count;n++) {
+            sc2CardButton_t const *card=&cards[n];
+            uint32_t position=0;
+            if (!*card->face || !sc2_hud_command_position(card,&position) || position!=(uint32_t)slot) continue;
+            if (!sc2_hud_card_visible(unit,card)) continue;
             sc2ButtonFace_t face;
             if (!SC2_MapButtonFace(card->face,&face)) { fprintf(stderr,"SC2 HUD: unresolved button '%s' for '%s'\n",card->face,unit->unit.type); continue; }
-            bool enabled=SC2_HUD_CommandEnabled(unit,card->abilcmd);
+            bool enabled=card->submenu[0] || SC2_CommandEnabled(unit,card->abilcmd,NULL);
             bool hidden=false;
             for (int a=0;a<unit->unit.abil_n;a++) {
                 size_t len=strlen(unit->unit.abils[a].link);
@@ -46,9 +63,10 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
             cstring_t name=SC2_HUD_Localized(face.name), key=SC2_HUD_Localized(face.hotkey);
             snprintf(sc2_command_tip[slot],sizeof(sc2_command_tip[slot]),"%s%s",name,enabled ? "" : " (unavailable)");
             btn->tooltip=sc2_command_tip[slot];
-            snprintf(sc2_command_click[slot],sizeof(sc2_command_click[slot]),"button %s",card->abilcmd);
+            snprintf(sc2_command_click[slot],sizeof(sc2_command_click[slot]),"cardbutton %u",card->index);
             btn->onclick=enabled ? sc2_command_click[slot] : NULL;
             btn->hotkey=enabled && strlen(key)==1 ? (uint8_t)key[0] : 0;
+            break;
         }
     }
 }

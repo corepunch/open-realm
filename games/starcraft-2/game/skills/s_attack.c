@@ -27,23 +27,37 @@ static bool sc2_damage_filter_matches(edict_t const *source, edict_t const *vict
     else if (player<32 && other<32 && (sc2_players[player].alliances[other]&1u)) flags|=1ull<<2;
     else flags|=1ull<<4;
     flags&=~((1ull<<5)|(1ull<<6)); flags|=1ull<<(victim->move.flying ? 5 : 6);
-    if (victim->unit.states&(1u<<6)) flags|=1ull<<31;
-    if (!SC2_UnitAlive(&victim->unit)) flags|=1ull<<33;
-    if (SC2_UnitHidden(&victim->unit)) flags|=1ull<<35;
-    if (victim->unit.states&(1u<<SC2_UNIT_INVULNERABLE)) flags|=1ull<<37;
+    if (victim->unit.states&(1u<<6)) flags|=1ull<<SC2_TARGET_STASIS;
+    if (!SC2_UnitAlive(&victim->unit)) flags|=1ull<<SC2_TARGET_DEAD;
+    if (SC2_UnitHidden(&victim->unit)) flags|=1ull<<SC2_TARGET_HIDDEN;
+    if (victim->unit.states&(1u<<SC2_UNIT_INVULNERABLE)) flags|=1ull<<SC2_TARGET_INVULNERABLE;
     return (flags&effect->required)==effect->required && !(flags&effect->excluded);
 }
 static void sc2_damage_unit(edict_t *source, edict_t *victim, float amount) {
     if (!victim->inuse || !victim->unit.initialized || !SC2_UnitAlive(&victim->unit) || amount<=0 ||
         (victim->unit.states&(1u<<SC2_UNIT_INVULNERABLE))) return;
     sc2UnitPresentation_t presentation;
-    float armor=SC2_MapUnitPresentation(victim->unit.type,&presentation) ? presentation.armor : 0;
-    float old=victim->unit.vitals[0].value,damage=MAX(0.5f,amount-armor);
-    SC2_UnitSetProperty(&victim->unit,0,old-damage);
+    bool has_catalog=SC2_MapUnitPresentation(victim->unit.type,&presentation);
+    float armor=has_catalog ? presentation.armor : 0;
+    float shield_armor=has_catalog ? presentation.shield_armor : 0;
+    float shield_old=victim->unit.vitals[2].value,shield_damage=0,life_damage=0;
+    if (shield_old>0) {
+        float shield_hit=MAX(0.5f,amount-shield_armor);
+        shield_damage=MIN(shield_old,shield_hit);
+        SC2_UnitSetProperty(&victim->unit,8,shield_old-shield_damage);
+        float overflow=MAX(0,shield_hit-shield_old);
+        if (overflow>0) life_damage=MAX(0.5f,overflow-armor);
+    } else {
+        life_damage=MAX(0.5f,amount-armor);
+    }
+    float life_old=victim->unit.vitals[0].value;
+    float life_applied=MIN(life_old,life_damage);
+    if (life_applied>0) SC2_UnitSetProperty(&victim->unit,0,life_old-life_applied);
     bool died=!SC2_UnitAlive(&victim->unit);
     SC2_UpdateUnit(victim);
     if (died) source->unit.kills++;
-    galaxy_combat_damage(sc2_level.vm,source,victim,MIN(old,damage),died);
+    galaxy_combat_damage(sc2_level.vm,source,victim,shield_damage+life_applied,
+                         shield_damage>0,life_applied>0,died);
 }
 void SC2_WeaponDamage(edict_t *unit, edict_t *target, sc2WeaponPresentation_t const *weapon) {
     /* Capture impact geometry before death/property events can change the target. */

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CUpgrade default="1"><MaxLevel value="1"/></CUpgrade>
+    <CUpgrade id="FixtureUpgrade" parent="$CUpgrade"/>
+</Catalog>

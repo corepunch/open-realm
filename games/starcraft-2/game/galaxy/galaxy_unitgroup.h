@@ -52,6 +52,12 @@ static uint32_t sc2_UnitGroupUnit(jass_t *j) {
     int32_t h=g && n>=0 && n<g->count ? g->items[n] : 0;
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)(sc2_group_unit_matches(h,0)?h:0),"unit");
 }
+static uint32_t sc2_UnitGroupUnitFromEnd(jass_t *j) {
+    sc2GGroup_t *g=sc2_unit_group(j); int32_t n=jass_checkinteger(j,2);
+    int32_t h=g && n>0 && n<=g->count ? g->items[g->count-n] : 0;
+    if (!sc2_group_unit_matches(h,0)) return jass_pushnullhandle(j,"unit");
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unit");
+}
 static uint32_t sc2_unit_group_filter(jass_t *j, bool region) {
     sc2GGroup_t *g=sc2_unit_group(j); int player=region ? -1 : jass_checkinteger(j,2);
     sc2Region_t *r=region ? sc2_region(j,2) : NULL; int32_t limit=jass_checkinteger(j,3);

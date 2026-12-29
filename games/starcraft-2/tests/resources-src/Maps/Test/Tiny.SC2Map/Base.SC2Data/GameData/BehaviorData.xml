@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CBehaviorResource id="FixtureMineralResource">
+        <Capacity value="1800"/>
+        <Contents value="700"/>
+        <HarvestTime value="2.5"/>
+        <HarvestAmount value="5"/>
+        <ReturnDelay value="0.5"/>
+        <EnabledSearchRadius value="5"/>
+        <EnabledSearchFilters value="Worker;Dead"/>
+        <Flags index="RemoveWhenEmpty" value="1"/>
+        <Flags index="HideHarvesters" value="1"/>
+    </CBehaviorResource>
+    <CBehaviorResource id="FixtureRawGas">
+        <Capacity value="32000"/>
+        <Contents value="2500"/>
+        <HarvestAmount value="4"/>
+    </CBehaviorResource>
+</Catalog>

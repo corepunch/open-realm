@@ -3,6 +3,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -309,6 +310,8 @@ static void setup_sc2_tests(void) {
     cstring_t argv[] = { "test_sc2", "-config", "" };
     Com_Init(3, argv);
     T_ASSERT(FS_AddArchive(TEST_SC2_MPQ) != NULL);
+    cstring_t data_root=getenv("SC2_TEST_DATA_ROOT");
+    if (data_root && *data_root) T_ASSERT(FS_AddDataDirectory(data_root));
     sc2_tests_initialized = true;
 }
 
@@ -659,6 +662,118 @@ TEST(sc2_map, sc2_map_loads_xml_objects_and_terrain) {
     T_FEQ(unit.unit_properties[20],3.75f,0.001f); T_FEQ(unit.unit_properties[12],2,0.001f);
     T_FEQ(unit.move_height, 1.25f, 0.001f);
     {
+        sc2TechUnitEconomy_t economy;
+        T_ASSERT(SC2_MapUnitEconomy("Marine", &economy));
+        T_FEQ(economy.mineral_cost,50,0.001f); T_FEQ(economy.vespene_cost,25,0.001f);
+        T_FEQ(economy.build_time,18,0.001f); T_FEQ(economy.supply_required,2,0.001f);
+        T_ASSERT(!(economy.value_mask & SC2_TECH_VALUE_RESOURCE_DROPOFF));
+        T_ASSERT(SC2_MapUnitEconomy("SupplyDepot", &economy));
+        T_FEQ(economy.supply_provided,8,0.001f);
+        T_ASSERT((economy.resource_dropoff_present_mask & 3u)==3u);
+        T_ASSERT((economy.resource_dropoff_mask & 1u)!=0 && (economy.resource_dropoff_mask & 2u)==0);
+        T_ASSERT(economy.value_mask & SC2_TECH_VALUE_RESOURCE_DROPOFF);
+        T_ASSERT(SC2_MapUnitEconomy("FixtureGasBuilding", &economy));
+        T_ASSERT(economy.built_on_present && economy.built_on_count==1);
+        T_STREQ(economy.built_on[0],"FixtureGeyser");
+        sc2MapObject_t fixture_structure;
+        T_ASSERT(SC2_MapResolveUnit("FixtureStructure",&fixture_structure));
+        T_ASSERT(fixture_structure.unit_flags&SC2_UNIT_FLAG_STRUCTURE);
+        {
+            sc2TechHarvestInfo_t harvest;
+            sc2TechResourceBehavior_t resource;
+            T_ASSERT(SC2_MapHarvestInfo("FixtureHarvest", &harvest));
+            T_FEQ(harvest.acquire_radius,10,0.001f);
+            T_ASSERT(harvest.resource_allowed_present_mask & (1u<<SC2_TECH_RESOURCE_MINERALS));
+            T_ASSERT(harvest.resource_allowed[SC2_TECH_RESOURCE_MINERALS]);
+            T_ASSERT(harvest.resource_allowed_present_mask & (1u<<SC2_TECH_RESOURCE_VESPENE));
+            T_ASSERT(!harvest.resource_allowed[SC2_TECH_RESOURCE_VESPENE]);
+            T_ASSERT(harvest.resource_amount_request_present_mask & (1u<<SC2_TECH_RESOURCE_MINERALS));
+            T_FEQ(harvest.resource_amount_request[SC2_TECH_RESOURCE_MINERALS],30,0.001f);
+            T_ASSERT(SC2_MapResourceBehavior("FixtureMineralResource", &resource));
+            T_FEQ(resource.capacity,1800,0.001f); T_FEQ(resource.contents,700,0.001f);
+            T_FEQ(resource.harvest_time,2.5f,0.001f); T_FEQ(resource.harvest_amount,5,0.001f);
+            T_ASSERT(resource.value_mask&SC2_TECH_RESOURCE_REMOVE_WHEN_EMPTY); T_ASSERT(resource.remove_when_empty);
+            T_ASSERT(resource.value_mask&SC2_TECH_RESOURCE_HIDE_HARVESTERS); T_ASSERT(resource.hide_harvesters);
+            T_ASSERT(resource.resource_type_mask & (1u<<SC2_TECH_RESOURCE_MINERALS));
+            T_ASSERT(resource.resource_state_mask & SC2_TECH_RESOURCE_STATE_HARVESTABLE);
+            T_ASSERT(SC2_MapResourceBehavior("FixtureRawGas", &resource));
+            T_ASSERT(resource.value_mask & SC2_TECH_RESOURCE_CONTENTS);
+            T_ASSERT(!(resource.value_mask & SC2_TECH_RESOURCE_HARVEST_TIME));
+        }
+        {
+            sc2TechRequirement_t const *use,*show;
+            sc2TechReqNode_t const *and_node,*count_node,*allow_node;
+            sc2TechAlias_t const *alias;
+            T_EQ(SC2_MapTechRequirementCount("HaveFixture",SC2_TECH_REQ_USE),1);
+            T_EQ(SC2_MapTechRequirementCount("HaveFixture",SC2_TECH_REQ_SHOW),1);
+            use=SC2_MapTechRequirement("HaveFixture",SC2_TECH_REQ_USE);
+            show=SC2_MapTechRequirementAt("HaveFixture",SC2_TECH_REQ_SHOW,0);
+            T_ASSERT(use && show && use->present && show->present);
+            and_node=SC2_MapTechRequirementNode(use->root_node);
+            T_ASSERT(and_node && and_node->kind==SC2_TECH_NODE_AND && and_node->child_count==3);
+            count_node=SC2_MapTechRequirementChild(and_node,0);
+            T_ASSERT(count_node && count_node->kind==SC2_TECH_NODE_COUNT_UNIT);
+            T_STREQ(count_node->state,"CompleteOnlyAtUnit"); T_STREQ(count_node->unlock,"Barracks");
+            alias=SC2_MapTechRequirementAlias(count_node,0);
+            T_ASSERT(alias); T_STREQ(alias->source_id,"Alias_Barracks"); T_STREQ(alias->unit_id,"Barracks");
+            allow_node=SC2_MapTechRequirementNode(show->root_node);
+            T_ASSERT(allow_node && allow_node->kind==SC2_TECH_NODE_ALLOW_UNIT);
+            T_STREQ(allow_node->link,"Marine");
+            use=SC2_MapTechRequirement("LongRequirement",SC2_TECH_REQ_USE);
+            T_ASSERT(use && !use->unresolved);
+            const sc2TechReqNode_t *long_literal=SC2_MapTechRequirementNode(use->root_node);
+            T_ASSERT(long_literal && long_literal->kind==SC2_TECH_NODE_LITERAL && long_literal->has_value);
+            T_FEQ(long_literal->value,1,0.001f);
+            const sc2TechReqNode_t *eq=SC2_MapTechRequirementChild(and_node,2);
+            const sc2TechReqNode_t *zero=SC2_MapTechRequirementChild(eq,0);
+            T_ASSERT(eq && eq->kind==SC2_TECH_NODE_COMPARE && eq->compare==SC2_TECH_COMPARE_EQ);
+            T_ASSERT(zero && zero->kind==SC2_TECH_NODE_LITERAL && zero->has_value);
+            T_FEQ(zero->value,0,0.001f);
+        }
+        {
+            sc2UpgradeInfo_t upgrade;
+            T_ASSERT(SC2_MapUpgradeInfo("FixtureUpgrade",&upgrade));
+            T_ASSERT(upgrade.value_mask & SC2_TECH_VALUE_MAX_LEVEL);
+            T_EQ(upgrade.max_level,1);
+        }
+        {
+            sc2TechAction_t const *action=NULL;
+            sc2TechOutput_t const *output;
+            sc2CardButton_t fixture_card[SC2_COMMAND_SLOTS];
+            T_EQ(SC2_MapUnitCard("ProducerFixture","",fixture_card),SC2_TECH_LOOKUP_FOUND);
+            T_STREQ(fixture_card[0].abilcmd,"FixtureTrain,Train2");
+            T_EQ(SC2_MapTechActionCount("ProducerFixture"),1);
+            action=SC2_MapTechAction("ProducerFixture",0);
+            T_ASSERT(action && action->kind==SC2_TECH_ACTION_TRAIN);
+            T_STREQ(action->ability_id,"FixtureTrain"); T_STREQ(action->command_slot,"Train2");
+            T_ASSERT(!(action->value_mask&SC2_TECH_VALUE_COMMAND_INDEX)); T_EQ(action->command_index,-1);
+            T_ASSERT(action->value_mask&SC2_TECH_VALUE_DURATION); T_FEQ(action->duration,12,0.001f);
+            T_ASSERT(action->value_mask&SC2_TECH_VALUE_QUEUE_CAPACITY); T_EQ(action->queue_capacity,5);
+            T_ASSERT(action->button_state==SC2_TECH_BUTTON_RESTRICTED);
+            T_STREQ(action->use_requirement_id,"HaveFixture");
+            output=SC2_MapTechActionOutput(action,0);
+            T_ASSERT(output); T_STREQ(output->unit_id,"Marine");
+            T_EQ(SC2_MapTechActionByAbilCmd("ProducerFixture","FixtureTrain","Train2",&action),SC2_TECH_LOOKUP_FOUND);
+            T_EQ(SC2_MapTechActionByCommand("FixtureTrain",1,&action),SC2_TECH_LOOKUP_MISSING);
+            T_EQ(SC2_MapTechActionCount("AbilityOnlyProducer"),1);
+            action=SC2_MapTechAction("AbilityOnlyProducer",0);
+            T_ASSERT(action && action->kind==SC2_TECH_ACTION_TRAIN && action->output_count==1);
+            T_STREQ(action->command_slot,"Train2"); T_ASSERT(action->value_mask&SC2_TECH_VALUE_BUTTON); T_ASSERT(action->button_id[0]);
+            T_ASSERT(action->value_mask&SC2_TECH_VALUE_QUEUE_CAPACITY); T_EQ(action->queue_capacity,1);
+            T_EQ(SC2_MapTechActionCount("UnindexedProducer"),1);
+            action=SC2_MapTechAction("UnindexedProducer",0);
+            T_ASSERT(action && action->kind==SC2_TECH_ACTION_MORPH);
+            T_STREQ(action->command_slot,"Execute"); T_ASSERT(!(action->value_mask&SC2_TECH_VALUE_COMMAND_INDEX));
+            T_ASSERT(action->value_mask&SC2_TECH_VALUE_DURATION); T_FEQ(action->duration,80,0.001f);
+            output=SC2_MapTechActionOutput(action,0); T_ASSERT(output); T_STREQ(output->unit_id,"Lair");
+            T_EQ(SC2_MapTechActionCount("NamedProducer"),1);
+            action=SC2_MapTechAction("NamedProducer",0);
+            T_ASSERT(action && action->kind==SC2_TECH_ACTION_BUILD);
+            T_STREQ(action->card_id,"WorkerBuild"); T_STREQ(action->command_slot,"Build3");
+            T_ASSERT(!(action->value_mask&SC2_TECH_VALUE_COMMAND_INDEX)); T_EQ(action->command_index,-1);
+        }
+    }
+    {
         /* Parent arrays come first; the map layer removes slot 1 (move), skips a repeated Stimpack,
          * and appends MapAbil. A Turret-only WeaponArray element is not a weapon. */
         char links[8][SC2_LINK_LEN];
@@ -668,6 +783,7 @@ TEST(sc2_map, sc2_map_loads_xml_objects_and_terrain) {
         T_EQ(SC2_MapUnitLinks("Marine", SC2_LINK_WEAPON, links, 8), 1); T_STREQ(links[0], "GuassRifle");
         T_EQ(SC2_MapUnitLinks("Marine", SC2_LINK_BEHAVIOR, links, 8), 1); T_STREQ(links[0], "MarineShield");
         T_EQ(SC2_MapUnitLinks("SupplyDepot", SC2_LINK_ABIL, links, 8), 0);
+        T_EQ(SC2_MapUnitLinks("SupplyDepot", SC2_LINK_TECH_ALIAS, links, 8), 1); T_STREQ(links[0],"Alias_SupplyDepot");
         T_EQ(SC2_MapUnitLinks("Missing", SC2_LINK_ABIL, links, 8), 0);
     }
 
@@ -680,9 +796,38 @@ TEST(sc2_map, sc2_map_loads_xml_objects_and_terrain) {
         T_STREQ(presentation.icon, "Assets/Textures/MarineIcon.dds");
         T_STREQ(presentation.wireframe, "Assets/Textures/MarineWire.dds");
         T_STREQ(presentation.portrait_image, "Assets\\Textures\\MarinePortrait_Static.dds");
-        T_STREQ(presentation.cards[0].face, "Stop");
-        T_EQ(presentation.cards[0].row, 1); T_EQ(presentation.cards[0].column, 3);
+        T_ASSERT(!*presentation.cards[0].face);
         T_ASSERT(!*presentation.cards[1].face);
+        T_STREQ(presentation.cards[8].face, "Stop");
+        {
+            sc2CardButton_t card[SC2_COMMAND_SLOTS];
+            sc2CardButton_t entries[4];
+            sc2CardButton_t const *view=NULL,*same_view=NULL;
+            uint32_t entry_count=0;
+            T_EQ(SC2_MapUnitCard("Marine", "WorkerBuild", card), SC2_TECH_LOOKUP_FOUND);
+            T_STREQ(card[5].face, "BuildFirst"); T_STREQ(card[5].abilcmd, "Build,Build1");
+            T_ASSERT(!*card[6].face); /* the map layer removes the inherited named-card position */
+            T_STREQ(card[10].face, "BuildMapAdded"); T_STREQ(card[10].abilcmd, "Build,Build3");
+            T_EQ(SC2_MapUnitCardEntries("Marine", "WorkerBuild", NULL, 0, &entry_count), SC2_TECH_LOOKUP_FOUND);
+            T_EQ(entry_count, 2);
+            T_EQ(SC2_MapUnitCardEntries("Marine", "WorkerBuild", entries, 4, &entry_count), SC2_TECH_LOOKUP_FOUND);
+            T_EQ(entry_count, 2);
+            T_EQ(entries[0].index, 0); T_STREQ(entries[0].face, "BuildFirst");
+            T_EQ(entries[1].index, 2); T_STREQ(entries[1].face, "BuildMapAdded");
+            T_EQ(SC2_MapUnitCard("SubmenuFixture", "", card), SC2_TECH_LOOKUP_FOUND);
+            T_STREQ(card[10].submenu, "WorkerBuild"); T_EQ(card[10].index, 4);
+            T_EQ(SC2_MapUnitCardEntries("SubmenuFixture", "WorkerBuild", entries, 4, &entry_count), SC2_TECH_LOOKUP_FOUND);
+            T_EQ(entry_count, 2);
+            T_EQ(entries[0].index, 0); T_STREQ(entries[0].face, "FirstCandidate");
+            T_EQ(entries[1].index, 1); T_STREQ(entries[1].face, "SecondCandidate");
+            T_EQ(SC2_MapUnitCardView("SubmenuFixture", "WorkerBuild", &view, &entry_count), SC2_TECH_LOOKUP_FOUND);
+            T_EQ(entry_count, 2); T_ASSERT(view!=NULL);
+            T_EQ(SC2_MapUnitCardView("SubmenuFixture", "WorkerBuild", &same_view, &entry_count), SC2_TECH_LOOKUP_FOUND);
+            T_ASSERT(view==same_view);
+            T_EQ(SC2_MapUnitCard("SubmenuFixture", "WorkerBuild", card), SC2_TECH_LOOKUP_AMBIGUOUS);
+            T_EQ(SC2_MapUnitCardView("BadIndexFixture", "Bad", &view, &entry_count), SC2_TECH_LOOKUP_UNRESOLVED);
+            T_EQ(SC2_MapUnitCard("Marine", "MissingCard", card), SC2_TECH_LOOKUP_MISSING);
+        }
         T_ASSERT(SC2_MapButtonFace("Stop", &face));
         T_STREQ(face.name, "Button/Name/Stop");
         T_STREQ(face.hotkey, "Button/Hotkey/Stop");
@@ -1176,6 +1321,25 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(!SC2_MapWeaponPresentation("CycleWeapon", &wp)); T_EQ(wp.effect_count,0);
     T_ASSERT(!SC2_MapWeaponPresentation("BadValidatorWeapon", &wp)); T_EQ(wp.effect_count,0);
     T_ASSERT(!SC2_MapWeaponPresentation("Missing", &wp));
+    T_ASSERT(SC2_MapWeaponPresentation("TemplateWeapon", &wp));
+    T_STREQ(wp.effect, "TemplateWeapon"); T_FEQ(wp.range, 5, 0.001f);
+    T_FEQ(wp.period, 0.8332f, 0.001f); T_FEQ(wp.damage, 7, 0.001f);
+    T_ASSERT(SC2_MapWeaponPresentation("OverrideTemplateWeapon", &wp));
+    T_STREQ(wp.effect, "OverrideTemplateDamage"); T_FEQ(wp.damage, 13, 0.001f);
+    T_ASSERT(!SC2_MapWeaponPresentation("ZeroPeriodWeapon", &wp));
+    T_STREQ(wp.effect, "ZeroPeriodWeapon"); T_FEQ(wp.range, 5, 0.001f);
+    T_FEQ(wp.period, 0, 0.001f);
+    T_ASSERT(!SC2_MapWeaponPresentation("UnknownTemplateWeapon", &wp));
+    T_STREQ(wp.id, "UnknownTemplateWeapon"); T_STREQ(wp.effect, "");
+    T_FEQ(wp.range, 0, 0.001f); T_FEQ(wp.period, 0, 0.001f);
+    T_ASSERT(!SC2_MapWeaponPresentation("MissingWeaponParent", &wp));
+    T_STREQ(wp.effect, ""); T_FEQ(wp.range, 0, 0.001f);
+    T_ASSERT(!SC2_MapWeaponPresentation("WeaponParentCycleA", &wp));
+    T_STREQ(wp.effect, ""); T_FEQ(wp.range, 0, 0.001f);
+    T_ASSERT(!SC2_MapWeaponPresentation("NoLegacyEffect", &wp));
+    T_STREQ(wp.effect, "");
+    T_ASSERT(!SC2_MapWeaponPresentation("BadEffectToken", &wp));
+    T_STREQ(wp.effect, ""); T_FEQ(wp.range, 0, 0.001f);
     sc2UnitWeapon_t weapons[SC2_UNIT_WEAPONS];
     T_EQ(SC2_MapUnitWeapons("SiegeTankSieged",weapons,SC2_UNIT_WEAPONS),1);
     T_STREQ(weapons[0].link,"CrucioShockCannon"); T_STREQ(weapons[0].turret,"SiegeTankSieged");
@@ -1223,4 +1387,128 @@ TEST(sc2_map, turret_pivot_and_snapshot_transport) {
         T_EQ(out.hover_value,to.hover_value);
         T_FEQ(sinf(SC2_UnpackTurretAngle(out.hover_value)),sinf(angles[i]),0.0002f);
     }
+}
+
+static sc2TechReqNode_t const *sc2_test_find_alias_node(sc2TechReqNode_t const *node,uint32_t depth) {
+    if (!node || depth>=32) return NULL;
+    if (node->alias_count) return node;
+    for (uint32_t i=0;i<node->child_count;i++) {
+        sc2TechReqNode_t const *found=sc2_test_find_alias_node(SC2_MapTechRequirementChild(node,i),depth+1);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+TEST(sc2_map, retail_catalog_action_probe) {
+    static struct { char const *family,*race,*producer,*output,*upgrade; sc2TechActionKind_t kind; } const cases[]={
+        {"Build","Terran","SCV","Barracks","",SC2_TECH_ACTION_BUILD},
+        {"Build","Protoss","Probe","Pylon","",SC2_TECH_ACTION_BUILD},
+        {"Build","Zerg","Drone","SpawningPool","",SC2_TECH_ACTION_BUILD},
+        {"Train","Terran","Barracks","Marine","",SC2_TECH_ACTION_TRAIN},
+        {"Train","Protoss","Gateway","Zealot","",SC2_TECH_ACTION_TRAIN},
+        {"Train","Zerg","Larva","Zergling","",SC2_TECH_ACTION_TRAIN},
+        {"Research","Terran","EngineeringBay","","TerranInfantryWeaponsLevel1",SC2_TECH_ACTION_RESEARCH},
+        {"Research","Protoss","Forge","","ProtossGroundWeaponsLevel1",SC2_TECH_ACTION_RESEARCH},
+        {"Research","Zerg","EvolutionChamber","","ZergMeleeWeaponsLevel1",SC2_TECH_ACTION_RESEARCH},
+        {"Morph","Terran","SiegeTank","SiegeTankSieged","",SC2_TECH_ACTION_MORPH},
+        {"Morph","Protoss","WarpPrism","WarpPrismPhasing","",SC2_TECH_ACTION_MORPH},
+        {"Morph","Zerg","Zergling","Baneling","",SC2_TECH_ACTION_MORPH},
+        {"Harvest","Terran","SCV","","",SC2_TECH_ACTION_HARVEST},
+        {"Harvest","Protoss","Probe","","",SC2_TECH_ACTION_HARVEST},
+        {"Harvest","Zerg","Drone","","",SC2_TECH_ACTION_HARVEST},
+        {"GasBuild","Terran","SCV","Refinery","",SC2_TECH_ACTION_BUILD},
+        {"GasBuild","Protoss","Probe","Assimilator","",SC2_TECH_ACTION_BUILD},
+        {"GasBuild","Zerg","Drone","Extractor","",SC2_TECH_ACTION_BUILD},
+    };
+    static float const expected[18][4]={
+        {150,0,0,65},{100,0,0,25},{200,0,0,65},{50,0,1,25},{100,0,2,38},{50,0,1,24},
+        {100,100,0,160},{100,100,0,160},{100,100,0,160},{0,0,0,4.0417f},{0,0,0,1.5f},{25,25,0,20},
+        {0,0,0,0},{0,0,0,0},{0,0,0,0},{75,0,0,30},{75,0,0,30},{25,0,0,30}
+    };
+    static uint32_t const expected_outputs[18]={1,1,1,1,1,2,0,0,0,1,1,1,0,0,0,1,1,1};
+    static uint32_t const expected_quantity[18]={1,1,1,1,1,2,0,0,0,1,1,1,0,0,0,1,1,1};
+    static uint32_t const expected_queue[18]={0,0,0,5,5,1,5,5,5,0,0,0,0,0,0,0,0,0};
+    cstring_t data_root=getenv("SC2_TEST_DATA_ROOT"),path=getenv("SC2_TEST_ACTION_TSV");
+    if (!data_root || !*data_root) return;
+    T_ASSERT(path && *path);
+    if (!path || !*path) return;
+    setup_sc2_tests(); use_sc2_fs_host();
+    T_ASSERT(SC2_MapLoad("Maps/TerranTest.SC2Components"));
+    FILE *out=fopen(path,"w"); T_ASSERT(out!=NULL); if (!out) { SC2_MapShutdown(); return; }
+    fputs("family\trace\tproducer\tkind\tability\tslot\tcommand_index\tindex_known\tbutton\tbutton_state\tuse\tshow\toutputs\toutput_count\tquantity\tminerals\tvespene\tsupply_required\tsupply_provided\tduration\tqueue_capacity\tcost_source\tpeon_maintained\tpeon_hide\tpeon_kill_finish\tkill_on_cancel\tkill_on_finish\treq_unresolved\toutputs_unresolved\n",out);
+    uint32_t unresolved=0;
+    for (uint32_t c=0;c<sizeof(cases)/sizeof(cases[0]);c++) {
+        sc2TechAction_t const *found=NULL;
+        for (uint32_t a=0;a<SC2_MapTechActionCount(cases[c].producer);a++) {
+            sc2TechAction_t const *action=SC2_MapTechAction(cases[c].producer,a);
+            if (!action || action->kind!=cases[c].kind) continue;
+            if (cases[c].kind==SC2_TECH_ACTION_HARVEST && strcasecmp(action->command_slot,"Gather")) continue;
+            bool output_match=!cases[c].output[0],upgrade_match=!cases[c].upgrade[0];
+            for (uint32_t o=0;o<action->output_count;o++) {
+                sc2TechOutput_t const *output=SC2_MapTechActionOutput(action,o);
+                if (output && !strcasecmp(output->unit_id,cases[c].output)) output_match=true;
+            }
+            if (cases[c].upgrade[0] && (action->value_mask&SC2_TECH_VALUE_UPGRADE_ID) &&
+                !strcasecmp(action->upgrade_id,cases[c].upgrade)) upgrade_match=true;
+            if (output_match && upgrade_match) { found=action; break; }
+        }
+        T_ASSERT(found!=NULL);
+        if (!found) {
+            unresolved++;
+            fprintf(out,"%s\t%s\t%s\t%u\tUNRESOLVED\n",cases[c].family,cases[c].race,cases[c].producer,(uint32_t)cases[c].kind);
+            for (uint32_t a=0;a<SC2_MapTechActionCount(cases[c].producer);a++) {
+                sc2TechAction_t const *candidate=SC2_MapTechAction(cases[c].producer,a);
+                fprintf(out,"#candidate\t%s\t%s\t%u\t%u\t%s\n",candidate->ability_id,candidate->command_slot,
+                    (uint32_t)candidate->kind,candidate->output_count,candidate->upgrade_id);
+            }
+            continue;
+        }
+        T_FEQ(found->mineral_cost,expected[c][0],0.001f);
+        T_FEQ(found->vespene_cost,expected[c][1],0.001f);
+        T_FEQ(found->supply_required,expected[c][2],0.001f);
+        T_FEQ(found->duration,expected[c][3],0.002f);
+        T_EQ(found->output_count,expected_outputs[c]);
+        if (c==0 && found->use_requirement_id[0]) {
+            sc2TechRequirement_t const *requirement=SC2_MapTechRequirement(found->use_requirement_id,SC2_TECH_REQ_USE);
+            sc2TechReqNode_t const *alias_node=requirement ? sc2_test_find_alias_node(SC2_MapTechRequirementNode(requirement->root_node),0) : NULL;
+            bool base=false,lowered=false,dropped=false;
+            T_ASSERT(alias_node); if (alias_node) {
+                T_STREQ(alias_node->link,"Alias_SupplyDepot");
+                T_EQ(alias_node->alias_count,3);
+                for (uint32_t i=0;i<alias_node->alias_count;i++) {
+                    sc2TechAlias_t const *alias=SC2_MapTechRequirementAlias(alias_node,i);
+                    if (!alias) continue;
+                    if (!strcasecmp(alias->unit_id,"SupplyDepot")) base=true;
+                    if (!strcasecmp(alias->unit_id,"SupplyDepotLowered")) lowered=true;
+                    if (!strcasecmp(alias->unit_id,"SupplyDepotDrop")) dropped=true;
+                }
+            }
+            T_ASSERT(base && lowered && dropped);
+        }
+        T_EQ(found->quantity,expected_quantity[c]);
+        if (expected_queue[c]) { T_ASSERT(found->value_mask&SC2_TECH_VALUE_QUEUE_CAPACITY); T_EQ(found->queue_capacity,expected_queue[c]); }
+        else T_ASSERT(!(found->value_mask&SC2_TECH_VALUE_QUEUE_CAPACITY));
+        if (c==0 || c==2 || c==15 || c==17) T_ASSERT(found->value_mask&SC2_TECH_VALUE_PEON_MAINTAINED);
+        if (c==2 || c==17) { T_ASSERT(found->peon_hide); T_ASSERT(found->peon_kill_finish); }
+        if (c==5) { T_ASSERT(found->kill_on_cancel); T_ASSERT(found->kill_on_finish); }
+        if (c==11) T_ASSERT(found->kill_on_finish);
+        char outputs[256]="";
+        for (uint32_t o=0;o<found->output_count;o++) {
+            sc2TechOutput_t const *output=SC2_MapTechActionOutput(found,o);
+            if (output && output->unit_id[0]) {
+                size_t used=strlen(outputs);
+                snprintf(outputs+used,sizeof(outputs)-used,"%s%s",used?";":"",output->unit_id);
+            }
+        }
+        fprintf(out,"%s\t%s\t%s\t%u\t%s\t%s\t%d\t%u\t%s\t%u\t%s\t%s\t%s\t%u\t%u\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n",
+            cases[c].family,cases[c].race,cases[c].producer,(uint32_t)found->kind,found->ability_id,found->command_slot,
+            found->command_index,(found->value_mask&SC2_TECH_VALUE_COMMAND_INDEX)!=0,found->button_id,(uint32_t)found->button_state,
+            found->use_requirement_id,found->show_requirement_id,outputs,found->output_count,found->quantity,
+            found->mineral_cost,found->vespene_cost,found->supply_required,found->supply_provided,found->duration,found->queue_capacity,
+            (uint32_t)found->cost_source,found->peon_maintained,found->peon_hide,found->peon_kill_finish,
+            found->kill_on_cancel,found->kill_on_finish,found->requirements_unresolved,found->outputs_unresolved);
+    }
+    fprintf(out,"# unresolved_rows=%u\n",unresolved);
+    T_ASSERT(fclose(out)==0);
+    SC2_MapShutdown();
 }

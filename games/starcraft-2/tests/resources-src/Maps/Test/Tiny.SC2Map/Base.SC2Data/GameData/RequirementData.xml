@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CRequirement id="HaveFixture">
+        <NodeArray index="Use" Link="AndFixture"/>
+        <NodeArray index="Show" Link="AllowUnitMarine"/>
+    </CRequirement>
+    <CRequirement id="LongRequirement"><NodeArray index="Use" Link="LongRequirementNode012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"/></CRequirement>
+</Catalog>

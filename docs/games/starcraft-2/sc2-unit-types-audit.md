@@ -7,6 +7,9 @@ Follow-up: [unit transforms, burial and Tank combat](unit-transforms-and-combat.
 documents the corrected native state bits, instance-preserving morphs, retail
 weapon/turret assignments and the supported damage-effect subset. The roster
 below describes catalog availability; it is not proof of complete combat parity.
+See also [economy, production, and harvesting](economy-production-and-harvest.md)
+for the implemented server economy, sampled retail action sequences, test
+results, and limits.
 
 ## How Unit Types Work
 
@@ -17,25 +20,25 @@ SC2 units are not hardcoded — they are resolved dynamically from XML catalog d
 3. `SC2_MapResolveUnit()` walks the catalog parent chain to resolve all inherited properties into a concrete `sc2MapObject_t`.
 4. At spawn time, `SC2_UnitInit()` initializes an edict with resolved vitals, speed, height, radius, supplies, ability/weapon/behavior link arrays, and target attribute flags.
 
-The engine **does not hardcode unit type names** — any CUnit entry present in the loaded catalog data can be spawned via `spawn <CatalogID>` or Galaxy `UnitCreate()`. The completeness of unit support therefore depends on:
+The engine does not hardcode a fixed list of unit IDs: `spawn <CatalogID>` and Galaxy `UnitCreate()` resolve IDs against the loaded catalog. A retail CUnit is spawnable only when its inheritance chain and required fields resolve. In the Liberty-profile retail audit, all 281 Unit/Hero candidates resolve with zero configuration, vital, or speed mismatches. `UnitCreate()` created 256: Terran 132/136, Protoss 52/52, and Zerg 72/93. The remaining 25 resolve without a model path (four Terran and 21 Zerg). Rendering also depends on the actor/model chain and a readable model file. The completeness of unit support therefore depends on:
 - Whether the user's SC2 data installation contains the catalog XML with the unit definition
 - Whether the engine's simulation supports the gameplay mechanics that unit requires
 
-## Currently Supported Unit Types
+## Focused Smoke-Test Examples (Not a Full Roster)
 
-The unit testing cookbook ([unit-testing-cookbook.md](../../unit-testing-cookbook.md)) documents these verified catalog IDs:
+The unit testing cookbook ([unit-testing-cookbook.md](../../unit-testing-cookbook.md)) documents these sample IDs. The checkmarks describe prior focused spawn/movement/combat smoke coverage, not full behavior or a guarantee for every type in the retail catalog.
 
 ### Terran
 
 | Unit               | Catalog ID         | Spawnable | Movement | Combat | Notes |
 |--------------------|--------------------|-----------|---------:|-------:|-------|
-| SCV                | `SCV`              | ✅        | ✅       | ❌     | No gathering/repair |
+| SCV                | `SCV`              | ✅        | ✅       | ❌     | Gather/Return is tested; repair effect is not implemented |
 | Marine             | `Marine`           | ✅        | ✅       | ✅     | Basic infantry, weapon fires |
 | Marauder           | `Marauder`         | ✅        | ✅       | ✅     | |
 | Reaper             | `Reaper`           | ✅        | ✅       | ✅     | No cliff jumping |
 | Ghost              | `Ghost`            | ✅        | ✅       | ✅     | No Snipe/EMP/Cloak |
 | Hellion            | `Hellion`          | ✅        | ✅       | ✅     | No Hellbat transform |
-| Siege Tank         | `SiegeTank`        | ✅        | ✅       | ✅     | Mobile mode only; turret tracks target independently |
+| Siege Tank         | `SiegeTank`        | ✅        | ✅       | ✅     | SiegeMode tested after SiegeTech; turret tracks target independently |
 | Siege Tank (sieged)| `SiegeTankSieged`  | ✅        | ❌       | ✅     | Spawns stationary, no un-siege; turret tracks target |
 | Thor               | `Thor`             | ✅        | ✅       | ✅     | Turret tracks target independently |
 | Viking (air)       | `VikingFighter`    | ✅        | ✅       | ✅     | Flying; no transform to ground |
@@ -49,7 +52,7 @@ The unit testing cookbook ([unit-testing-cookbook.md](../../unit-testing-cookboo
 
 | Unit               | Catalog ID         | Spawnable | Movement | Combat | Notes |
 |--------------------|--------------------|-----------|---------:|-------:|-------|
-| Probe              | `Probe`            | ✅        | ✅       | ❌     | No gathering/warp-in |
+| Probe              | `Probe`            | ✅        | ✅       | ❌     | Gather/Return is tested; warp-in is not implemented |
 | Zealot             | `Zealot`           | ✅        | ✅       | ✅     | No Charge |
 | Stalker            | `Stalker`          | ✅        | ✅       | ✅     | No Blink |
 | Sentry             | `Sentry`           | ✅        | ✅       | ✅     | No Guardian Shield/Force Field/Hallucination |
@@ -59,7 +62,7 @@ The unit testing cookbook ([unit-testing-cookbook.md](../../unit-testing-cookboo
 | Immortal           | `Immortal`         | ✅        | ✅       | ✅     | No Barrier |
 | Colossus           | `Colossus`         | ✅        | ✅       | ✅     | No cliff walking |
 | Observer           | `Observer`         | ✅        | ✅       | ❌     | No detection aura |
-| Warp Prism         | `WarpPrism`        | ✅        | ✅       | ❌     | No phase/transport modes |
+| Warp Prism         | `WarpPrism`        | ✅        | ✅       | ❌     | PhasingMode is tested; transport load/unload is not implemented |
 | Phoenix            | `Phoenix`          | ✅        | ✅       | ✅     | No Graviton Beam |
 | Void Ray           | `VoidRay`          | ✅        | ✅       | ✅     | No Prismatic Alignment |
 | Carrier            | `Carrier`          | ✅        | ✅       | ❌     | No Interceptor spawning |
@@ -69,10 +72,10 @@ The unit testing cookbook ([unit-testing-cookbook.md](../../unit-testing-cookboo
 
 | Unit               | Catalog ID         | Spawnable | Movement | Combat | Notes |
 |--------------------|--------------------|-----------|---------:|-------:|-------|
-| Drone              | `Drone`            | ✅        | ✅       | ❌     | No gathering/morph to building |
-| Larva              | `Larva`            | ✅        | ❌       | ❌     | No morph/production |
+| Drone              | `Drone`            | ✅        | ✅       | ❌     | Gather/Return and sampled Zerg building construction are tested |
+| Larva              | `Larva`            | ✅        | ❌       | ❌     | Zergling training is tested; autonomous larva spawning is not |
 | Overlord           | `Overlord`         | ✅        | ✅       | ❌     | No supply aura/transport/morph |
-| Zergling           | `Zergling`         | ✅        | ✅       | ✅     | No Baneling morph |
+| Zergling           | `Zergling`         | ✅        | ✅       | ✅     | MorphZerglingToBaneling is tested |
 | Baneling           | `Baneling`         | ✅        | ✅       | ✅     | No self-destruct/burrow |
 | Roach              | `Roach`            | ✅        | ✅       | ✅     | No burrow/tunneling claws |
 | Hydralisk          | `Hydralisk`        | ✅        | ✅       | ✅     | |
@@ -118,9 +121,9 @@ These units exist in retail SC2 `Liberty.SC2Mod` but are not listed in the testi
 | Viper              | `Viper`               | Abduct/Blinding Cloud/Parasitic Bomb |
 | Nydus Worm         | `NydusWorm`           | Tunnel transport |
 
-### Campaign-Only (Liberty Story)
+### Liberty Story Variants
 
-Campaign maps from `LibertyStory.SC2Campaign` define additional unit variants (Firebat, Goliath, Diamondback, Spectre, etc.) that are only available when running those specific campaign maps.
+`LibertyStory.SC2Campaign` adds campaign unit variants such as Firebat, Goliath, Diamondback, and Spectre. Their availability depends on loading the matching campaign profile catalog layers; this is not a complete variant list.
 
 ## Simulation Gaps
 
@@ -130,7 +133,7 @@ The engine's SC2 simulation provides a baseline of:
 - **Spawning**: Any catalog-defined unit resolves through `SC2_MapResolveUnit` with full parent inheritance
 - **Movement**: Ground (`Mover=Ground`) and air (`Mover=Fly`) movement with shared WC3 pathfinding router
 - **Vitals**: Life, energy, and shields with regeneration rates from catalog data
-- **Basic combat**: Weapon range/period/damage from `CWeapon` catalog, direct life damage, armor subtraction
+- **Basic combat**: weapon damage resolves hull armor and applies shields before hull; separate `ShieldArmor` is read from the resolved unit catalog, with shield overflow and combat events covered by the focused engine fixture. This is not full SC2 effect parity.
 - **Attack orders**: Move, stop, hold position, patrol, attack-move, target attack
 - **Turret rotation**: Units with a `CUnit.WeaponArray Turret` assignment can rotate the M3 `Ref_TurretZ` joint independently when attacking; body faces movement direction. Turret angle transported via `entityState_t.hover_value` using 1–65535 packed encoding; decoded in M3 renderer to rotate the named bone.
 - **Selection/control**: Click selection, control groups, Smart orders
@@ -144,27 +147,51 @@ The engine's SC2 simulation provides a baseline of:
 
 | Feature | Affected Units | Impact |
 |---------|----------------|--------|
-| **Unit morphing/transformation** | Siege Tank ↔ Sieged, Viking ↔ Assault, Hellion ↔ Hellbat, Liberator modes, Warp Prism modes, Lurker burrow | Runtime morph cheat/native implemented; racial command-card morph abilities remain missing |
-| **Burrow** | Roach, Infestor, Baneling, Zergling, Widow Mine, Lurker | Cheat burial transition implemented; racial ability, detection and underground movement rules remain missing |
+| **Unit morphing/transformation** | Viking ↔ Assault, Hellion ↔ Hellbat, Liberator modes, Lurker burrow, other forms | SiegeTank SiegeMode, WarpPrism PhasingMode, and Zergling→Baneling were tested through authored command actions. Other forms remain unsupported; `UnitTransformUnit` also preserves instances for direct transforms. |
+| **Burrow** | Roach, Infestor, Baneling, Zergling, Widow Mine, Lurker | The test/cheat burial transition exists; racial ability execution, detection and underground movement remain missing |
 | **Cloak/stealth** | Ghost, Dark Templar, Banshee, Observer, Mothership | No visibility/detection system |
 | **Transport/cargo** | Medivac, Warp Prism, Overlord, Nydus Worm | No load/unload/cargo mechanics |
-| **Special abilities (CAbil)** | Nearly all units | Abilities listed in CUnit.AbilArray are bookkeeping only — `s_orders.c` implements Move/Stop/Hold/Patrol/Attack but no specific CAbil behaviors |
-| **Effect system (CEffect)** | All damage, healing, spawning | `SC2_RunOrders` does direct life subtraction; no CEffect chain evaluation |
+| **Special abilities (CAbil)** | Most units and ability families | The dispatcher handles Move/Stop/Hold/Patrol/Attack and sampled Build/Train/Research/Morph/Harvest commands. Other CAbil families still need their own behavior handlers. |
+| **Effect system (CEffect)** | Full damage, healing, spawning, and persistent-effect chains | A bounded weapon damage subset is supported; complete catalog-driven CEffect chain evaluation is not implemented |
 | **Splash/bounce damage** | Siege Tank sieged, Colossus, Mutalisk, Baneling | Nested damage sets and radial bands implemented for Tank; bounce/persistent-effect dispatch remains missing |
-| **Resource gathering** | SCV, Probe, Drone, MULE | No worker AI or resource mechanics |
-| **Building construction** | All structures | No building placement/construction lifecycle |
-| **Production/training** | All production buildings, Larva | No unit training queues |
-| **Upgrades/research** | All tech buildings | No upgrade system |
+| **Resource gathering** | SCV, Probe, Drone, MULE, all resource behaviors | SCV/Probe/Drone Gather, Return, depletion, and deposit are tested. Full worker AI, MULE behavior, and every resource behavior are not implemented. |
+| **Building construction** | All structures | Sampled Terran/Protoss/Zerg builds and gas BuiltOn placement are tested. Full footprint collision, Protoss power-field, Zerg creep, and every structure action are not implemented. |
+| **Production/training** | All producers and output records | Sampled Marine, Zealot, Zergling, and other listed outputs use real queues. Queue capacity is catalog-driven when linked. Warpgate warp-in, every producer variant, named/attached units, and every retail output record are not covered. |
+| **Upgrades/research** | All upgrade effects and tech trees | Research queue progression and upgrade-level counts are tested for selected records. Arbitrary `CUpgrade` effects on unit stats and abilities are not applied. |
 | **Warp-in** | Gateway → Warpgate units | No warp-in mechanic |
 | **Autocast** | Queen (Transfuse), Medivac (Heal), etc. | No autocast framework |
 | **Timed life** | MULE, Broodlings, Interceptors, summons | No timed-life expiry |
 | **Death model swap** | All units | No death model/ragdoll; death plays "Death" animation |
 | **Projectile effects** | Ranged units | Damage is instant; no projectile travel |
-| **Shield armor** | All Protoss units | Shield damage uses life armor, not separate shield armor value |
+| **Shield armor upgrades** | Units affected by upgrade levels | Per-unit `ShieldArmor` is resolved and applied; upgrade-driven armor changes are not modeled |
 | **Weapon target type filter** | Siege Tank (ground-only), Voidray (air+ground separate), Colossus (ground-only) | `CWeapon.TargetFilters` not evaluated; all weapons fire at any valid target |
 | **Height advantage** | Ground vs. high ground | No line-of-sight / terrain elevation miss chance |
 | **Creep** | Zerg units on creep | No creep placement/movement-bonus system |
 | **Multiple weapon dispatch** | Thor (anti-air vs. anti-ground), Corruptor, Carrier | Units with multiple weapons always use the first enabled weapon regardless of target type |
+
+## Building Commands and Tech-Tree Coverage
+
+The retail catalog audit extracts producer actions and requirement expressions, while the headless runtime sweep resolves every structure and sends its visible card commands through the server command gate. For retail 5.0.17.98310, the Liberty five-layer profile has 135 structure IDs: 83 Terran, 25 Protoss and 27 Zerg. Static outputs include `producer-actions.csv` (action, producer, ability, button, output and `RequirementsUse`/`RequirementsShow`), `buildings.csv`, `profiles.json` and the HTML summary under `build/reports/sc2-retail-98310/`.
+
+The runtime report is `building-runtime.csv`. Per-building statuses distinguish a resolved CUnit and card presentation from a missing card, a card without an executable command, and a rejected or accepted command. An accepted order records dispatch only; it does not claim that a structure was built, a unit trained, an upgrade researched or a morph completed. The static requirement expression remains available beside this result so a rejected command is not confused with an unmet prerequisite.
+
+The 98310 inventory resolved and presented all 135 structures. Its catalog report records 595 card slots, 563 commands, 550 registered ability links, 18 structures without cards, and one structure with cards but no `AbilCmd`. These catalog-presentation counts are separate from the selected production/action effects listed below. A visible card alone does not prove that its command is enabled or produces an effect.
+
+The attempted PhotonCannon defensive shot remains blocked: the catalog weapon references unresolved effect `PhotonCannonLM`, and the target Marine's life did not change. The retail action run confirms movement for Marine, Zealot and Zergling. Marine damage is 45→39 and Zergling damage is 45→40; Zealot's accepted attack has no effect because `PsiBladesBurst` resolves to no supported damage.
+
+The retail unlock probe records three real command sequences in `build/reports/sc2-retail-98310/production/unlock-sequences.csv`: SCV `TerranBuild,Build4` (Barracks) with a Supply Depot prerequisite, Gateway `GatewayTrain,Train2` (Stalker) with a Cybernetics Core, and Larva `LarvaTrain,Train2` (Zergling) with a Spawning Pool. Each sequence checks the absent prerequisite, a prerequisite scenario-spawned for the other player, and a prerequisite for the producer's player. The first two states are rejected. The own-player prerequisite enables and dispatches the action. These unlock rows use scenario-spawned complete buildings as test inputs. A separate production test builds and completes a Supply Depot and Barracks before training a Marine.
+
+The registered TechTree natives were called from a Galaxy VM with retail ability and upgrade IDs. `TechTreeAbilityAllow` changes per-player command permission, and `TechTreeAbilityIsAllowed` reports that state. `TechTreeUpgradeAddLevel` and `TechTreeUpgradeCount` track selected upgrade levels. Retail Research actions also progress through the production queue. These level changes do not apply arbitrary `CUpgrade` effects to unit properties or abilities. The full runtime inventory, unlock rows, and native probe are under `build/reports/sc2-retail-98310/tech-tree-runtime/`.
+
+The dispatcher recognizes Move, Stop, HoldPos, Patrol, attack Execute, and sampled Build, Train, Research, Morph, Gather, and Return commands. The HUD and dispatcher use the same producer-aware command gate. The retail action matrix passed 552/552 assertions across five tests. It records 15 sampled race/family rows with accepted commands and confirmed effects, plus gas construction and harvesting for all three races, a SupplyDepot→Barracks→Marine chain, and a SiegeTech→SiegeMode chain. This is selected coverage, not every retail producer/action row. Player resource and supply accounting, worker cargo, and queue progress are implemented for the tested subset. Build placement does not yet model Protoss power fields or Zerg creep. Warpgate warp-in, named/attached units, broad CUpgrade gameplay effects, full worker AI, and untested CAbil families remain outside this subset. `UnitTransformUnit` also supports direct instance-preserving transforms.
+
+Default coverage runs the synthetic catalog/card parser check and verifies that the existing Stop card reaches the real server order handler. The retail sweep is opt-in and needs a local SC2 data root:
+
+```sh
+make test-sc2-retail-tech-tree-audit SC2_TECH_TREE_DATA=/path/to/StarCraft2
+```
+
+It loads `Maps/TerranTest.SC2Components`, uses retail catalogs, and writes reports under `build/reports/sc2/` by default. Choose a new `SC2_TECH_TREE_REPORT_DIR` for each analyzer run. Python parser fixtures are included in `make test-sc2` through `test-sc2-tech-tree-parser`.
 
 ## Architecture Notes
 
@@ -175,37 +202,37 @@ The catalog-driven design means the engine does not need per-unit-type code to s
 2. The `CActorUnit` → `CModel` chain resolves to a valid `.m3` file
 3. The `.m3` file is present in the SC2 data installation
 
-...the unit will appear, move (if its Mover is not `None`/`Stationary`), display its command card, and participate in basic combat.
+These data provide model and command-card inputs, but they do not guarantee rendering or behavior. The retail audit has 9 resolved unit IDs with missing M3 files; movement and combat remain limited to the engine-supported subset.
 
 ### What Would Need Per-Unit Code
 
 Mechanics that go beyond the catalog's static data require simulation code:
 
-- **Transform**: Need state machine to swap unit type, preserve vitals/orders, and re-link the edict to a different model/ability set
+- **Transform**: `UnitTransformUnit` and the runtime transform path preserve the unit instance for supported changes. SiegeTank SiegeMode, WarpPrism PhasingMode, and Zergling-to-Baneling command actions are covered. Other racial transform actions and complete per-transform catalog behavior remain missing.
 - **Burrow**: Need a hidden/underground state with distinct movement rules and detection interaction
 - **Cargo**: Need a container with capacity, embarking/disembarking, and passenger entity management
-- **CAbil execution**: Each ability family (CAbilTrain, CAbilBuild, CAbilMorph, CAbilResearch, CAbilEffectTarget, etc.) needs its own execution logic
-- **CEffect chains**: SC2's "effect tree" system routes damage/healing/spawning through chains of CEffect entries; the current direct-life-subtraction path is a temporary shortcut
+- **CAbil execution**: Selected CAbilTrain, CAbilBuild, CAbilMorph, CAbilResearch, and CAbilHarvest paths are implemented. CAbilEffectTarget and other families need their own execution logic.
+- **CEffect chains**: The engine supports a bounded weapon damage subset, including hull armor and shields. Full catalog-driven damage, healing, spawning, and persistent-effect chain evaluation remains missing.
 
 ## Recommendations
 
 ### Short Term (Extends Current System)
-1. **Document missing LotV/HotS unit catalog IDs** — verify which units from expansions (`Swarm.SC2Mod`, `Void.SC2Mod`) the catalog loader can handle
-2. **Add Siege Tank transform** as the simplest mode-switch unit: `SiegeTank` ↔ `SiegeTankSieged` swap model + weapon + movement state
-3. **Add burrow state** as a visibility flag on `sc2UnitState_t` — hides the unit, disables movement, allows un-burrow
+1. **Close the retail model gaps** — investigate the 25 resolved types with no model path and the three unavailable model files listed below
+2. **Expand command-card transform coverage** to Viking, Hellion/Hellbat, Liberator and Lurker using the existing instance-preserving transform path
+3. **Complete racial burrow behavior** — detection, underground movement and ability execution beyond the current test/cheat transition
 
 ### Medium Term (Core Simulation Features)
-4. **Implement splash damage** for Siege Tank (sieged), Colossus beam, and Baneling explosion — read CEffect/CWeapon data
+4. **Complete remaining splash/bounce behavior** for Colossus, Baneling and Mutalisk, and route it through catalog effect data
 5. **Add cloak/detection** using the existing `SC2_UNIT_HIDDEN` state flag with a detection-radius scan
 6. **Implement transport/cargo** for Medivac — the simplest SC2 transport case (pickup radius, capacity, unload)
 
 ### Long Term (Full Gameplay)
 7. **CAbil executor framework** dispatching ability commands to typed handlers
 8. **CEffect chain evaluator** reading the effect tree from catalog data
-9. **Building placement and construction lifecycle**
-10. **Resource gathering worker AI**
+9. **Expand building placement** with Protoss power-field, Zerg creep, and full footprint rules
+10. **Expand resource gathering worker AI** beyond the tested Gather/Return subset
 
-## Test Map Coverage
+## Focused Test Map Coverage
 
 | Map | Race | Units Placed |
 |-----|------|-------------|
@@ -213,4 +240,67 @@ Mechanics that go beyond the catalog's static data require simulation code:
 | `Maps/ProtossTest.SC2Components` | Protoss | Nexus, Probe×2, Zealot×2, Stalker, Sentry, HighTemplar, DarkTemplar, Archon, Immortal, Colossus, Observer, WarpPrism, Phoenix, VoidRay, Carrier, Mothership, VespeneGeyser |
 | `Maps/ZergTest.SC2Components` | Zerg | Hatchery, Drone×2, Zergling×2, Roach, Baneling, Hydralisk, Mutalisk, Corruptor, Infestor, Ultralisk, BroodLord, Queen, Overlord, Overseer, Larva, VespeneGeyser |
 
-All three maps place the full Liberty multiplayer roster. Campaign maps (`TRaynor01`, etc.) from the user's SC2 installation contain additional campaign-only unit variants.
+These are curated smoke maps, not complete racial rosters: they place 16 Terran, 16 Protoss, and 15 Zerg unit IDs plus one neutral VespeneGeyser each. In retail 5.0.17.98310, the engine Liberty profile has 136 distinct `ObjectType:Unit`/`ObjectType:Hero` catalog IDs for Terran, 52 for Protoss, and 93 for Zerg (281 total). The map-roster runtime matrix passes spawning and `UnitCreate` for its placed IDs; all 48 distinct resolved map-roster M3 paths match retail CASC sizes and pass the project model-header/reference-table probe (106/106 model assertions).
+
+The reproducible broad check is `make test-sc2-retail-unit-audit SC2_ROSTER_DATA=/path/to/retail-data`, where the data root contains the exported retail catalog layers and a loose `Assets/` model overlay. The latest actor-corrected run resolves all 281 catalog candidates and creates 256 (Terran 132/136, Protoss 52/52, Zerg 72/93), with zero configuration, vital, or speed mismatches. Twenty-five resolve without a model path:
+
+- Terran: `ColonistShipFlying`, `HerculesLanderFlying`, `SpiderMineBurrowed`, `ThorAP`.
+- Zerg: `BanelingBurrowed`, `BroodlingDefault`, `BuildBurrowedCreepTumorDummyUnit`, `DroneBurrowed`, `HunterKillerBurrowed`, `HydraliskBurrowed`, `InfestedAbominationBurrowed`, `InfestedCivilianBurrowed`, `InfestedTerranCampaignBurrowed`, `InfestedTerransEggPlacement`, `InfestorBurrowed`, `InfestorTerranBurrowed`, `KerriganCharBurrowed`, `LurkerBurrowed`, `LurkerMPBurrowed`, `OmegaliskBurrowed`, `QueenBurrowed`, `RavagerBurrowed`, `RoachBurrowed`, `UltraliskBurrowed`, `ZerglingBurrowed`.
+
+Of the 203 distinct resolved model paths, 200 files are available and three are missing: `Assets/Units/Protoss/Preserver/Preserver.m3` (`PreserverBase`), `Assets/Units/Protoss/Purifier/Purifier.m3` (`Purifier`), and `Assets/Units/Test/InvisibleUnit/InvisibleUnit.m3` (six Terran IDs: `AutoTestAttacker`, `AutoTestAttackTargetGround`, `SS_BattlecruiserMissileLauncher`, `SS_TerraTronBeamTarget`, `SS_TerraTronMissileLauncher`, `SS_TerraTronMissileSpinnerLauncher`; and Zerg `SS_LeviathanTentacleTarget`). Thus nine IDs have a resolved but unavailable model file. Of the 200 readable files, 193 have animations, seven are valid MD34 files with no SEQS block, and none failed production parsing. The 48 distinct map-roster model paths independently match retail CASC sizes and pass the project model-header/reference-table probe (106/106 model assertions).
+
+The broader catalog counts are profile-specific and must not be mixed. Each cell below is `race-tagged CUnit entries / distinct ObjectType:Unit plus ObjectType:Hero IDs` after applying exactly the named root set. The `Swarm` and `Void` story profiles share Core, Liberty, and LibertyMulti, then add their listed expansion roots. The campaign-package rows are separate overlays of Core, Liberty, and LibertyMulti plus that single campaign package.
+
+| Catalog profile | Terran | Protoss | Zerg |
+|---|---:|---:|---:|
+| Liberty engine (Core, Liberty, LibertyMulti, LibertyStory, Liberty) | 647 / 136 | 111 / 52 | 180 / 93 |
+| Swarm story (Core, Liberty, LibertyMulti, Swarm, SwarmMulti, SwarmStory) | 190 / 33 | 51 / 22 | 182 / 53 |
+| Void story (Core, Liberty, LibertyMulti, Void, VoidMulti, BalanceMulti, VoidStory) | 237 / 37 | 65 / 31 | 120 / 57 |
+| Nova story assets (Core, Liberty, LibertyMulti, NovaStoryAssets) | 260 / 93 | 45 / 21 | 97 / 47 |
+| Void prologue (Core, Liberty, LibertyMulti, VoidPrologue) | 81 / 28 | 52 / 25 | 98 / 47 |
+| Swarm story utility (Core, Liberty, LibertyMulti, SwarmStoryUtil) | 78 / 28 | 40 / 19 | 98 / 49 |
+| Swarm campaign package (Core, Liberty, LibertyMulti, Campaigns/Swarm) | 309 / 93 | 69 / 32 | 360 / 179 |
+| Void campaign package (Core, Liberty, LibertyMulti, Campaigns/Void) | 137 / 43 | 326 / 120 | 162 / 74 |
+
+These profiles cover the default Liberty set and the retail Swarm, Void, NovaStoryAssets, VoidPrologue, SwarmStoryUtil, and Swarm/Void campaign packages. Other standalone retail mod roots (including challenge, balance-variant, StarCoop, and WarCoop packages) remain separate inputs and are not merged into these counts. These catalog inventories do not assert that every listed unit can move, attack, render, or execute abilities. Run `tools/sc2_unit_catalog_audit.py -data /path/to/retail-data` to reproduce the engine and additional-profile counts; the retail CASC staging/export procedure is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit).
+
+## Optional Retail Data Integration Check
+
+For a catalog inventory that does not launch a game, run:
+
+```sh
+tools/sc2_unit_catalog_audit.py -data /path/to/StarCraft2 \
+  --map games/starcraft-2/share/Maps/TerranTest.SC2Components \
+  --map games/starcraft-2/share/Maps/ProtossTest.SC2Components \
+  --map games/starcraft-2/share/Maps/ZergTest.SC2Components
+```
+
+The JSON report lists available `Base.SC2Data` layers in overlay order, resolves
+parent fields, and separates all race-tagged `CUnit` rows from those with
+`EditorCategories` entries `ObjectType:Unit` and `ObjectType:Hero`. The combined
+count is a distinct row count. It also parses map `Objects` XML and reports
+placed types absent from the loaded catalog. Missing archives, malformed XML,
+and missing map object files are errors; they are not treated as empty results.
+The tool does not check actor/model file availability or runtime behavior.
+
+Run the headless three-map check against a local StarCraft II data root:
+
+```sh
+make test-sc2-roster SC2_ROSTER_DATA=/path/to/StarCraft2
+```
+
+The target starts a bounded headless server separately for each map and runs
+`sc2_roster.*`. Its placement manifest is `game/tests/t_roster_coverage.h`; the
+test checks every placed ID, type, and owner, including the neutral geyser.
+It also calls Galaxy `UnitCreate` once per distinct type (17 Terran, 17
+Protoss, and 16 Zerg), checks returned group and last-created unit handles,
+owner changes, positions, facing, initialized vitals, model path registration,
+movement properties, and catalog ability/behavior/weapon links.
+
+The check verifies server catalog resolution and registration of model paths.
+It does not prove that the client can load or render each model, or that a unit
+can move, attack, or execute an ability in a running match. Record model file
+presence separately; do not substitute a different model when one is absent.
+`make test-sc2-roster-models SC2_ROSTER_DATA=/path/to/StarCraft2` separately
+checks that every resolved roster model is readable through the game VFS and
+has a valid MD34 M3 header and reference table.

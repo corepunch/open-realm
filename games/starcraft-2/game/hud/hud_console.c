@@ -21,10 +21,12 @@ void SC2_HUD_WriteConsolePanel(edict_t *ent) {
 
     if (!console && !ui_con) return;
     edict_t *selected=SC2_SelectedUnit(ent);
-    SC2_HUD_PrepareCommandPanel(frames,count,command,selected && selected->s.player==ent->client->ps.number ? selected : NULL);
+    SC2_HUD_PrepareCommandPanel(frames,count,command,ent,selected && selected->s.player==ent->client->ps.number ? selected : NULL);
     SC2_HUD_PrepareMinimap(ent,minimap);
 
+    SC2_HUD_SetActivePlayer(ent->client->ps.number);
     SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
 
     sc2BaseFrame_t *ref = console ? console : minimap;
     SC2_HUD_ReserveAncestors(frames,ref);
@@ -57,6 +59,8 @@ void SC2_HUD_WriteConsolePanel(edict_t *ent) {
     if (minimap) SC2_HUD_WriteFrameWithChildren(frames, count, minimap);
     if (info) SC2_HUD_WriteFrameWithChildren(frames, count, info);
     if (command) SC2_HUD_WriteFrameWithChildren(frames, count, command);
+    SC2_HUD_WriteDialogControls(ent, frames, count);
 
     SC2_HUD_WriteEnd(ent);
+    SC2_HUD_SetActivePlayer(UINT32_MAX);
 }

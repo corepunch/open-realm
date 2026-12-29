@@ -47,10 +47,11 @@ static uint32_t sc2_PlayerModifyPropertyFixed(jass_t *j) { return sc2_player_mod
 static uint32_t sc2_PlayerGetPropertyInt(jass_t *j) { return jass_pushinteger(j,(int32_t)sc2_players[sc2_player_index(j,1)].properties[sc2_checked_index(j,2,16)]); }
 static uint32_t sc2_PlayerGetPropertyFixed(jass_t *j) { return jass_pushnumber(j,sc2_players[sc2_player_index(j,1)].properties[sc2_checked_index(j,2,16)]); }
 
-static sc2GGroup_t *sc2_player_group(jass_t *j) {
-    int32_t h = (int32_t)(uintptr_t)jass_checkhandle(j,1,"playergroup");
+static sc2GGroup_t *sc2_player_group_arg(jass_t *j, int32_t arg) {
+    int32_t h = (int32_t)(uintptr_t)jass_checkhandle(j,arg,"playergroup");
     return h > 0 && h < sc2_player_group_n ? &sc2_player_groups[h] : NULL;
 }
+static sc2GGroup_t *sc2_player_group(jass_t *j) { return sc2_player_group_arg(j,1); }
 static uint32_t sc2_player_group_result(jass_t *j, sc2GGroup_t const *source) {
     int32_t h = sc2_group_new(j, sc2_player_groups, &sc2_player_group_n, source);
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"playergroup");

@@ -11,7 +11,7 @@ typedef struct { float value, max_value, regen; } sc2Vital_t;
 #define SC2_UNIT_WEAPONS    4 // slots; stock Liberty CUnit maximum is 2
 #define SC2_UNIT_BEHAVIORS  8 // slots; stock catalog maximum is 4, the rest are script-added
 #define SC2_UNIT_COOLDOWNS  8 // cooldown/charge links a script has touched on one unit
-enum { SC2_LINK_ABIL, SC2_LINK_WEAPON, SC2_LINK_BEHAVIOR, SC2_LINK_KINDS };
+enum { SC2_LINK_ABIL, SC2_LINK_WEAPON, SC2_LINK_BEHAVIOR, SC2_LINK_TECH_ALIAS, SC2_LINK_KINDS };
 
 typedef struct { char link[SC2_LINK_LEN]; uint8_t level; bool disabled, hidden; } sc2UnitAbil_t;
 typedef struct { char link[SC2_LINK_LEN], turret[SC2_LINK_LEN]; bool disabled; } sc2UnitWeapon_t;

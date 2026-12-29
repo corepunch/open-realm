@@ -19,6 +19,8 @@
 #include "client/menu.h"
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
+#include <math.h>
 
 /* sc2_layout_import — host services for menu_layout.c when compiled into the game module.
  * Game_ReadFile signature (handle_t, uint32_t *) differs from sc2_layout_import.FS_ReadFile
@@ -166,6 +168,7 @@ void SC2_HUD_InitLayoutHost(void) {
 
 static RESOURCE portrait_model;
 void SC2_HUD_SetPortraitModel(RESOURCE model) { portrait_model = model; }
+static void sc2_hud_apply_dialog_position(uiFrame_t *out, sc2BaseFrame_t const *frame);
 
 /* ------------------------------------------------------------------ */
 /* Frame numbering — flat wire[] map, (uint32_t)-1 = unassigned */
@@ -259,6 +262,7 @@ bool SC2_HUD_BuildFrameForWrite(sc2BaseFrame_t const *frame, uiFrame_t *out) {
         out->buffer.data = (handle_t)&frame->label;
     }
     copy_points(out, frame);
+    sc2_hud_apply_dialog_position(out, frame);
     if (frame->ui_flags & SC2_UIFLAG_HIDDEN) {
         out->flags.type=FT_FRAME; out->color.a=0; out->tex.index=0;
         out->text=out->onclick=out->tooltip=NULL; out->hotkey=0; out->buffer.size=0;
@@ -328,6 +332,158 @@ void SC2_HUD_ReserveTree(sc2BaseFrame_t const *frames, uint32_t count, sc2BaseFr
 
 static bool layout_loaded;
 static bool layout_ok;
+#define SC2_DIALOG_PLAYER_MAX 32
+#define SC2_MAX_DIALOG_CONTROLS 256
+typedef struct {
+    bool set;
+    uint8_t anchor;
+    int32_t offset_x, offset_y;
+} sc2DialogPosition_t;
+typedef struct {
+    uint32_t frame_number;
+    sc2DialogPosition_t position[SC2_DIALOG_PLAYER_MAX];
+} sc2DialogControl_t;
+static sc2DialogControl_t dialog_controls[SC2_MAX_DIALOG_CONTROLS];
+static uint32_t dialog_control_n;
+static int32_t dialog_last_created;
+static uint32_t hud_active_player = UINT32_MAX;
+
+static sc2BaseFrame_t *sc2_hud_find_path_from(sc2BaseFrame_t *frames, uint32_t count,
+                                               uint32_t parent, char **parts,
+                                               uint32_t part_index, uint32_t part_count) {
+    for (uint32_t i = 0; i < count; i++) {
+        if (frames[i].parent_index != parent || !frames[i].name ||
+            strcasecmp(frames[i].name, parts[part_index])) continue;
+        if (part_index + 1 == part_count) return &frames[i];
+        sc2BaseFrame_t *match = sc2_hud_find_path_from(frames, count, frames[i].number,
+                                                        parts, part_index + 1, part_count);
+        if (match) return match;
+    }
+    return NULL;
+}
+
+void SC2_HUD_DialogControlsReset(void) {
+    memset(dialog_controls, 0, sizeof(dialog_controls));
+    dialog_control_n = 0;
+    dialog_last_created = 0;
+}
+
+void SC2_HUD_SetActivePlayer(uint32_t player) { hud_active_player = player; }
+
+static void sc2_hud_invalidate_player(uint32_t player) {
+    for (uint32_t i = 0; i < globals.max_clients; i++) {
+        edict_t *client = &sc2_edicts[i];
+        if (client->client && client->client->ps.number == player)
+            client->client->hud_hash = 0;
+    }
+}
+
+bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control) {
+    if (type != 12 || !path || !*path) return false; /* c_triggerControlTypePanel */
+    uint32_t count = 0;
+    sc2BaseFrame_t *frames = SC2_HUD_EnsureLayout(&count);
+    if (!frames || !count || count > SC2_MAX_FRAMES) return false;
+    char copy[512];
+    size_t length = strlen(path);
+    if (length >= sizeof(copy) || path[0] == '/' || path[length - 1] == '/' || strstr(path, "//")) return false;
+    memcpy(copy, path, length + 1);
+    char *parts[64];
+    uint32_t part_count = 0;
+    char *part = copy;
+    while (part) {
+        if (part_count == sizeof(parts) / sizeof(*parts)) return false;
+        parts[part_count++] = part;
+        char *separator = strchr(part, '/');
+        if (separator) { *separator = '\0'; part = separator + 1; }
+        else part = NULL;
+    }
+    sc2BaseFrame_t *frame = NULL;
+    for (uint32_t i = 0; i < count && !frame; i++) {
+        if (!frames[i].name || strcasecmp(frames[i].name, parts[0])) continue;
+        frame = part_count == 1 ? &frames[i] :
+            sc2_hud_find_path_from(frames, count, frames[i].number, parts, 1, part_count);
+    }
+    if (!frame || frame->type != FT_FRAME || frame->number >= SC2_MAX_FRAMES ||
+        frame->number >= INT32_MAX) return false;
+    for (uint32_t i = 0; i < dialog_control_n; i++) {
+        if (dialog_controls[i].frame_number == frame->number) {
+            dialog_last_created = (int32_t)i + 1;
+            if (control) *control = dialog_last_created;
+            return true;
+        }
+    }
+    if (dialog_control_n >= SC2_MAX_DIALOG_CONTROLS) return false;
+    dialog_controls[dialog_control_n].frame_number = frame->number;
+    dialog_last_created = (int32_t)++dialog_control_n;
+    if (control) *control = dialog_last_created;
+    for (uint32_t i = 0; i < globals.max_clients; i++)
+        if (sc2_edicts[i].client) sc2_edicts[i].client->hud_hash = 0;
+    return true;
+}
+
+int32_t SC2_HUD_DialogControlLastCreated(void) { return dialog_last_created; }
+
+bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
+                                      int32_t anchor, int32_t offset_x, int32_t offset_y) {
+    if (control <= 0 || player >= SC2_DIALOG_PLAYER_MAX || anchor < 0 || anchor > 8)
+        return false;
+    float const x = (float)offset_x * UI_FRAMEPOINT_SCALE;
+    float const y = -(float)offset_y * UI_FRAMEPOINT_SCALE;
+    if (!isfinite(x) || !isfinite(y) || x < INT16_MIN || x > INT16_MAX ||
+        y < INT16_MIN || y > INT16_MAX) return false;
+    uint32_t index = (uint32_t)(control - 1);
+    if (index >= dialog_control_n) return false;
+    dialog_controls[index].position[player] = (sc2DialogPosition_t){
+        .set = true, .anchor = (uint8_t)anchor,
+        .offset_x = offset_x, .offset_y = offset_y,
+    };
+    sc2_hud_invalidate_player(player);
+    return true;
+}
+
+static void sc2_hud_apply_dialog_position(uiFrame_t *out, sc2BaseFrame_t const *frame) {
+    if (hud_active_player >= SC2_DIALOG_PLAYER_MAX) return;
+    sc2DialogPosition_t const *position = NULL;
+    for (uint32_t i = 0; i < dialog_control_n; i++)
+        if (dialog_controls[i].frame_number == frame->number) {
+            position = &dialog_controls[i].position[hud_active_player];
+            break;
+        }
+    if (!position) return;
+    if (!position->set) return;
+    uint8_t const x = position->anchor % 3;
+    uint8_t const y = position->anchor / 3;
+    memset(out->points.x, 0, sizeof(out->points.x));
+    memset(out->points.y, 0, sizeof(out->points.y));
+    out->points.x[x] = (uiFramePoint_t){ .used = 1, .targetPos = (uiFramePointPos_t)x,
+        .relativeTo = UI_PARENT, .offset = (int16_t)((float)position->offset_x * UI_FRAMEPOINT_SCALE) };
+    out->points.y[y] = (uiFramePoint_t){ .used = 1, .targetPos = (uiFramePointPos_t)y,
+        .relativeTo = UI_PARENT, .offset = (int16_t)(-(float)position->offset_y * UI_FRAMEPOINT_SCALE) };
+}
+
+void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count) {
+    if (!frames) return;
+    if (count > SC2_MAX_FRAMES) count = SC2_MAX_FRAMES;
+    for (uint32_t i = 0; i < dialog_control_n; i++) {
+        uint32_t frame = dialog_controls[i].frame_number;
+        if (frame < count) {
+            SC2_HUD_ReserveAncestors(frames, &frames[frame]);
+            SC2_HUD_ReserveTree(frames, count, &frames[frame]);
+        }
+    }
+}
+
+void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count) {
+    if (!ent || !ent->client || !frames) return;
+    if (count > SC2_MAX_FRAMES) count = SC2_MAX_FRAMES;
+    for (uint32_t i = 0; i < dialog_control_n; i++) {
+        uint32_t frame = dialog_controls[i].frame_number;
+        if (frame < count) {
+            SC2_HUD_WriteAncestors(frames, count, &frames[frame]);
+            SC2_HUD_WriteFrameWithChildren(frames, count, &frames[frame]);
+        }
+    }
+}
 
 static void sc2_hud_hide_optional_panels(void) {
     static cstring_t hide_names[] = {
@@ -366,6 +522,8 @@ sc2BaseFrame_t *SC2_HUD_EnsureLayout(uint32_t *count) {
 /* ------------------------------------------------------------------ */
 
 void SC2_HUD_ResetMap(void) {
+    SC2_HUD_DialogControlsReset();
+    hud_active_player = UINT32_MAX;
     SC2_HUD_FreeStrings();
     layout_loaded=layout_ok=false;
     portrait_model=0;

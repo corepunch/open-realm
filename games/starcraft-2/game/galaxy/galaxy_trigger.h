@@ -194,7 +194,7 @@ typedef struct {
 typedef struct {
     uint32_t duration_ms, elapsed_ms;
     uint8_t kind;
-    bool inuse, periodic, paused, running, infinite;
+    bool inuse, started, periodic, paused, running, infinite;
 } sc2timer_t;
 
 static sc2evreg_t sc2_evregs[MAX_SC2_EVENTS];
@@ -342,13 +342,36 @@ static uint32_t sc2_TimerStart(jass_t *j) {
     int32_t kind = sc2_ev_time_type(j, 4);
     uint32_t ms;
     if (!t || jass_rterror_pending(j)) return 0;
+    if (duration != -1.0f && !(ms = sc2_ev_ms(j, duration))) return 0;
     sc2_timer_last = (int32_t)(t - sc2_timers);
     t->kind = (uint8_t)kind; t->periodic = periodic; t->paused = false; t->elapsed_ms = 0;
-    if (duration == -1.0f) { t->infinite = true; t->running = false; return 0; } /* c_timerDurationInfinite */
-    ms = sc2_ev_ms(j, duration);
-    if (!ms) return 0;
-    t->infinite = false; t->duration_ms = ms; t->running = true;
+    t->started = true; t->infinite = duration == -1.0f; t->duration_ms = t->infinite ? 0 : ms;
+    t->running = true;
     return 0;
+}
+static uint32_t sc2_TimerRestart(jass_t *j) {
+    sc2timer_t *t = sc2_timer(j, 1);
+    if (!t || jass_rterror_pending(j)) return 0;
+    if (!t->started) { jass_rterror(j, "TimerRestart called before TimerStart"); return 0; }
+    t->elapsed_ms = 0; t->paused = false; t->running = true;
+    return 0;
+}
+static uint32_t sc2_TimerIsPaused(jass_t *j) {
+    sc2timer_t *t = sc2_timer(j, 1);
+    return t ? jass_pushboolean(j, t->paused) : 0;
+}
+static uint32_t sc2_TimerGetElapsed(jass_t *j) {
+    sc2timer_t *t = sc2_timer(j, 1);
+    return t ? jass_pushnumber(j, (float)t->elapsed_ms / 1000.0f) : 0;
+}
+static uint32_t sc2_TimerGetRemaining(jass_t *j) {
+    sc2timer_t *t = sc2_timer(j, 1);
+    if (!t) return 0;
+    return jass_pushnumber(j, t->infinite ? -1.0f : ((float)t->duration_ms - (float)t->elapsed_ms) / 1000.0f);
+}
+static uint32_t sc2_TimerGetDuration(jass_t *j) {
+    sc2timer_t *t = sc2_timer(j, 1);
+    return t ? jass_pushnumber(j, t->infinite ? -1.0f : (float)t->duration_ms / 1000.0f) : 0;
 }
 static uint32_t sc2_TimerLastStarted(jass_t *j) {
     return sc2_timer_last && sc2_timers[sc2_timer_last].inuse
@@ -375,11 +398,12 @@ static void sc2_ev_tick(jass_t *j) {
     for (int32_t i = 1; i < MAX_SC2_TIMERS; i++) {
         sc2timer_t *t = &sc2_timers[i];
         int guard = 0;
-        if (!t->inuse || !t->running || t->paused || t->infinite || (t->kind == 2 && sc2_ai_paused)) continue;
+        if (!t->inuse || !t->running || t->paused || (t->kind == 2 && sc2_ai_paused)) continue;
         t->elapsed_ms += SC2_EVENT_TICK_MS;
-        while (t->running && t->elapsed_ms >= t->duration_ms && guard < 4) {
+        while (!t->infinite && t->running && !t->paused && t->elapsed_ms >= t->duration_ms && guard < SC2_EVENT_TICK_MS) {
             sc2evresp_t e = { .type = SC2_EV_TIMER, .timer = i, .ival = t->kind };
-            if (t->periodic) t->elapsed_ms -= t->duration_ms; else t->running = false;
+            if (t->periodic) t->elapsed_ms -= t->duration_ms;
+            else { t->elapsed_ms = t->duration_ms; t->running = false; }
             for (uint32_t n = 0; n < MAX_SC2_EVENTS; n++)
                 if (sc2_evregs[n].inuse && sc2_evregs[n].type == SC2_EV_TIMER && sc2_evregs[n].other == i)
                     sc2_ev_fire_reg(j, &sc2_evregs[n], e);

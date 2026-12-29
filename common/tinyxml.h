@@ -46,6 +46,7 @@ typedef struct _xmlDoc xmlDoc;
 enum {
     XML_ELEMENT_NODE = 1,
     XML_TEXT_NODE    = 3,
+    XML_PI_NODE      = 7,
 };
 
 enum {
@@ -54,6 +55,7 @@ enum {
     XML_PARSE_NOWARNING = 1 << 2,
     XML_PARSE_NONET     = 1 << 3,
     XML_PARSE_NOBLANKS  = 1 << 4,
+    XML_PARSE_RETAIN_PI = 1 << 5, /* opt-in: retain processing instructions inside elements */
 };
 
 struct _xmlAttr {
@@ -189,17 +191,62 @@ static void xml_skip_ws(char const **p) {
     while (**p && isspace((unsigned char)**p)) (*p)++;
 }
 
-static xmlNode *xml_parse_node(xmlDoc *doc, char const **p);
+static xmlNode *xml_parse_node(xmlDoc *doc, char const **p, int opts);
 static void xmlFreeDoc(xmlDoc *doc);
 
-static void xml_parse_children(xmlDoc *doc, xmlNode *parent, char const **p) {
+static xmlNode *xml_parse_pi(xmlDoc *doc, char const **p) {
+    char const *start, *target_end, *content, *end;
+    xmlNode *node;
+    if (strncmp(*p, "<?", 2)) return NULL;
+    start = *p + 2;
+    target_end = start;
+    while (*target_end && !isspace((unsigned char)*target_end) && *target_end != '?') target_end++;
+    end = strstr(target_end, "?>");
+    if (!end) { *p += strlen(*p); return NULL; }
+    content = target_end;
+    while (content < end && isspace((unsigned char)*content)) content++;
+    node = xml_new_node(doc, XML_PI_NODE);
+    node->name = (xmlChar *)xml_arena_str(doc, start, (size_t)(target_end - start));
+    node->content = (xmlChar *)xml_arena_str(doc, content, (size_t)(end - content));
+    while (content < end) {
+        char const *attr, *value;
+        size_t attr_len, value_len;
+        while (content < end && isspace((unsigned char)*content)) content++;
+        attr = content;
+        while (content < end && !isspace((unsigned char)*content) && *content != '=') content++;
+        attr_len = (size_t)(content - attr);
+        while (content < end && isspace((unsigned char)*content)) content++;
+        if (!attr_len || content == end || *content != '=') { while (content < end && !isspace((unsigned char)*content)) content++; continue; }
+        content++;
+        while (content < end && isspace((unsigned char)*content)) content++;
+        if (content == end || (*content != '\'' && *content != '"')) { while (content < end && !isspace((unsigned char)*content)) content++; continue; }
+        char quote = *content++;
+        value = content;
+        while (content < end && *content != quote) content++;
+        value_len = (size_t)(content - value);
+        xml_add_attr(node, attr, attr_len, value, value_len);
+        if (content < end) content++;
+    }
+    *p = end + 2;
+    return node;
+}
+
+static void xml_parse_children(xmlDoc *doc, xmlNode *parent, char const **p, int opts) {
     for (;;) {
         xml_skip_ws(p);
         if (!**p || (**p == '<' && (*p)[1] == '/')) return;
         if (**p == '<') {
             xmlNode *child;
             if (!strncmp(*p, "<!--", 4)) { char const *e = strstr(*p, "-->"); *p = e ? e + 3 : *p + strlen(*p); continue; }
-            if ((*p)[1] == '?')          { char const *e = strstr(*p, "?>"); *p = e ? e + 2 : *p + strlen(*p); continue; }
+            if ((*p)[1] == '?') {
+                if (opts & XML_PARSE_RETAIN_PI) {
+                    child = xml_parse_pi(doc, p);
+                    if (child) xml_add_child(parent, child);
+                } else {
+                    char const *e = strstr(*p, "?>"); *p = e ? e + 2 : *p + strlen(*p);
+                }
+                continue;
+            }
             if (!strncmp(*p, "<![CDATA[", 9)) {
                 char const *start = *p + 9, *end = strstr(start, "]]>");
                 xmlNode *t;
@@ -210,7 +257,7 @@ static void xml_parse_children(xmlDoc *doc, xmlNode *parent, char const **p) {
                 *p = end + 3;
                 continue;
             }
-            child = xml_parse_node(doc, p);
+            child = xml_parse_node(doc, p, opts);
             if (!child) return;
             xml_add_child(parent, child);
             continue;
@@ -225,7 +272,7 @@ static void xml_parse_children(xmlDoc *doc, xmlNode *parent, char const **p) {
     }
 }
 
-static xmlNode *xml_parse_node(xmlDoc *doc, char const **p) {
+static xmlNode *xml_parse_node(xmlDoc *doc, char const **p, int opts) {
     xmlNode *n;
     char const *ns; size_t nlen;
     xml_skip_ws(p);
@@ -241,7 +288,7 @@ static xmlNode *xml_parse_node(xmlDoc *doc, char const **p) {
         xml_skip_ws(p);
         if (!**p) break;
         if (**p == '>') {
-            (*p)++; xml_parse_children(doc, n, p); xml_skip_ws(p);
+            (*p)++; xml_parse_children(doc, n, p, opts); xml_skip_ws(p);
             if (!strncmp(*p, "</", 2)) { char const *e = strchr(*p, '>'); *p = e ? e + 1 : *p + strlen(*p); }
             return n;
         }
@@ -271,7 +318,7 @@ static xmlNode *xml_parse_node(xmlDoc *doc, char const **p) {
     return n;
 }
 
-static xmlDoc *xml_read_memory(char const *buf, int size) {
+static xmlDoc *xml_read_memory(char const *buf, int size, int opts) {
     char *copy; char const *p; xmlDoc *doc;
     if (!buf || size <= 0) return NULL;
     copy = (char *)malloc((size_t)size + 1);
@@ -289,19 +336,19 @@ static xmlDoc *xml_read_memory(char const *buf, int size) {
     if (*p != '<') { free(copy); return NULL; }
     doc = xml_new_doc();
     if (!doc) { free(copy); return NULL; }
-    doc->root = xml_parse_node(doc, &p);
+    doc->root = xml_parse_node(doc, &p, opts);
     if (!doc->root) { xmlFreeDoc(doc); free(copy); return NULL; }
     free(copy);
     return doc;
 }
 
 static xmlDoc *xmlReadMemory(char const *buf, int size, char const *url, char const *enc, int opts) {
-    (void)url; (void)enc; (void)opts;
-    return xml_read_memory(buf, size);
+    (void)url; (void)enc;
+    return xml_read_memory(buf, size, opts);
 }
 
 static xmlDoc *xmlParseMemory(char const *buf, int size) {
-    return xml_read_memory(buf, size);
+    return xml_read_memory(buf, size, 0);
 }
 
 static xmlNode *xmlDocGetRootElement(xmlDoc *doc) {

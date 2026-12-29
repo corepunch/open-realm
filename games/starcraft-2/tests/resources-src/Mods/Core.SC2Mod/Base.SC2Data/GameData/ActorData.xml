@@ -20,4 +20,6 @@
     <CActorUnit id="Civilian" unitName="Civilian">
         <PortraitModel value="CivilianPortrait"/>
     </CActorUnit>
+    <CActorUnit id="ZealotFixtureActor"><Model value="ZealotFixtureModel"/></CActorUnit>
+    <CActorUnit id="ZerglingFixtureActor"><Model value="ZerglingFixtureModel"/></CActorUnit>
 </Catalog>
