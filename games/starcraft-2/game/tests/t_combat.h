@@ -184,6 +184,20 @@ TEST(sc2_control, unit_behavior_expire_effect_runs_after_authored_duration) {
     sc2_runtime_combat_end(&saved);
 }
 
+TEST(sc2_control, magazine_lifecycle_rejects_non_edict_addresses) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *owner=&sc2_edicts[1];
+    T_ASSERT(sc2_runtime_combat_unit(owner,"RuntimeMagazineOwner",1,1,10,10));
+    T_EQ(SC2_MagazineLoaded(owner,0),3u);
+    edict_t outside={.inuse=true,.unit=owner->unit};
+    SC2_MagazineInit(&outside);
+    SC2_MagazineForget(&outside);
+    T_EQ(SC2_MagazineLoaded(owner,0),3u);
+    SC2_MagazineForget(owner);
+    T_EQ(SC2_MagazineLoaded(owner,0),0u);
+    sc2_runtime_combat_end(&saved);
+}
+
 TEST(sc2_control, create_unit_effect_spawns_and_runs_spawn_effect) {
     sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
     edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
