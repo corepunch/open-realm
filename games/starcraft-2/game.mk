@@ -12,7 +12,7 @@ SC2_COMMON_HEADERS := $(wildcard $(SC2_DIR)/common/*.h)
 SC2_DEBUG_CFLAGS ?=
 SC2_CFLAGS       := $(CFLAGS) $(SC2_DEBUG_CFLAGS) -I$(SC2_DIR) -DSC2 -DOW3_LOAD_ALL_MPQS -Wno-unused-function -DBZ_GAME=\"starcraft-2\" -DUSE_SHADOWMAPS -DSC2_DEFAULT_MAP=\"Maps/Campaign/TRaynor01.SC2Map\"
 SC2_IMPL_CFLAGS  := $(SC2_CFLAGS) -DSTB_SC2LAYOUT_IMPLEMENTATION -DSTB_SC2LAYOUT_GLOBALS
-SC2_TEST_CFLAGS  := $(SC2_CFLAGS) -I. -Itests -Icommon -Ishared -DTEST_SC2_MPQ=\"build/tests/test-sc2.SC2Maps\"
+SC2_TEST_CFLAGS  := $(SC2_CFLAGS) -I. -Itests -Icommon -Ishared -DTEST_SC2_MPQ=\"$(TESTS_DIR)/test-sc2.SC2Maps\"
 
 renderer-sc2: $(RENDERER_SC2_LIB)
 game-sc2:     $(GAME_SC2_LIB)
@@ -295,4 +295,4 @@ $(RENDERER_SC2_LIB): renderer/r_game.h
 
 $(GAME_SC2_TEST_LIB): $(RENDERER_SC2_LIB)
 
-$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) tests/test_galaxy_foundations.h tests/test_galaxy_values.h
+$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) tests/test_galaxy_foundations.h tests/test_galaxy_groups.h tests/test_galaxy_datatable.h tests/test_galaxy_world.h tests/test_galaxy_values.h tests/test_galaxy_ui.h

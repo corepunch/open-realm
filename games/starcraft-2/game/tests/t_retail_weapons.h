@@ -600,8 +600,10 @@ static void sc2_retail_weapons_inventory_census(bool strict_damage) {
             }
             if (acceptance && !strcmp(acceptance,"profile_data_gap")) {
                 T_ASSERT(!strcmp(result,"incomplete_effect_graph"));
+                T_ASSERT(graph.failed_effect[0] && graph.failed_validator[0]);
                 snprintf(acceptance_evidence,sizeof(acceptance_evidence),
-                    "graph=%s;validator=ThermalLancesCliffLevel",result);
+                    "graph=%s;failed_effect=%s;failed_validator=%s",result,
+                    graph.failed_effect,graph.failed_validator);
                 T_ASSERT(sc2_retail_acceptance_write(profile ? profile : "",row.race,row.id,slot_key,
                     weapons[i].link,acceptance,acceptance_evidence));
             }
@@ -788,6 +790,60 @@ TEST(sc2_retail_combat_739, upgrade_gate_activation_does_not_leak_between_fresh_
     accepted=sc2_retail_weapon_probe("Goliath","GoliathAUpgraded","Wraith",2,0.05f,
         &frames,&damage,&targetable,&enabled,&blocked,&tracked,&cooldown,&kill_expected,&source_died,NULL,&activated);
     T_ASSERT(targetable && !enabled && blocked && !accepted && damage<=0.0f);
+}
+
+TEST(sc2_retail_combat_739, infestor_terran_authored_weapon_has_positive_damage) {
+    cstring_t profile=getenv("SC2_RETAIL_CATALOG_PROFILE");
+    if (profile && strcmp(profile,"liberty")) return;
+    T_STREQ(SC2_MapCatalogProfile(),"liberty");
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("InfestedGuassRifle",&combat));
+    bool authored_positive=false;
+    for (uint32_t i=0;i<combat.effect_count;i++)
+        if (combat.effects[i].kind==SC2_COMBAT_DAMAGE && combat.effects[i].damage.amount>0)
+            authored_positive=true;
+    T_ASSERT(authored_positive);
+    /* LibertyMulti overrides Liberty's 5 damage to 8 for this weapon. */
+    uint32_t frames=0; float damage=0.0f;
+    bool targetable=false,enabled=false,blocked=false,tracked=false,cooldown=false;
+    bool kill_expected=false,source_died=false,activated=false;
+    bool accepted=sc2_retail_weapon_probe("InfestorTerran","InfestedGuassRifle","Marine",0,0.05f,
+        &frames,&damage,&targetable,&enabled,&blocked,&tracked,&cooldown,&kill_expected,&source_died,NULL,&activated);
+    T_ASSERT(targetable && enabled && accepted && damage>0.0f);
+
+    /* Exercise the registered production natives against a live retail catalog unit. */
+    sc2UnitActionFrameSaved_t saved;
+    SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
+    sc2_unit_action_begin_frame_world(&saved,2);
+    edict_t *infestor=&sc2_edicts[1];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(infestor,"InfestorTerran",1,1,(vec2_t){10,10}));
+    infestor->unit.map_id=1;
+    SC2_InitGalaxyHost(); galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm=jass_newstate(); T_ASSERT(vm!=NULL); sc2_level.vm=vm;
+    char script[]="native unit UnitFromId(int id);"
+        "native fixed UnitWeaponRange (unit inUnit, int weaponIndex);"
+        "native fixed UnitWeaponPeriod (unit inUnit, int weaponIndex);"
+        "native fixed UnitWeaponDamage (unit inUnit, int weaponIndex, int attributeIndex, bool maximumDamage);"
+        "native void UnitSetHeight (unit inUnit, fixed worldHeight, fixed duration);"
+        "native void UnitSetCustomValue (unit inUnit, int customIndex, fixed customValue);"
+        "void main(){unit u=UnitFromId(1);"
+        "UnitSetCustomValue(u,0,UnitWeaponRange(u,1));"
+        "UnitSetCustomValue(u,1,UnitWeaponPeriod(u,1));"
+        "UnitSetCustomValue(u,2,UnitWeaponDamage(u,1,-1,false));"
+        "UnitSetHeight(u,123.0,0.0);} ";
+    T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+    T_ASSERT(jass_hasfunction(vm,"main"));
+    jass_callbyname(vm,"main",false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_FEQ(infestor->s.origin.z,123.0f,0.01f);
+    T_FEQ(infestor->unit.custom[0],combat.weapon.range,0.001f);
+    T_FEQ(infestor->unit.custom[1],combat.weapon.period,0.001f);
+    T_FEQ(combat.weapon.period,0.8608f,0.001f);
+    T_FEQ(infestor->unit.custom[2],8.0f,0.001f);
+    sc2_level.vm=NULL; jass_close(vm); galaxy_reset();
+    sc2_unit_action_end_frame_world(&saved);
+    SC2_CombatReset(); SC2_TechTreeReset(); SC2_TechTreeBindCatalog();
 }
 
 TEST(sc2_retail_combat_739, void_colossus_thermal_lances_hits_primary_and_area_secondary) {

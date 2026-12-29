@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 
 TARGET = "infestedterran"
-VALIDATOR_IDS = ("ThermalLancesCliffLevel",)
+VALIDATOR_IDS = ("ThermalLancesCliffLevel", "ColossusCliffLevel")
 SCRIPT_API_PATTERNS = {
     "unit_creation": re.compile(r"unitcreate|createunit", re.IGNORECASE),
     "orders": re.compile(r"unitissueorder|issueorder|unitorder", re.IGNORECASE),
@@ -40,10 +40,11 @@ def scan(xml_root: pathlib.Path, scripts_root: Optional[pathlib.Path], profile_r
     exact_ids: list[dict[str, str]] = []
     unit_weapon_links: list[dict[str, str]] = []
     validator_audits = {
-        validator_id: {"id_definitions": [], "references": [], "script_matches": []}
+        validator_id: {"id_definitions": [], "references": [], "definition_links": [], "script_matches": []}
         for validator_id in VALIDATOR_IDS
     }
     parse_errors: list[str] = []
+    infested_chain: dict[str, list[dict[str, object]]] = {}
 
     for path in xml_paths:
         try:
@@ -64,13 +65,28 @@ def scan(xml_root: pathlib.Path, scripts_root: Optional[pathlib.Path], profile_r
                     validator_audits[validator_id]["id_definitions"].append({
                         "path": path.relative_to(xml_root).as_posix(), "class": local_name(element.tag),
                     })
+                    validator_audits[validator_id]["definition_links"].extend(
+                        {"element": local_name(child.tag), **child.attrib}
+                        for child in element.iter() if child is not element and child.attrib)
                 for attribute, value in element.attrib.items():
-                    if value.casefold() == validator_id.casefold():
+                    if attribute.casefold() != "id" and value.casefold() == validator_id.casefold():
                         validator_audits[validator_id]["references"].append({
                             "path": path.relative_to(xml_root).as_posix(),
-                            "element": local_name(element.tag), "attribute": attribute,
+                        "element": local_name(element.tag), "attribute": attribute, "value": value,
                         })
             if local_name(element.tag) != "CUnit":
+                if element.attrib.get("id") in {
+                    "InfestedTerrans", "MorphToInfestedTerran", "InfestedTerransCreateEgg",
+                    "InfestedTerransInitialSet", "InfestedTerransLaunchMissile", "InfestedTerransImpact",
+                    "InfestedTerransMorphToInfestedTerran", "InfestedTerransTimedLife",
+                    "InfestedGuassRifle",
+                }:
+                    fields = [{"element": local_name(child.tag), **child.attrib}
+                              for child in element.iter() if child is not element and child.attrib]
+                    infested_chain.setdefault(element.attrib["id"], []).append({
+                        "path": path.relative_to(xml_root).as_posix(),
+                        "class": local_name(element.tag), "fields": fields,
+                    })
                 continue
             unit_id = element.attrib.get("id", "")
             for child in element.iter():
@@ -187,12 +203,20 @@ def scan(xml_root: pathlib.Path, scripts_root: Optional[pathlib.Path], profile_r
         "script_entity_constants": script_entity_constants,
         "script_weapon_targets": script_weapon_targets,
         "validator_audits": validator_audits,
+        "chain": infested_chain,
     }
+    pinned_xml_paths = [path for path in xml_paths
+                        if "/gamedata/" in "/" + path.relative_to(xml_root).as_posix()]
+    supplemental_xml_paths = [path for path in xml_paths if path not in pinned_xml_paths]
     return {
         "source_version": source_version,
         "profile_roots_scanned": sum(1 for path in profile_root.rglob("Base.SC2Data") if path.is_file())
         if profile_root else 0,
         "catalog_xml_files_scanned": len(xml_paths),
+        "pinned_catalog_xml_files": len(pinned_xml_paths),
+        "supplemental_catalog_xml_files": len(supplemental_xml_paths),
+        "pinned_catalog_xml_paths": [path.relative_to(xml_root).as_posix() for path in pinned_xml_paths],
+        "supplemental_catalog_xml_paths": [path.relative_to(xml_root).as_posix() for path in supplemental_xml_paths],
         "weapondata_files_scanned": len(weapon_paths),
         "weapondata_paths": [path.relative_to(xml_root).as_posix() for path in weapon_paths],
         "infested_terran": infested_terran,
@@ -209,6 +233,8 @@ def main() -> int:
     parser.add_argument("--profile-root", required=True, type=pathlib.Path,
                         help="all-profile Base.SC2Data archive tree used to verify profile coverage")
     parser.add_argument("--source-version", required=True)
+    parser.add_argument("--stableid", type=pathlib.Path,
+                        help="optional retail stableid.json; auto-discovered beside the XML export when present")
     parser.add_argument("--out", required=True, type=pathlib.Path,
                         help="metadata-only JSON output path")
     args = parser.parse_args()
@@ -219,14 +245,22 @@ def main() -> int:
     if args.out.exists():
         parser.error(f"refusing to overwrite provenance report: {args.out}")
     report = scan(args.xml_root, args.scripts_root, args.profile_root, args.source_version)
+    stableid = args.stableid or args.xml_root.parent / "stableid.json"
+    if stableid.is_file():
+        with stableid.open(encoding="utf-8") as source:
+            stable_rows = json.load(source).get("Units", [])
+        report["stableid_unit_ids"] = [row for row in stable_rows
+                                       if row.get("name") in {"InfestorTerran", "InfestedTerran"}]
     issues = []
-    expected_counts = (("catalog_xml_files_scanned", 3780), ("profile_roots_scanned", 17),
+    expected_counts = (("catalog_xml_files_scanned", 3786), ("profile_roots_scanned", 17),
                        ("weapondata_files_scanned", 49))
     for field, expected in expected_counts:
         if report[field] != expected:
             issues.append(f"{field}={report[field]}, expected {expected}")
     if report["infested_terran"]["script_files_scanned"] != 1049:
         issues.append(f"script_files_scanned={report['infested_terran']['script_files_scanned']}, expected 1049")
+    if report["supplemental_catalog_xml_files"] != 6:
+        issues.append(f"supplemental_catalog_xml_files={report['supplemental_catalog_xml_files']}, expected 6")
     if report["infested_terran"]["script_api_line_counts"]["weapon_mutations"] != 0:
         issues.append("Galaxy scan found weapon reassignment or mutation")
     if report["parse_errors"]:
@@ -234,7 +268,8 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps({key: report[key] for key in (
-        "source_version", "profile_roots_scanned", "catalog_xml_files_scanned", "weapondata_files_scanned",
+        "source_version", "profile_roots_scanned", "catalog_xml_files_scanned", "pinned_catalog_xml_files",
+        "supplemental_catalog_xml_files", "weapondata_files_scanned",
         "parse_errors",
     )}, sort_keys=True))
     if issues:

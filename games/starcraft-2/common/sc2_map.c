@@ -87,6 +87,8 @@ typedef struct {
     bool has_armor, has_shield_armor;
     uint32_t first_link, last_link; /* 1-based into sc2Catalog_t.links, in load order; 0 = none */
     uint64_t target_flags, target_mask;
+    uint64_t galaxy_flag_values[2], galaxy_flag_mask[2];
+    uint16_t galaxy_attribute_values, galaxy_attribute_mask;
 } sc2CatalogUnit_t;
 
 enum {
@@ -194,7 +196,7 @@ typedef struct {
 } sc2CatalogValidator_t;
 typedef struct { sc2CombatEffect_t value; char parent[64],invalid_field[32]; uint32_t fields,periods_mask,offsets_mask,create_flags_mask,mover_present_mask,mover_removed_mask; uint8_t modify_flags_mask,modify_fields,weapon_filter_slot_mask; bool invalid,effect_failure_present,validate_weapon_present,validators_present,marker_present,vital_present,spawn_effect_present,spawn_unit_present,spawn_range_present,spawn_count_present,destroy_effect_present,destroy_count_present,destroy_owner_present,destroy_location_present,transfer_launch_present,transfer_impact_present,order_ability_present,order_target_present,order_unit_present,persist_until_destroyed_present; } sc2CatalogCombat_t;
 typedef struct { char id[64],parent[64],class_name[32]; float max_speed,acceleration,flight_time,gravity; uint8_t fields,driver; } sc2CatalogMover_t;
-typedef struct sc2CombatViewCache { struct sc2CombatViewCache *next; char weapon_id[64],context_weapon_id[64]; uint32_t count; bool valid,is_effect_graph,weapon_context_used; sc2WeaponPresentation_t weapon; sc2CombatEffect_t effects[]; } sc2CombatViewCache_t;
+typedef struct sc2CombatViewCache { struct sc2CombatViewCache *next; char weapon_id[64],context_weapon_id[64]; sc2CombatGraphDiagnostic_t *diagnostic; uint32_t count; bool valid,is_effect_graph,weapon_context_used; sc2WeaponPresentation_t weapon; sc2CombatEffect_t effects[]; } sc2CombatViewCache_t;
 typedef struct { sc2TechResourceBehavior_t value; char parent[SC2_TECH_ID_LEN]; uint8_t source_root_index; } sc2CatalogResourceBehavior_t;
 typedef struct { sc2TechHarvestInfo_t value; char parent[SC2_TECH_ID_LEN]; uint32_t present_mask; uint8_t source_root_index; } sc2CatalogHarvest_t;
 typedef struct { sc2TechRequirement_t value; uint32_t node_name; } sc2CatalogRequirement_t;
@@ -458,7 +460,7 @@ static bool sc2_file_exists(cstring_t path) {
 
 /* Conversation strings share the catalog lifetime, including replacement on the next map load. */
 static void sc2_free_catalog(sc2Catalog_t *catalog) {
-    while (catalog->combat_views) { sc2CombatViewCache_t *next=catalog->combat_views->next; free(catalog->combat_views); catalog->combat_views=next; }
+    while (catalog->combat_views) { sc2CombatViewCache_t *next=catalog->combat_views->next; free(catalog->combat_views->diagnostic); free(catalog->combat_views); catalog->combat_views=next; }
     while (catalog->card_views) {
         sc2ResolvedCardView_t *next=catalog->card_views->next;
         free(catalog->card_views);
@@ -1654,6 +1656,9 @@ static sc2CatalogUnit_t *sc2_catalog_add_unit(sc2Catalog_t *catalog,
             catalog->units[i].property_mask |= src->property_mask;
             catalog->units[i].target_flags=(catalog->units[i].target_flags & ~src->target_mask) | src->target_flags;
             catalog->units[i].target_mask |= src->target_mask;
+            for (int w=0;w<2;w++) { catalog->units[i].galaxy_flag_values[w]=(catalog->units[i].galaxy_flag_values[w]&~src->galaxy_flag_mask[w])|src->galaxy_flag_values[w]; catalog->units[i].galaxy_flag_mask[w]|=src->galaxy_flag_mask[w]; }
+            catalog->units[i].galaxy_attribute_values=(catalog->units[i].galaxy_attribute_values&~src->galaxy_attribute_mask)|src->galaxy_attribute_values;
+            catalog->units[i].galaxy_attribute_mask|=src->galaxy_attribute_mask;
             catalog->units[i].flags |= flags;
             if (has_radius) {
                 catalog->units[i].has_radius = true;
@@ -2491,6 +2496,42 @@ static int sc2_catalog_target_bit(cstring_t name) {
     FOR_LOOP(i,SC2_ARRAY_LEN(fields)) if (!strcmp(name,fields[i].name)) return fields[i].bit;
     return -1;
 }
+static int sc2_catalog_galaxy_flag(cstring_t name) {
+    static cstring_t const names[]={
+        "Bounce","Turnable","Movable","Worker","CreateVisible",
+        "Unclickable","Uncommandable","Unhighlightable","Untooltipable","Unselectable",
+        "Untargetable","Uncursorable","Hero","HiddenCargoUI","IndividualSubgroups",
+        "NoDraw","PreventReveal","PreventDefeat","PreventDestroy","PenaltyRevealed",
+        "Uncloakable","Missile","Undetectable","Unradarable","UseLineOfSight",
+        "KillCredit","TownAlert","Invulnerable","Destructible","Cloaked",
+        "Buried","NoScore","IgnoreTerrainZInit","TurnBeforeMove","AlwaysThreatens",
+        "NoDeathEvent","NoPortraitTalk","TownCamera","AIThreatGround","AIThreatAir",
+        "AILifetime","AISplash","AIHighPrioTarget","AISplitter","AIDefense",
+        "AICaster","AISupport","AICantAddToWave","ShowResources","ArmorDisabledWhileConstructing",
+        "Pawnable","AIFleeDamageDisabled","AIPressForwardDisabled","AIObservatory","ForceCollisionCheck",
+        "AIChangeling","ShareControl","BuiltOnOptional","AcquireRally","AIAllowSuicideOverride",
+        "AIForceTactical","VisionTestCenterOnly","Unstoppable","AIPreferBurrow","ClearRallyOnDeath",
+        "ClearRallyOnTargetLost","SelectableWhileDead","TargetableWhileDead",
+        "IgnoreAttackAlert","PreferLastAttackTarget",
+        "ResumeLastMoveOrder","AIResourceBlocker","ArmySelect","Resistant","PlayerRevivable",
+        "AIMakeIgnore","AIPreplacedForceBully","StatTrackAbilities","StatTrackDamageDone","StatTrackDamageReceived",
+        "StatTrackCreation","CameraFollow","LeechBehaviorShieldDamage","TownStructureWall","TownStructureGate",
+        "TownStructureTownHall","TownStructureCannonTower","TownStructureMoonwell",
+        "TownStructureCore","HideFromHarvestingCount",
+        "TreatStructureAsUnitForSelection","NonBuildingUnit","NeverThink","GrantLevelKillXP","UseOuterRadius",
+        "FootprintAlwaysIgnoreHeight","FootprintPersistRotate"
+    };
+    for (int i=0;i<SC2_ARRAY_LEN(names);i++) if (!strcmp(name,names[i])) return i;
+    return -1;
+}
+static int sc2_catalog_galaxy_attribute(cstring_t name) {
+    static cstring_t const names[]={
+        "Light","Armored","Biological","Mechanical","Robotic","Psionic","Massive",
+        "Structure","Hover","Heroic","Summoned","User1","MapBoss"
+    };
+    for (int i=0;i<SC2_ARRAY_LEN(names);i++) if (!strcmp(name,names[i])) return i;
+    return -1;
+}
 static void sc2_parse_unit_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
     xmlNode *root;
 
@@ -2516,9 +2557,26 @@ static void sc2_parse_unit_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 char index[64];
                 if (sc2_xml_attr(child,"index",index,sizeof(index)) && sc2_xml_attr(child,"value",value,sizeof(value))) {
                     int bit=sc2_catalog_target_bit(index);
-                    if (bit>=0) { unit.target_mask|=1ull<<bit; if (atoi(value)) unit.target_flags|=1ull<<bit; }
-                    if (sc2_streqi((cstring_t)child->name,"Attributes") && sc2_streqi(index,"Structure") && atoi(value))
-                        unit.flags|=SC2_UNIT_FLAG_STRUCTURE;
+                    if (bit>=0) { unit.target_mask|=1ull<<bit; if (atoi(value)) unit.target_flags|=1ull<<bit; else unit.target_flags&=~(1ull<<bit); }
+                    if (sc2_streqi((cstring_t)child->name,"FlagArray")) {
+                        int flag=sc2_catalog_galaxy_flag(index);
+                        if (flag>=0) {
+                            uint64_t flag_bit=1ull<<(flag%64);
+                            unit.galaxy_flag_mask[flag/64]|=flag_bit;
+                            if (atoi(value)) unit.galaxy_flag_values[flag/64]|=flag_bit;
+                            else unit.galaxy_flag_values[flag/64]&=~flag_bit;
+                        }
+                    }
+                    if (sc2_streqi((cstring_t)child->name,"Attributes")) {
+                        int attribute=sc2_catalog_galaxy_attribute(index);
+                        if (attribute>=0) {
+                            uint16_t attribute_bit=(uint16_t)(1u<<attribute);
+                            unit.galaxy_attribute_mask|=attribute_bit;
+                            if (atoi(value)) unit.galaxy_attribute_values|=attribute_bit;
+                            else unit.galaxy_attribute_values&=(uint16_t)~attribute_bit;
+                        }
+                        if (sc2_streqi(index,"Structure") && atoi(value)) unit.flags|=SC2_UNIT_FLAG_STRUCTURE;
+                    }
                 }
             }
             int kind = child->type == XML_ELEMENT_NODE ? sc2_unit_link_kind((char const *)child->name) : -1;
@@ -3654,6 +3712,23 @@ uint64_t SC2_MapUnitTargetFlags(cstring_t type) {
     if (!sc2_persistent_catalog) return 0;
     return sc2_resolve_target_flags(sc2_catalog_unit(sc2_persistent_catalog,type),0);
 }
+static bool sc2_resolve_galaxy_unit_bit(sc2CatalogUnit_t const *u,int index,bool attribute,int depth) {
+    if (!u || depth>SC2_MAX_CATALOG_PARENT_DEPTH) return false;
+    if (attribute) { uint16_t bit=1u<<index; if (u->galaxy_attribute_mask&bit) return (u->galaxy_attribute_values&bit)!=0; }
+    else { uint64_t bit=1ull<<(index%64); if (u->galaxy_flag_mask[index/64]&bit) return (u->galaxy_flag_values[index/64]&bit)!=0; }
+    if (*u->parent) return sc2_resolve_galaxy_unit_bit(sc2_catalog_unit(sc2_persistent_catalog,u->parent),index,attribute,depth+1);
+    if (strcasecmp(u->id,"$CUnit"))
+        return sc2_resolve_galaxy_unit_bit(sc2_catalog_unit(sc2_persistent_catalog,"$CUnit"),index,attribute,depth+1);
+    return false;
+}
+bool SC2_MapUnitTestFlag(cstring_t type, int index) {
+    return sc2_persistent_catalog && type && index >= 0 && index < 97 &&
+           sc2_resolve_galaxy_unit_bit(sc2_catalog_unit(sc2_persistent_catalog, type), index, false, 0);
+}
+bool SC2_MapUnitTestAttribute(cstring_t type, int index) {
+    return sc2_persistent_catalog && type && index >= 0 && index < 13 &&
+           sc2_resolve_galaxy_unit_bit(sc2_catalog_unit(sc2_persistent_catalog, type), index, true, 0);
+}
 
 /* Dynamic units must inherit the same catalog model and movement metadata as map objects. */
 bool SC2_MapResolveUnit(cstring_t unit_type, sc2MapObject_t *object) {
@@ -4106,7 +4181,8 @@ bool SC2_MapWeaponPresentation(cstring_t id, sc2WeaponPresentation_t *out) {
     return out->effect_count>0;
 }
 
-static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t *count,cstring_t *ancestors,uint32_t depth) {
+static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t *count,cstring_t *ancestors,
+                               uint32_t depth,sc2CombatGraphDiagnostic_t *diagnostic) {
     if (!id || !*id) { fprintf(stderr,"SC2 combat graph: empty effect reference at depth %u\n",depth); return false; }
     for (uint32_t i=0;i<depth;i++) if (!strcmp(ancestors[i],id)) { fprintf(stderr,"SC2 combat graph '%s': cyclic effect link\n",id); return false; }
     for (uint32_t i=0;i<*count;i++) if (!strcmp(effects[i].id,id)) return true;
@@ -4114,12 +4190,12 @@ static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t 
     if (*count>=SC2_COMBAT_GRAPH_NODES) { fprintf(stderr,"SC2 combat graph '%s': node capacity %u exceeded\n",id,SC2_COMBAT_GRAPH_NODES); return false; }
     ancestors[depth]=id;
     sc2CombatEffect_t *effect=&effects[(*count)++];
-    if (!sc2_resolve_runtime_effect(id,effect)) return false;
+    if (!sc2_resolve_runtime_effect(id,effect,diagnostic)) return false;
     for (uint32_t i=0;i<effect->link_count;i++) {
         uint8_t role=effect->links[i].role;
         if (role==SC2_COMBAT_LINK_TRANSFER_LAUNCH || role==SC2_COMBAT_LINK_ORDER_EFFECT) {
             sc2CombatEffect_t reference={.periodic_predicate_index=-1,.effect_predicate_index=-1,.effect_predicate_supported=true};
-            if (!sc2_resolve_runtime_effect(effect->links[i].id,&reference)) {
+            if (!sc2_resolve_runtime_effect(effect->links[i].id,&reference,diagnostic)) {
                 fprintf(stderr,"SC2 combat effect '%s': unresolved scoped reference role %u link '%s'\n",
                     effect->id,role,effect->links[i].id);
                 return false;
@@ -4130,7 +4206,7 @@ static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t 
             role==SC2_COMBAT_LINK_LAUNCH || role==SC2_COMBAT_LINK_IMPACT || role==SC2_COMBAT_LINK_EXPIRE ||
             role==SC2_COMBAT_LINK_FINAL || role==SC2_COMBAT_LINK_SWITCH_CASE || role==SC2_COMBAT_LINK_SWITCH_DEFAULT || role==SC2_COMBAT_LINK_AREA ||
             role==SC2_COMBAT_LINK_AMMO_EFFECT || role==SC2_COMBAT_LINK_TARGET_LOCATION || role==SC2_COMBAT_LINK_SPAWN_EFFECT)
-            if (!sc2_combat_collect(effect->links[i].id,effects,count,ancestors,depth+1)) {
+            if (!sc2_combat_collect(effect->links[i].id,effects,count,ancestors,depth+1,diagnostic)) {
                 fprintf(stderr,"SC2 combat effect '%s': unresolved role %u slot %u link '%s'\n",effect->id,role,effect->links[i].index,effect->links[i].id);
                 return false;
             }
@@ -4138,15 +4214,25 @@ static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t 
     return true;
 }
 static sc2CombatViewCache_t *sc2_cache_combat_view(cstring_t id,sc2WeaponPresentation_t const *weapon,
-                                                    sc2CombatEffect_t const *effects,uint32_t count,bool valid) {
+                                                    sc2CombatEffect_t const *effects,uint32_t count,bool valid,
+                                                    sc2CombatGraphDiagnostic_t const *diagnostic) {
     sc2CombatViewCache_t *view=malloc(sizeof(*view)+(size_t)count*sizeof(view->effects[0]));
     if (!view) return NULL;
     memset(view,0,sizeof(*view)); snprintf(view->weapon_id,sizeof(view->weapon_id),"%s",id);
+    if (!valid && diagnostic && diagnostic->validator_id[0]) {
+        view->diagnostic=malloc(sizeof(*view->diagnostic));
+        if (view->diagnostic) *view->diagnostic=*diagnostic;
+    }
     view->count=count; view->valid=valid;
     if (weapon) view->weapon=*weapon;
     if (count && effects) memcpy(view->effects,effects,(size_t)count*sizeof(effects[0]));
     view->next=sc2_persistent_catalog->combat_views; sc2_persistent_catalog->combat_views=view;
     return view;
+}
+static void sc2_combat_view_copy_diagnostic(sc2WeaponCombatView_t *out,sc2CombatViewCache_t const *cached) {
+    if (!cached->diagnostic) return;
+    snprintf(out->failed_effect,sizeof(out->failed_effect),"%s",cached->diagnostic->effect_id);
+    snprintf(out->failed_validator,sizeof(out->failed_validator),"%s",cached->diagnostic->validator_id);
 }
 static bool sc2_combat_bind_weapon_filters(cstring_t graph_id,sc2CombatEffect_t *effects,uint32_t count,
                                            sc2WeaponPresentation_t const *weapon,bool *context_used) {
@@ -4204,28 +4290,39 @@ bool SC2_MapWeaponCombat(cstring_t id,sc2WeaponCombatView_t *out) {
     *out=(sc2WeaponCombatView_t){0};
     if (!sc2_persistent_catalog || !id || !*id) return false;
     sc2CombatViewCache_t *cached=sc2_persistent_catalog->combat_views;
-    while (cached) { if (!cached->is_effect_graph && !strcmp(cached->weapon_id,id)) { out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count; out->weapon_context_used=cached->weapon_context_used; return cached->valid; } cached=cached->next; }
+    while (cached) {
+        if (!cached->is_effect_graph && !strcmp(cached->weapon_id,id)) {
+            out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count;
+            out->weapon_context_used=cached->weapon_context_used;
+            sc2_combat_view_copy_diagnostic(out,cached);
+            return cached->valid;
+        }
+        cached=cached->next;
+    }
     if (!sc2_resolve_weapon_fields(id,&out->weapon)) {
         fprintf(stderr,"SC2 weapon '%s': unresolved effective weapon fields\n",id);
-        (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false);
+        (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false,NULL);
         return false;
     }
     if (!*out->weapon.effect && out->weapon.effect_authored) {
-        (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,true);
+        (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,true,NULL);
         return true;
     }
     sc2CombatEffect_t *effects=calloc(SC2_COMBAT_GRAPH_NODES,sizeof(*effects));
     if (!effects) return false;
     cstring_t ancestors[SC2_COMBAT_GRAPH_NODES]={0};
     uint32_t count=0;
+    sc2CombatGraphDiagnostic_t diagnostic={0};
     bool weapon_context_used=false;
-    bool collected=sc2_combat_collect(out->weapon.effect,effects,&count,ancestors,0);
+    bool collected=sc2_combat_collect(out->weapon.effect,effects,&count,ancestors,0,&diagnostic);
     if (collected && !sc2_combat_bind_weapon_filters(id,effects,count,&out->weapon,&weapon_context_used)) collected=false;
     if (!collected) {
         fprintf(stderr,"SC2 weapon '%s': unresolved combat effect graph rooted at '%s'\n",id,out->weapon.effect);
-        free(effects); (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false); return false;
+        snprintf(out->failed_effect,sizeof(out->failed_effect),"%s",diagnostic.effect_id);
+        snprintf(out->failed_validator,sizeof(out->failed_validator),"%s",diagnostic.validator_id);
+        free(effects); (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false,&diagnostic); return false;
     }
-    sc2CombatViewCache_t *view=sc2_cache_combat_view(id,&out->weapon,effects,count,true);
+    sc2CombatViewCache_t *view=sc2_cache_combat_view(id,&out->weapon,effects,count,true,NULL);
     free(effects);
     if (!view) return false;
     view->weapon_context_used=weapon_context_used; out->weapon_context_used=weapon_context_used;
@@ -4302,12 +4399,12 @@ bool SC2_MapCombatEffectGraph(cstring_t id,sc2CombatEffect_t const **effects,uin
     sc2CombatEffect_t *nodes=calloc(SC2_COMBAT_GRAPH_NODES,sizeof(*nodes));
     if (!nodes) return false;
     cstring_t ancestors[SC2_COMBAT_GRAPH_NODES]={0}; uint32_t node_count=0;
-    bool valid=sc2_combat_collect(id,nodes,&node_count,ancestors,0);
+    bool valid=sc2_combat_collect(id,nodes,&node_count,ancestors,0,NULL);
     if (valid) FOR_LOOP(i,node_count) if (nodes[i].effect_predicate_weapon_filters) {
         fprintf(stderr,"SC2 combat effect graph '%s': target-filter validator requires weapon context\n",id);
         valid=false; break;
     }
-    sc2CombatViewCache_t *view=sc2_cache_combat_view(id,NULL,nodes,valid ? node_count : 0,valid);
+    sc2CombatViewCache_t *view=sc2_cache_combat_view(id,NULL,nodes,valid ? node_count : 0,valid,NULL);
     free(nodes);
     if (!view) return false;
     view->is_effect_graph=true; *effects=view->effects; *count=view->count; return valid;
@@ -4320,7 +4417,8 @@ bool SC2_MapCombatEffectGraphForWeapon(cstring_t root_id,cstring_t weapon_id,sc2
         if (cached->is_effect_graph && !strcmp(cached->weapon_id,root_id) &&
             !strcmp(cached->context_weapon_id,weapon_id)) {
             out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count;
-            out->weapon_context_used=cached->weapon_context_used; return cached->valid;
+            out->weapon_context_used=cached->weapon_context_used;
+            sc2_combat_view_copy_diagnostic(out,cached); return cached->valid;
         }
     if (!sc2_resolve_weapon_fields(weapon_id,&out->weapon)) {
         fprintf(stderr,"SC2 combat graph '%s': missing weapon filter context '%s'\n",root_id,weapon_id);
@@ -4330,14 +4428,16 @@ bool SC2_MapCombatEffectGraphForWeapon(cstring_t root_id,cstring_t weapon_id,sc2
     if (!nodes) return false;
     cstring_t ancestors[SC2_COMBAT_GRAPH_NODES]={0}; uint32_t node_count=0;
     bool weapon_context_used=false;
-    bool valid=sc2_combat_collect(root_id,nodes,&node_count,ancestors,0) &&
+    sc2CombatGraphDiagnostic_t diagnostic={0};
+    bool valid=sc2_combat_collect(root_id,nodes,&node_count,ancestors,0,&diagnostic) &&
         sc2_combat_bind_weapon_filters(root_id,nodes,node_count,&out->weapon,&weapon_context_used);
-    sc2CombatViewCache_t *view=sc2_cache_combat_view(root_id,&out->weapon,nodes,valid?node_count:0,valid);
+    sc2CombatViewCache_t *view=sc2_cache_combat_view(root_id,&out->weapon,nodes,valid?node_count:0,valid,&diagnostic);
     free(nodes);
     if (!view) return false;
     view->is_effect_graph=true;
     snprintf(view->context_weapon_id,sizeof(view->context_weapon_id),"%s",weapon_id);
     view->weapon_context_used=weapon_context_used; out->weapon_context_used=weapon_context_used;
+    sc2_combat_view_copy_diagnostic(out,view);
     out->effects=view->effects; out->effect_count=view->count;
     return valid;
 }

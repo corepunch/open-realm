@@ -31,13 +31,14 @@ static void SC2_UnitInit(edict_t *ent,sc2MapObject_t const *object) {
     for (int i=0;i<3;i++) {
         int p=i*4; u->vitals[i]=(sc2Vital_t){object->unit_properties[p],object->unit_properties[p+2],object->unit_properties[p+3]};
         SC2_UnitSetProperty(u,p,u->vitals[i].value);
+        u->expected[i]=u->vitals[i].value;
     }
-    u->speed=object->unit_properties[20]; u->height=object->unit_properties[19];
+    u->speed=object->unit_properties[20]; u->base_speed=u->speed; u->height=object->unit_properties[19];
     u->radius=object->radius; u->resources=object->resources;
     (void)SC2_MapUnitDefense(u->type,&u->armor,&u->shield_armor);
     u->supplies_used=object->unit_properties[12]; u->supplies_made=object->unit_properties[13];
-    memcpy(u->normal,object->unit_properties,sizeof(u->normal));
-    for (int p=0;p<24;p++) u->normal[p]=SC2_UnitProperty(u,p);
+    memcpy(u->normal,object->unit_properties,sizeof(object->unit_properties));
+    for (int p=0;p<47;p++) u->normal[p]=SC2_UnitProperty(u,p);
     SC2_UnitInitLinks(u);
     (void)SC2_CombatAssignIdentity(ent);
     ent->move.speed=u->speed;
@@ -168,17 +169,27 @@ static bool SC2_UnitCanMove(uint32_t n) {
     return !u->initialized || (SC2_UnitAlive(u) && !(u->states & ((1u<<SC2_UNIT_PAUSED)|(1u<<SC2_UNIT_MOVE_SUPPRESSED)|(1u<<SC2_UNIT_BURROWED))));
 }
 static void SC2_UnitBurrow(edict_t *ent) {
-    ent->unit.states |= 1u<<SC2_UNIT_BURROWED;
+    ent->unit.states |= 1ull<<SC2_UNIT_BURROWED;
     ent->move.moving=false; ent->move.path.valid=false; ent->s.ability=0; ent->order.kind=0; ent->order.target=0;
     SC2_UnitAnimation(ent,"Burrow"); SC2_UnitChanged(ent);
 }
 static void SC2_UnitUnburrow(edict_t *ent) {
-    ent->unit.states &= ~(1u<<SC2_UNIT_BURROWED);
+    ent->unit.states &= ~(1ull<<SC2_UNIT_BURROWED);
     SC2_UnitAnimation(ent,"UnBurrow"); SC2_UnitChanged(ent);
 }
 static void SC2_UnitTick(edict_t *ent) {
     sc2UnitState_t *u=SC2_UnitState(ent); if (!u) return;
     bool alive=SC2_UnitAlive(u); SC2_UnitRegenerate(u,FRAMETIME/1000.0f); SC2_UnitAdvanceTimers(u,FRAMETIME/1000.0f);
+    if (ent->move.height_duration>0.0f) {
+        ent->move.height_elapsed=MIN(ent->move.height_duration,ent->move.height_elapsed+FRAMETIME/1000.0f);
+        float t=ent->move.height_elapsed/ent->move.height_duration;
+        float world_z=ent->move.height_start+(ent->move.height_target-ent->move.height_start)*t;
+        float terrain=ent->move.flying ? SC2_MapAirHeightAtPoint(ent->s.origin2.x,ent->s.origin2.y) :
+                                          SC2_MapHeightAtPoint(ent->s.origin2.x,ent->s.origin2.y);
+        ent->move.height=world_z-terrain; u->height=ent->move.height;
+        if (ent->move.height_elapsed>=ent->move.height_duration) ent->move.height_duration=0.0f;
+        SC2_LinkUnit(ent);
+    }
     ent->s.stats[ENT_HEALTH]=(uint8_t)(SC2_UnitProperty(u,1)*255/100);
     ent->s.stats[ENT_MANA]=(uint8_t)(SC2_UnitProperty(u,5)*255/100);
     if (alive != SC2_UnitAlive(u)) SC2_UnitChanged(ent);

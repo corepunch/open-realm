@@ -154,6 +154,16 @@ bool SC2_TechTreeUpgradeAddLevel(uint32_t player,cstring_t upgrade_id,int32_t le
         SC2_TechTreeUpgradeApplyLevel(player,upgrade_id,levels,max_level);
 }
 
+bool SC2_TechTreeUpgradeGrantLevels(uint32_t player,cstring_t upgrade_id,int32_t levels) {
+    uint32_t max_level=0;
+    if (player>=SC2_TECHTREE_MAX_PLAYERS || !upgrade_id || !*upgrade_id || levels<0 ||
+        !sc2_tech_upgrade_max_query || !sc2_tech_upgrade_max_query(upgrade_id,&max_level)) return false;
+    uint32_t const current=SC2_TechTreeUpgradeCount(player,upgrade_id,SC2_TECH_COUNT_COMPLETE_ONLY);
+    if (current>max_level) return false;
+    uint32_t grant=MIN((uint32_t)levels,max_level-current);
+    return SC2_TechTreeUpgradeApplyLevel(player,upgrade_id,(int32_t)grant,max_level);
+}
+
 uint32_t SC2_TechTreeUpgradeCount(uint32_t player,cstring_t upgrade_id,int32_t count_type) {
     if (player>=SC2_TECHTREE_MAX_PLAYERS || !upgrade_id || !*upgrade_id ||
         count_type<SC2_TECH_COUNT_QUEUED_ONLY || count_type>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;

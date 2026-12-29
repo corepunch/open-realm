@@ -61,6 +61,15 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
 /* Set the model index used by FT_PORTRAIT frames on the next console write.
  * Call before SC2_HUD_WriteConsolePanel when a unit is selected. */
 void SC2_HUD_SetPortraitModel(RESOURCE model);
+/* Galaxy UI command gates, indexed by Galaxy player number. */
+enum { SC2_HUD_COMMAND_OPTION_COUNT = 9, SC2_HUD_HOTKEY_COUNT = 324 };
+void SC2_HUD_SetCommandAllowed(uint32_t player, int32_t option, bool allowed);
+bool SC2_HUD_CommandAllowed(uint32_t player, int32_t option);
+void SC2_HUD_SetHotkeyAllowed(uint32_t player, int32_t hotkey, bool allowed);
+bool SC2_HUD_HotkeyAllowed(uint32_t player, int32_t hotkey);
+void SC2_HUD_SetDragSelectEnabled(uint32_t player, bool enabled);
+bool SC2_HUD_DragSelectEnabled(uint32_t player);
+void SC2_HUD_ResetCommandGates(void);
 
 sc2BaseFrame_t *SC2_HUD_Find(sc2BaseFrame_t *root, cstring_t name);
 void SC2_HUD_ResetMap(void);
@@ -82,4 +91,22 @@ void SC2_HUD_DialogControlsReset(void);
 void SC2_HUD_SetActivePlayer(uint32_t player);
 void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count);
 void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count);
+int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor, int32_t x, int32_t y, bool modal);
+int32_t SC2_HUD_DialogControlCreate(int32_t dialog, int32_t type);
+bool SC2_HUD_DialogDestroy(int32_t dialog);
+bool SC2_HUD_DialogControlDestroy(int32_t control);
+bool SC2_HUD_DialogSetVisible(int32_t dialog, uint32_t player, bool visible);
+bool SC2_HUD_DialogSetImage(int32_t dialog, cstring_t image);
+bool SC2_HUD_DialogSetImageVisible(int32_t dialog, bool visible);
+bool SC2_HUD_DialogControlSetVisible(int32_t control, uint32_t player, bool visible);
+bool SC2_HUD_DialogControlSetSize(int32_t control, uint32_t player, int32_t width, int32_t height);
+bool SC2_HUD_DialogControlSetWidth(int32_t control, uint32_t player, int32_t width);
+bool SC2_HUD_DialogControlSetHeight(int32_t control, uint32_t player, int32_t height);
+bool SC2_HUD_DialogControlSetText(int32_t control, uint32_t player, cstring_t text);
+bool SC2_HUD_DialogControlSetTooltip(int32_t control, uint32_t player, cstring_t text);
+bool SC2_HUD_DialogControlSetImage(int32_t control, uint32_t player, cstring_t image);
+bool SC2_HUD_DialogControlSetColor(int32_t control, uint32_t player, uint32_t rgba);
+bool SC2_HUD_DialogSetPosition(int32_t dialog, int32_t anchor, int32_t x, int32_t y);
+bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player, int32_t anchor, int32_t x, int32_t y);
+int32_t SC2_HUD_DialogLastCreated(void);
 #endif /* SC2_HUD_H */

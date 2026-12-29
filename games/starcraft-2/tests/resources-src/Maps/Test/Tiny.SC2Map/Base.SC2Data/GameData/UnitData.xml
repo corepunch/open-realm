@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Catalog>
+    <CUnit default="1"><FlagArray index="Movable" value="1"/></CUnit>
     <CUnit id="Marine"><FlagArray index="PreventDefeat" value="0"/><CostResource index="Minerals" value="50"/><CostResource index="Vespene" value="25"/><BuildTime value="18"/><CardLayouts><LayoutButtons index="0" Face="Stop" Type="AbilCmd" AbilCmd="stop,Stop" Row="1" Column="3"/><LayoutButtons index="1" removed="1"/></CardLayouts><CardLayouts index="1" CardId="WorkerBuild"><LayoutButtons index="1" removed="1"/><LayoutButtons index="2" Face="BuildMapAdded" Type="AbilCmd" AbilCmd="Build,Build3" Row="2" Column="0"/></CardLayouts>
         <Actor value="MarineActor"/>
         <Footprint value="FootprintMarine"/>
         <Mover value="Ground"/>
-        <Flag index="Movable" value="1"/>
+        <FlagArray index="Movable" value="1"/>
         <Radius value="0.75"/>
         <Height value="1.25"/>
         <AbilArray index="1" removed="1"/>
@@ -13,6 +14,9 @@
         <AbilArray Link="stop"/>
     </CUnit>
     <CUnit id="RuntimeChild" parent="Marine"><Flag index="Structure" value="0"/></CUnit>
+    <CUnit id="UnitTestFlagDefault"/>
+    <CUnit id="UnitTestFlagBase"><FlagArray index="FootprintPersistRotate" value="1"/><FlagArray index="Movable" value="1"/><FlagArray index="AIChangeling" value="1"/><Attributes index="Heroic" value="1"/></CUnit>
+    <CUnit id="UnitTestFlagChild" parent="UnitTestFlagBase"><FlagArray index="FootprintPersistRotate" value="0"/></CUnit>
     <CUnit id="SupplyDepot"><Food value="8"/><ResourceDropOff index="Minerals" value="1"/><ResourceDropOff index="Vespene" value="0"/><TechAliasArray value="Alias_SupplyDepot"/>
         <Actor value="SupplyDepotActor"/>
         <Footprint value="Footprint2x2"/>

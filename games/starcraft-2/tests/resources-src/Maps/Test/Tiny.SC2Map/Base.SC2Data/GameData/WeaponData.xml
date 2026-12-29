@@ -31,6 +31,7 @@
     <CWeaponLegacy id="RuntimeUtilityWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeUtilityLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeGeneratedAmmoWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeGeneratedAmmoLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeFinishOnlyWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeFinishOnlyLaunch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeUnknownLinkWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeUnknownLinkRoot"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeExplicitMissingAmmoWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeExplicitMissingAmmoLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTemplateFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeTemplateFilterLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTemplateFilterAirWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Air;Ground,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeTemplateFilterLaunch"/></CWeaponLegacy>

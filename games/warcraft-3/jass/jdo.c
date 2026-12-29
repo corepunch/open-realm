@@ -505,6 +505,8 @@ static void jass_free_frame(jasscoroutine_t *co, jassCoroutineframe_t *frame) {
 }
 
 static void jass_free_coroutine(jasscoroutine_t *co) {
+    if (co->wait_data_destroy) co->wait_data_destroy(co->wait_data);
+    if (co->host_data_destroy) co->host_data_destroy(co->host_data);
     while (co->frames) {
         jassCoroutineframe_t *next = co->frames->next;
         jass_free_frame(co, co->frames);
@@ -513,6 +515,23 @@ static void jass_free_coroutine(jasscoroutine_t *co) {
     FOR_LOOP(i, co->state->num_stack) jass_setnull(co->state->stack + i);
     SAFE_DELETE(co->state, jass_free);
     jass_free(co);
+}
+
+void *jass_threaddata(jass_t *j, void *data, void (*destroy)(void *)) {
+    jass_t *root = jass_root(j);
+    jasscoroutine_t *co = root->current_coroutine;
+    if (co) {
+        if (!co->host_data && data) { co->host_data = data; co->host_data_destroy = destroy; }
+        return co->host_data;
+    }
+    if (!root->thread_data && data) { root->thread_data = data; root->thread_data_destroy = destroy; }
+    return root->thread_data;
+}
+
+void *jass_vmdata(jass_t *j, void *data, void (*destroy)(void *)) {
+    jass_t *root = jass_root(j);
+    if (!root->host_data && data) { root->host_data = data; root->host_data_destroy = destroy; }
+    return root->host_data;
 }
 
 static jassCoroutineframe_t *jass_coroutine_pushframe(jasscoroutine_t *co,
@@ -737,6 +756,21 @@ void jass_sleep(jass_t *j, uint32_t msec) {
         return;
     }
     co->wake_time = jass_gettime() + msec;
+    co->yielded = true;
+}
+
+void jass_waituntil(jass_t *j, bool (*predicate)(jass_t *, void *), void *data, void (*destroy)(void *)) {
+    jasscoroutine_t *co = jass_root(j)->current_coroutine;
+    if (!co || !predicate) {
+        if (destroy) destroy(data);
+        jass_rterror(j, !co ? "wait-until requires a running coroutine" : "wait-until requires a predicate");
+        return;
+    }
+    if (co->wait_data_destroy) co->wait_data_destroy(co->wait_data);
+    co->wait_predicate = predicate;
+    co->wait_data = data;
+    co->wait_data_destroy = destroy;
+    co->wake_time = jass_gettime() + 1;
     co->yielded = true;
 }
 
@@ -1093,9 +1127,16 @@ bool jass_resume(jass_t *j, jasscoroutine_t *co) {
     bool restore_loop_index = co && co->loop_a_index_valid && loop_index && loop_index->value &&
         jass_getvarbasetype(loop_index) == jasstype_integer;
 
-    if (!co || co->done || co->wake_time > now) {
+    if (!co || co->done) {
         return false;
     }
+    if (co->wait_predicate) {
+        if (!co->wait_predicate(root, co->wait_data)) { co->wake_time = now + 1; return false; }
+        if (co->wait_data_destroy) co->wait_data_destroy(co->wait_data);
+        co->wait_predicate = NULL; co->wait_data = NULL; co->wait_data_destroy = NULL;
+        co->wake_time = now;
+    }
+    if (co->wake_time > now) return false;
 
     /* PauseTimer can run after a timer event queues its action but before the
      * action gets its first resume. Invalidate only that not-yet-started
@@ -1915,6 +1956,13 @@ handle_t jass_retainownedhandle(jass_t *j, int index) {
         !var->ref->size || !var->ref->id) return NULL;
     var->ref->refs++;
     return var->ref;
+}
+
+handle_t jass_retainownedref(handle_t reference) {
+    jassref_t *ref = reference;
+    if (!ref || ref->invalid || !ref->size || !ref->id) return NULL;
+    ref->refs++;
+    return ref;
 }
 
 void jass_releaseownedhandle(handle_t reference, handle_t value) {
@@ -3123,6 +3171,8 @@ static bool jass_snapshot_writecoroutines(jass_t *j, jassSnapshot_t *snapshot) {
     FOR_EACH_LIST(jasscoroutine_t const, co, j->coroutines) {
         uint32_t frames = 0, remaining = co->wake_time > now ? co->wake_time - now : 0;
         if (co->done) continue;
+        /* Predicate waits own live host state and cannot be restored from a snapshot. */
+        if (co->wait_predicate) return false;
         FOR_EACH_LIST(jassCoroutineframe_t const, frame, co->frames) frames++;
         if (!jass_snapshot_writecontext(snapshot, &co->state->context) ||
             !jass_snapshot_io(snapshot, &remaining, sizeof(remaining)) ||
@@ -3256,6 +3306,16 @@ jass_t *jass_newstate(void) {
 
 void jass_close(jass_t *j) {
     jass_t *root = jass_root(j);
+    if (root->host_data_destroy) {
+        root->host_data_destroy(root->host_data);
+        root->host_data = NULL;
+        root->host_data_destroy = NULL;
+    }
+    if (root->thread_data_destroy) {
+        root->thread_data_destroy(root->thread_data);
+        root->thread_data = NULL;
+        root->thread_data_destroy = NULL;
+    }
     jasscoroutine_t *co = root->coroutines;
     while (co) {
         jasscoroutine_t *next = co->next;

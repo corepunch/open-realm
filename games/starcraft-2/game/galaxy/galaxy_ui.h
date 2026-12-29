@@ -79,8 +79,6 @@ static uint32_t sc2_UISetFrameVisible(jass_t *j)  { (void)j; return jass_pushnul
 static uint32_t sc2_HelpPanelAddTip(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelDisplayPage(jass_t *j){ (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelEnableTechTreeButton(jass_t *j){ (void)j; return jass_pushnull(j); }
-static uint32_t sc2_DialogControlSetPropertyAsText(jass_t *j){ (void)j; return jass_pushnull(j); }
-static uint32_t sc2_DialogControlSetVisible(jass_t *j)       { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_DialogControlHookupStandard(jass_t *j) {
     int32_t type = jass_checkinteger(j, 1);
     cstring_t path = jass_checkstring(j, 2);
@@ -95,24 +93,6 @@ static uint32_t sc2_DialogControlHookupStandard(jass_t *j) {
 static uint32_t sc2_DialogControlLastCreated(jass_t *j) {
     return jass_pushinteger(j, SC2_HUD_DialogControlLastCreated());
 }
-static uint32_t sc2_DialogControlSetPosition(jass_t *j) {
-    int32_t control = jass_checkinteger(j, 1);
-    sc2GGroup_t *players = sc2_player_group_arg(j, 2);
-    int32_t anchor = jass_checkinteger(j, 3);
-    int32_t offset_x = jass_checkinteger(j, 4), offset_y = jass_checkinteger(j, 5);
-    if (jass_rterror_pending(j)) return 0;
-    if (!players) {
-        jass_rterror(j, "DialogControlSetPosition: invalid playergroup");
-        return 0;
-    }
-    for (int32_t i = 0; i < players->count; i++)
-        if (!SC2_HUD_DialogControlSetPosition(control, (uint32_t)players->items[i],
-                                              anchor, offset_x, offset_y)) {
-            jass_rterror(j, "DialogControlSetPosition: invalid control, player, or anchor");
-            return 0;
-        }
-    return 0;
-}
 static uint32_t sc2_HelpPanelAddTutorial(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelShowTechTreeRace(jass_t *j)     { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_PingCreate(jass_t *j)                    { (void)j; return jass_pushnull(j); }
@@ -121,5 +101,36 @@ static uint32_t sc2_UIFlyerHelperClearOverride(jass_t *j)    { (void)j; return j
 static uint32_t sc2_UIFlyerHelperOverride(jass_t *j)         { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UIFrameVisible(jass_t *j)                { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_UISetCursorVisible(jass_t *j)            { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_UISetCommandAllowed(jass_t *j) {
+    sc2GGroup_t *g = sc2_player_group_arg(j, 1);
+    int32_t option = jass_checkinteger(j, 2);
+    bool allowed = jass_checkboolean(j, 3);
+    if (option < 0 || option >= SC2_HUD_COMMAND_OPTION_COUNT) {
+        jass_rterror(j, "UISetCommandAllowed: invalid command option");
+        return 0;
+    }
+    if (g) for (int32_t i = 0; i < g->count; i++)
+        SC2_HUD_SetCommandAllowed((uint32_t)g->items[i], option, allowed);
+    return 0;
+}
+static uint32_t sc2_UISetHotkeyAllowed(jass_t *j) {
+    sc2GGroup_t *g = sc2_player_group_arg(j, 1);
+    int32_t hotkey = jass_checkinteger(j, 2);
+    bool allowed = jass_checkboolean(j, 3);
+    if (hotkey < 0 || hotkey >= SC2_HUD_HOTKEY_COUNT) {
+        jass_rterror(j, "UISetHotkeyAllowed: invalid hotkey");
+        return 0;
+    }
+    if (g) for (int32_t i = 0; i < g->count; i++)
+        SC2_HUD_SetHotkeyAllowed((uint32_t)g->items[i], hotkey, allowed);
+    return 0;
+}
+static uint32_t sc2_UISetDragSelectEnabled(jass_t *j) {
+    sc2GGroup_t *g = sc2_player_group_arg(j, 1);
+    bool enabled = jass_checkboolean(j, 2);
+    if (g) for (int32_t i = 0; i < g->count; i++)
+        SC2_HUD_SetDragSelectEnabled((uint32_t)g->items[i], enabled);
+    return 0;
+}
 static uint32_t sc2_UISetGameMenuItemVisible(jass_t *j)      { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UISetRestartLoadingScreen(jass_t *j)     { (void)j; return jass_pushnull(j); }

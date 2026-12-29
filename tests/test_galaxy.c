@@ -28,12 +28,32 @@
 bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control) {
     (void)type; (void)path; (void)control; return false;
 }
-int32_t SC2_HUD_DialogControlLastCreated(void) { return 0; }
+static int32_t test_dialog_next, test_dialog_control_next;
+int32_t SC2_HUD_DialogControlLastCreated(void) { return 1000 + test_dialog_control_next; }
 bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
                                       int32_t anchor, int32_t offset_x, int32_t offset_y) {
-    (void)control; (void)player; (void)anchor; (void)offset_x; (void)offset_y; return false;
+    (void)player; (void)offset_x; (void)offset_y; return control > 1000 && anchor >= 0 && anchor <= 8;
 }
-void SC2_HUD_DialogControlsReset(void) {}
+void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; }
+int32_t SC2_HUD_DialogCreate(int32_t w, int32_t h, int32_t a, int32_t x, int32_t y, bool modal) {
+    (void)w; (void)h; (void)a; (void)x; (void)y; (void)modal; return ++test_dialog_next;
+}
+int32_t SC2_HUD_DialogLastCreated(void) { return test_dialog_next; }
+int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { (void)d; (void)t; return 1000 + ++test_dialog_control_next; }
+bool SC2_HUD_DialogDestroy(int32_t d) { return d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogControlDestroy(int32_t c) { return c > 1000 && c <= 1000 + test_dialog_control_next; }
+bool SC2_HUD_DialogSetVisible(int32_t d, uint32_t p, bool v) { (void)p; (void)v; return d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogControlSetVisible(int32_t c, uint32_t p, bool v) { (void)p; (void)v; return SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogControlSetSize(int32_t c, uint32_t p, int32_t w, int32_t h) { (void)p; return w >= 0 && h >= 0 && SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogControlSetText(int32_t c, uint32_t p, cstring_t s) { (void)p; return s && SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogControlSetTooltip(int32_t c, uint32_t p, cstring_t s) { return SC2_HUD_DialogControlSetText(c,p,s); }
+bool SC2_HUD_DialogControlSetImage(int32_t c, uint32_t p, cstring_t s) { return SC2_HUD_DialogControlSetText(c,p,s); }
+bool SC2_HUD_DialogControlSetColor(int32_t c, uint32_t p, uint32_t color) { (void)p; (void)color; return SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogControlSetWidth(int32_t c, uint32_t p, int32_t w) { return w >= 0 && SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogControlSetHeight(int32_t c, uint32_t p, int32_t h) { return h >= 0 && SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogSetPosition(int32_t d, int32_t a, int32_t x, int32_t y) { (void)x; (void)y; return a >= 0 && a <= 8 && d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogSetImage(int32_t d, cstring_t s) { return d > 0 && d <= test_dialog_next && s && *s; }
+bool SC2_HUD_DialogSetImageVisible(int32_t d, bool v) { (void)v; return d > 0 && d <= test_dialog_next; }
 
 #define BZ_GAL_INDEX_TEST_DECLS 5000 // declarations; exceeds VM bucket count; used to exercise collision chains
 
@@ -1391,6 +1411,32 @@ TEST(galaxy, vm_objective_lifecycle) {
     gal_destroy(&s);
 }
 
+TEST(galaxy, vm_dialog_native_family) {
+    gal_state_t s = gal_new();
+    galaxy_reset();
+    jass_sethost(&MAKE(jassHost_t, .MemAlloc = gal_alloc, .MemFree = gal_free,
+        .natives = gal_assert_natives, .galaxy_natives = galaxy_get_natives()));
+    T_ASSERT(gal_run(&s,
+        "native void TestFail(string msg); void main() {"
+        "int d = DialogCreate(320, 180, 4, 0, 0, false);"
+        "if (d == 0 || DialogLastCreated() != d) { TestFail(\"dialog identity\"); }"
+        "DialogSetPosition(d, 4, 8, 12); DialogSetVisible(d, PlayerGroupAll(), true);"
+        "int c = DialogControlCreate(d, 1);"
+        "if (c == 0 || DialogControlLastCreated() != c) { TestFail(\"control identity\"); }"
+        "DialogControlSetSize(c, PlayerGroupAll(), 120, 24);"
+        "DialogControlSetPosition(c, PlayerGroupAll(), 4, 0, 0);"
+        "DialogControlSetVisible(c, PlayerGroupAll(), true);"
+        "DialogControlSetPropertyAsText(c, 1, PlayerGroupAll(), StringToText(\"Hello\"));"
+        "DialogControlSetPropertyAsText(c, 11, PlayerGroupAll(), StringToText(\"Tip\"));"
+        "DialogControlSetPropertyAsInt(c, 14, PlayerGroupAll(), 160);"
+        "DialogControlSetPropertyAsBool(c, 12, PlayerGroupAll(), true);"
+        "DialogControlSetPropertyAsColor(c, 6, PlayerGroupAll(), Color(100.0, 50.0, 25.0));"
+        "DialogControlDestroy(c); DialogDestroy(d);"
+        "}"));
+    galaxy_reset();
+    gal_destroy(&s);
+}
+
 /* Cargo must retain the real transport owner rather than defaulting to neutral. */
 TEST(galaxy, cargo_inherits_transport_owner) {
     gal_state_t s = gal_new();
@@ -2247,9 +2293,13 @@ TEST(galaxy, vm_unit_queries) {
 }
 
 /* Abilities, weapons, behaviors, cooldowns, and charges are unit bookkeeping; timed entries advance with the unit. */
+static bool gal_test_weapon_exists(cstring_t link) {
+    return link && (!strcmp(link,"Knife") || !strcmp(link,"GuassRifle"));
+}
 TEST(galaxy, vm_unit_catalog_state) {
     gal_state_t s = gal_new();
     galaxy_reset(); gal_ent_reset(); gal_ent_bind(); gal_use_natives();
+    sc2_galaxy_weapon_exists=gal_test_weapon_exists;
     T_ASSERT(gal_parse(&s,
         "native void TestFail(string msg);\n"
         "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
@@ -2322,7 +2372,7 @@ TEST(galaxy, vm_unit_catalog_state) {
     jass_callbyname(s.j, "check", false);
     if (jass_rterror_pending(s.j)) fprintf(stderr, "catalog timers: %s\n", jass_rterror_message(s.j));
     T_ASSERT(!jass_rterror_pending(s.j));
-    gal_ent_unbind(); galaxy_reset(); gal_destroy(&s);
+    sc2_galaxy_weapon_exists=NULL; gal_ent_unbind(); galaxy_reset(); gal_destroy(&s);
 }
 
 /* Position crossings and issued orders publish the same response fields WC3 stores on the event. */
@@ -2502,6 +2552,10 @@ TEST(galaxy, vm_event_time_and_player) {
 }
 
 #include "test_galaxy_foundations.h"
+#include "test_galaxy_groups.h"
 #include "test_galaxy_values.h"
+#include "test_galaxy_datatable.h"
+#include "test_galaxy_world.h"
+#include "test_galaxy_ui.h"
 
 #endif /* BZ_TESTS */

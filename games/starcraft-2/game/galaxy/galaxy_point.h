@@ -42,6 +42,21 @@ static uint32_t sc2_PointFromId(jass_t *j) {
     return jass_pushnullhandle(j, "point");
 }
 
+static uint32_t sc2_PointInterpolate(jass_t *j) {
+    int32_t source = (int32_t)(uintptr_t)jass_checkhandle(j, 1, "point");
+    int32_t dest = (int32_t)(uintptr_t)jass_checkhandle(j, 2, "point");
+    float fraction = jass_checknumber(j, 3);
+    if (source <= 0 || source >= sc2_gpoint_n || dest <= 0 || dest >= sc2_gpoint_n) {
+        jass_rterror(j, "PointInterpolate requires valid points"); return 0;
+    }
+    if (!isfinite(fraction)) { jass_rterror(j, "PointInterpolate fraction must be finite"); return 0; }
+    if (sc2_gpoint_n >= MAX_GALAXY_POINTS) { jass_rterror(j, "PointInterpolate point capacity exhausted"); return 0; }
+    int32_t result = sc2_gpoint_n++;
+    sc2_gpoints[result].x = sc2_gpoints[source].x + (sc2_gpoints[dest].x - sc2_gpoints[source].x) * fraction;
+    sc2_gpoints[result].y = sc2_gpoints[source].y + (sc2_gpoints[dest].y - sc2_gpoints[source].y) * fraction;
+    return jass_pushlighthandle(j, (handle_t)(uintptr_t)result, "point");
+}
+
 /* Point(x, y): create a point from explicit coordinates. */
 static uint32_t sc2_Point(jass_t *j) {
     float x = jass_checknumber(j, 1), y = jass_checknumber(j, 2);
@@ -97,7 +112,32 @@ static uint32_t sc2_PointReflect(jass_t *j) { sc2GPoint_t a = *sc2_point(j,1), b
     float dx = a.x-b.x, dy = a.y-b.y, c = cosf(2*angle), s = sinf(2*angle);
     a.x = b.x + dx*c + dy*s; a.y = b.y + dx*s - dy*c;
     return sc2_point_result(j,a); }
-static uint32_t sc2_PointPathingCliffLevel(jass_t *j){ return jass_pushinteger(j, 0); }
+static uint32_t sc2_WorldHeight(jass_t *j) {
+    int32_t height_map = (int32_t)jass_checkinteger(j, 1);
+    sc2GPoint_t *p = sc2_point(j, 2);
+    float height;
+    if (!p) return 0;
+    if (!sc2_galaxy_world_height ||
+        !sc2_galaxy_world_height(height_map, p->x, p->y, &height)) {
+        char message[128];
+        snprintf(message, sizeof(message), "WorldHeight height map %d is unsupported by the active map", height_map);
+        jass_rterror(j, message);
+        return 0;
+    }
+    return jass_pushnumber(j, height);
+}
+static uint32_t sc2_cliff_level(jass_t *j, int arg, bool fixed_result) {
+    sc2GPoint_t *p = sc2_point(j, arg);
+    int32_t level;
+    if (!p) return 0;
+    if (!sc2_galaxy_cliff_level || !sc2_galaxy_cliff_level(p->x, p->y, &level)) {
+        jass_rterror(j, "PointPathingCliffLevel has no cliff data at point");
+        return 0;
+    }
+    return fixed_result ? jass_pushnumber(j, (float)level) : jass_pushinteger(j, level);
+}
+static uint32_t sc2_CliffLevel(jass_t *j) { return sc2_cliff_level(j, 1, false); }
+static uint32_t sc2_PointPathingCliffLevel(jass_t *j) { return sc2_cliff_level(j, 1, true); }
 static uint32_t sc2_PointSetFacing(jass_t *j) { sc2_point(j,1)->facing = jass_checknumber(j,2); return 0; }
 
 static uint32_t sc2_AngleBetweenPoints(jass_t *j) {

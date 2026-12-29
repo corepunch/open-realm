@@ -31,6 +31,7 @@ void galaxy_reset(void);
 
 /* galaxy_get_natives — return the SC2 native function table for JASSHOST. */
 jassModule_t const *galaxy_get_natives(void);
+void galaxy_set_server_cheat_query(bool (*query)(void));
 
 /* -------------------------------------------------------------------------
  * Callbacks from Galaxy natives into g_sc2.c.
@@ -67,6 +68,9 @@ extern bool (*sc2_galaxy_get_camera_by_id)(uint32_t map_id,
 
 /* Point lookup: fills x, y from a POINT-type map object; returns false if not found */
 extern bool (*sc2_galaxy_get_point_by_id)(uint32_t map_id, float *x, float *y);
+/* Retail terrain queries backed by the active SC2 map. */
+extern bool (*sc2_galaxy_world_height)(int32_t height_map, float x, float y, float *height);
+extern bool (*sc2_galaxy_cliff_level)(float x, float y, int32_t *level);
 
 /* Unit model: resolves unit type name to M3 model path; returns "" if unknown */
 extern char const *(*sc2_galaxy_get_unit_model)(cstring_t unit_type);
@@ -90,6 +94,9 @@ extern void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 #include "games/starcraft-2/common/sc2_unit_state.h"
 extern sc2UnitState_t *(*sc2_galaxy_unit_state)(void *ent);
 extern bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z, float *facing);
+/* UnitSetHeight takes an absolute world-space Z and interpolates for duration seconds. */
+extern void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
+extern void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
 extern void *(*sc2_galaxy_unit_from_id)(uint32_t map_id);
 extern void (*sc2_galaxy_unit_changed)(void *ent);
 extern void (*sc2_galaxy_unit_remove)(void *ent);
@@ -100,8 +107,24 @@ extern bool (*sc2_galaxy_unit_is_selected)(void *ent, int player);
 /* Team-color override index; a negative index restores the owner's color. */
 extern void (*sc2_galaxy_unit_team_color)(void *ent, int index);
 extern bool (*sc2_galaxy_unit_is_flying)(void *ent);
+/* Engine attack cooldown is the live timer used by SC2 weapon dispatch. */
+extern float (*sc2_galaxy_unit_weapon_cooldown)(void *ent);
+extern void (*sc2_galaxy_unit_set_weapon_cooldown)(void *ent, float seconds);
+enum {
+    SC2_GALAXY_WEAPON_PERIOD=1, SC2_GALAXY_WEAPON_RANGE,
+    SC2_GALAXY_WEAPON_DAMAGE, SC2_GALAXY_WEAPON_TARGET_PLANE
+};
+extern bool (*sc2_galaxy_unit_weapon_query)(void *ent, int index, int query,
+                                            int argument, bool maximum, float *value);
+extern bool (*sc2_galaxy_weapon_exists)(cstring_t weapon_link);
+extern bool (*sc2_galaxy_unit_threatens)(void *attacker, void *target, cstring_t alternate_type);
+extern uint64_t (*sc2_galaxy_unit_filter_flags)(void *ent);
+extern bool (*sc2_galaxy_unit_test_flag)(cstring_t type,int index);
+extern bool (*sc2_galaxy_unit_test_attribute)(cstring_t type,int index);
+enum { SC2_GALAXY_UNIT_FLAG_AI_CHANGELING = 55 };
 /* UnitTransformUnit — change a unit to a new catalog type; returns false if unknown. */
 extern bool (*sc2_galaxy_unit_transform)(void *ent, cstring_t newType);
+extern bool (*sc2_galaxy_unit_harvest)(void *ent, int resource_kind, bool *harvesting, float *carried);
 
 typedef struct {
     float properties[16]; uint32_t states, alliances[32];

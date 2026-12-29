@@ -10,7 +10,9 @@ EXPECTED_PATH = Path(__file__).parent.parent / "games/starcraft-2/game/tests/fix
 PROVENANCE = {
     "source_version": "5.0.17.98310",
     "profile_roots_scanned": 17,
-    "catalog_xml_files_scanned": 3780,
+    "catalog_xml_files_scanned": 3786,
+    "pinned_catalog_xml_files": 3780,
+    "supplemental_catalog_xml_files": 6,
     "weapondata_files_scanned": 49,
     "weapondata_paths": [f"WeaponData-{index}.xml" for index in range(49)],
     "parse_errors": [],
@@ -29,13 +31,37 @@ PROVENANCE = {
         ],
         "script_weapon_targets": {
             "InfestedGuassRifle": {
-                "unit_weapon_links": [{"unit_id": "InfestorTerran", "link": "InfestedGuassRifle"}],
+                "unit_weapon_links": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/unitdata.xml",
+                                       "unit_id": "InfestorTerran", "link": "InfestedGuassRifle"}],
             },
         },
         "validator_audits": {
             "ThermalLancesCliffLevel": {"id_definitions": [], "references": [
-                {"path": f"EffectData-{index}.xml"} for index in range(5)
+                {"path": f"mods/liberty.sc2mod/base.sc2data/gamedata/effectdata-{index}.xml",
+                 "value": "ThermalLancesCliffLevel"}
+                for index in range(5)
             ]},
+            "ColossusCliffLevel": {"id_definitions": [{"path": "ValidatorData.xml"}],
+                                   "definition_links": [{"element": "OtherLocation", "Effect": "ColossusLine"}]},
+        },
+        "chain": {
+            "InfestedTerrans": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/abildata.xml", "fields": [
+                {"element": "Effect", "value": "InfestedTerransCreateEgg"},
+                {"element": "ProducedUnitArray", "value": "InfestedTerran"}]}],
+            "InfestedTerransCreateEgg": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml", "fields": [
+                {"element": "SpawnUnit", "value": "InfestedTerransEgg"},
+                {"element": "SpawnEffect", "value": "InfestedTerransInitialSet"}]}],
+            "InfestedTerransInitialSet": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml", "fields": [{"element": "EffectArray", "value": "InfestedTerransLaunchMissile"}]}],
+            "InfestedTerransLaunchMissile": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml", "fields": [{"element": "FinishEffect", "value": "InfestedTerransImpact"}]}],
+            "InfestedTerransImpact": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml", "fields": [{"element": "EffectArray", "value": "InfestedTerransMorphToInfestedTerran"}]}],
+            "InfestedTerransMorphToInfestedTerran": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml", "fields": [{"element": "Abil", "value": "MorphToInfestedTerran"}]}],
+            "MorphToInfestedTerran": [{"path": "mods/liberty.sc2mod/base.sc2data/gamedata/abildata.xml", "fields": [{"element": "InfoArray", "Unit": "InfestorTerran"}]}],
+            "InfestedGuassRifle": [
+                {"path": "mods/liberty.sc2mod/base.sc2data/gamedata/effectdata.xml",
+                 "class": "CEffectDamage", "fields": [{"element": "Amount", "value": "5"}]},
+                {"path": "mods/libertymulti.sc2mod/base.sc2data/gamedata/effectdata.xml",
+                 "class": "CEffectDamage", "fields": [{"element": "Amount", "value": "8"}]},
+            ],
         },
         "script_api_line_counts": {
             "unit_creation": 33,
@@ -67,7 +93,7 @@ def evidence_for(row):
         "periodic_projectile": "impacts=20;damage=0;cancelled=1;post_cancel_impacts=0;period_ms=200",
         "projectile_lifecycle": "projectile_launched=1;projectile_expired=1;launch_ms=2900;expires_ms=7900;target_damage=0",
         "diagnosed_data_gap": "definition_present=0;unit_link_count=1",
-        "profile_data_gap": "graph=incomplete_effect_graph;validator=ThermalLancesCliffLevel",
+        "profile_data_gap": "graph=incomplete_effect_graph;failed_effect=ThermalLancesMU;failed_validator=ThermalLancesCliffLevel",
     }[row["outcome"]]
     if row["outcome"] == "area_damage" and row["unit"].startswith("Lurker"):
         first_attack_ms = {"liberty": 2083, "swarm": 2000, "void": 2500}[row["profile"]]
@@ -114,6 +140,8 @@ class Combat739CheckTests(unittest.TestCase):
             "source_version": PROVENANCE["source_version"],
             "profile_roots_scanned": PROVENANCE["profile_roots_scanned"],
             "catalog_xml_files_scanned": PROVENANCE["catalog_xml_files_scanned"],
+            "pinned_catalog_xml_files": PROVENANCE["pinned_catalog_xml_files"],
+            "supplemental_catalog_xml_files": PROVENANCE["supplemental_catalog_xml_files"],
             "weapondata_files_scanned": PROVENANCE["weapondata_files_scanned"],
             "weapondata_paths": PROVENANCE["weapondata_paths"],
             "parse_errors": PROVENANCE["parse_errors"],
@@ -136,6 +164,78 @@ class Combat739CheckTests(unittest.TestCase):
         }}
         with self.assertRaisesRegex(ValueError, "does not prove"):
             check.validate(baseline, current, expected, evidence, invalid)
+
+    def test_infestor_chain_requires_each_liberty_edge_and_target(self):
+        baseline, current, expected, evidence = reports()
+        edges = [
+            ("InfestedTerrans", "Effect", "InfestedTerransCreateEgg"),
+            ("InfestedTerrans", "ProducedUnitArray", "InfestedTerran"),
+            ("InfestedTerransCreateEgg", "SpawnUnit", "InfestedTerransEgg"),
+            ("InfestedTerransCreateEgg", "SpawnEffect", "InfestedTerransInitialSet"),
+            ("InfestedTerransInitialSet", "EffectArray", "InfestedTerransLaunchMissile"),
+            ("InfestedTerransLaunchMissile", "FinishEffect", "InfestedTerransImpact"),
+            ("InfestedTerransImpact", "EffectArray", "InfestedTerransMorphToInfestedTerran"),
+            ("InfestedTerransMorphToInfestedTerran", "Abil", "MorphToInfestedTerran"),
+            ("MorphToInfestedTerran", "InfoArray", "InfestorTerran"),
+        ]
+        for node, field, target in edges:
+            with self.subTest(node=node, field=field):
+                invalid = json.loads(json.dumps(PROVENANCE))
+                row = next(row for row in invalid["infested_terran"]["chain"][node][0]["fields"]
+                           if row["element"] == field)
+                row["value" if field != "InfoArray" else "Unit"] = "wrong_target"
+                with self.assertRaisesRegex(ValueError, "effect/morph chain"):
+                    check.validate(baseline, current, expected, evidence, invalid)
+        invalid = json.loads(json.dumps(PROVENANCE))
+        invalid["infested_terran"]["chain"]["InfestedTerrans"][0]["path"] = "campaigns/other/abildata.xml"
+        with self.assertRaisesRegex(ValueError, "effect/morph chain"):
+            check.validate(baseline, current, expected, evidence, invalid)
+
+    def test_infestor_weapon_link_requires_liberty_unit_target(self):
+        baseline, current, expected, evidence = reports()
+        invalid = json.loads(json.dumps(PROVENANCE))
+        invalid["infested_terran"]["script_weapon_targets"]["InfestedGuassRifle"]["unit_weapon_links"][0]["path"] = \
+            "campaigns/other/unitdata.xml"
+        with self.assertRaisesRegex(ValueError, "real InfestorTerran weapon link"):
+            check.validate(baseline, current, expected, evidence, invalid)
+
+    def test_colossus_gap_requires_effect_and_validator_reference_in_liberty_node(self):
+        baseline, current, expected, evidence = reports()
+        row = next(item for item in evidence if item["outcome"] == "profile_data_gap")
+        row["evidence"] = row["evidence"].replace("ThermalLancesMU", "OtherEffect")
+        with self.assertRaisesRegex(ValueError, "exact unresolved effect"):
+            check.validate(baseline, current, expected, evidence, PROVENANCE)
+
+        baseline, current, expected, evidence = reports()
+        invalid = json.loads(json.dumps(PROVENANCE))
+        for reference in invalid["infested_terran"]["validator_audits"]["ThermalLancesCliffLevel"]["references"]:
+            reference["path"] = "mods/swarm.sc2mod/base.sc2data/gamedata/effectdata.xml"
+        with self.assertRaisesRegex(ValueError, "production resolver diagnostic"):
+            check.validate(baseline, current, expected, evidence, invalid)
+
+    def test_supplied_stableid_distinguishes_the_two_unit_ids(self):
+        invalid = json.loads(json.dumps(PROVENANCE))
+        invalid["stableid_unit_ids"] = [
+            {"name": "InfestorTerran", "id": 898}, {"name": "InfestedTerran", "id": 7},
+        ]
+        with self.assertRaisesRegex(ValueError, "StableID"):
+            check.validate_provenance_inventory(invalid)
+
+    def test_infestor_damage_audit_requires_liberty_and_libertymulti_amounts(self):
+        baseline, current, expected, evidence = reports()
+        invalid = json.loads(json.dumps(PROVENANCE))
+        invalid["infested_terran"]["chain"]["InfestedGuassRifle"] = [
+            row for row in invalid["infested_terran"]["chain"]["InfestedGuassRifle"]
+            if not row["path"].startswith("mods/libertymulti.sc2mod/")]
+        with self.assertRaisesRegex(ValueError, "LibertyMulti XML"):
+            check.validate(baseline, current, expected, evidence, invalid)
+
+    def test_xml_census_paths_are_counted_by_tree_location(self):
+        invalid = json.loads(json.dumps(PROVENANCE))
+        invalid["pinned_catalog_xml_paths"] = ["gamedata/unitdata.xml"] * 3780
+        invalid["supplemental_catalog_xml_paths"] = ["gamedata/effectdata.xml"] * 6
+        with self.assertRaisesRegex(ValueError, "path inventory"):
+            check.validate_provenance_inventory(invalid)
 
     def test_missing_case_fails(self):
         baseline, current, expected, evidence = reports()
@@ -208,6 +308,13 @@ class Combat739CheckTests(unittest.TestCase):
         baseline, current, expected, evidence = reports()
         with self.assertRaisesRegex(ValueError, "incomplete"):
             check.validate(baseline, current, expected, evidence, {**PROVENANCE, "weapondata_files_scanned": 48})
+
+    def test_profile_gap_diagnostic_must_be_a_real_missing_validator_reference(self):
+        baseline, current, expected, evidence = reports()
+        row = next(item for item in evidence if item["outcome"] == "profile_data_gap")
+        row["evidence"] = row["evidence"].replace("ThermalLancesCliffLevel", "UnknownValidator")
+        with self.assertRaisesRegex(ValueError, "exact unresolved effect and validator"):
+            check.validate(baseline, current, expected, evidence, PROVENANCE)
 
     def test_provenance_rejects_parse_errors_truncation_and_weapon_mutations(self):
         invalid_reports = [

@@ -167,7 +167,7 @@ enum {
     SC2_EV_ALLIANCE, SC2_EV_LEFT, SC2_EV_PLAYER_PROP, SC2_EV_AI_WAVE, SC2_EV_CHAT, SC2_EV_CHEAT,
     SC2_EV_DIALOG, SC2_EV_SAVE, SC2_EV_SAVE_DONE, SC2_EV_ABORT, SC2_EV_CUSTOM_DIALOG, SC2_EV_MENU,
     SC2_EV_MOUSE, SC2_EV_KEY, SC2_EV_BUTTON, SC2_EV_CREDITS, SC2_EV_PURCHASE, SC2_EV_PURCHASE_EXIT,
-    SC2_EV_PURCHASE_ITEM, SC2_EV_PURCHASE_CAT
+    SC2_EV_PURCHASE_ITEM, SC2_EV_PURCHASE_CAT, SC2_EV_GENERIC
 };
 
 typedef struct {
@@ -189,6 +189,7 @@ typedef struct {
     float amount, x, y, z;
     bool has_point, death, dmg, down, shift, ctrl, alt;
     char text[SC2_EV_RESP_TEXT], text2[SC2_EV_TEXT], text3[SC2_EV_TEXT];
+    sc2DataTable_t *local_table;
 } sc2evresp_t;
 
 typedef struct {
@@ -207,6 +208,7 @@ static sc2timer_t sc2_timers[MAX_SC2_TIMERS];
 static int32_t sc2_timer_last;
 
 static sc2evresp_t const *sc2_ev_now(void) { return sc2_evdepth ? &sc2_evstack[sc2_evdepth - 1] : NULL; }
+static void sc2_ev_emit(jass_t *j, sc2evresp_t e);
 static int32_t sc2_href(jass_t *j, int arg, cstring_t type) {
     return (int32_t)(uintptr_t)jass_checkhandle(j, arg, type);
 }
@@ -262,6 +264,7 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
     if (!r->inuse || r->type != e->type) return false;
     if (r->unit && r->unit != e->unit) return false;
     if (r->player != SC2_EV_ANY_PLAYER && r->player != e->player) return false;
+    if (r->type == SC2_EV_GENERIC) return !strcmp(r->text, e->text);
     switch (r->type) {
     case SC2_EV_DAMAGED:
         if (r->ival != -1 && r->ival != e->ival) return false; /* -1 is c_unitDamageTypeAny */
@@ -299,25 +302,86 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
 }
 static void sc2_ev_fire_reg(jass_t *j, sc2evreg_t const *r, sc2evresp_t e) {
     sc2trig_t *t = sc2_trig_by_id(r->trig);
+    sc2DataTable_t local_copy = {0};
     char matched[SC2_EV_RESP_TEXT];
     int32_t saved;
+    sc2DataTable_t *saved_local = sc2_data_event_overlay;
     if (!t || !t->enabled || !t->func) return;
     if (sc2_evdepth >= SC2_EV_RESP_STACK) { jass_rterror(j, "Galaxy event response stack full"); return; }
+    if (e.type == SC2_EV_GENERIC && e.local_table && !sc2_datatable_copy(&local_copy, e.local_table)) {
+        sc2_datatable_free_copy(&local_copy);
+        jass_rterror(j, "Generic event receiver payload allocation failed"); return;
+    }
     e.type = r->type;
     saved = sc2_trig_current;
     snprintf(matched, sizeof(matched), "%s", sc2_ev_matched);
     snprintf(sc2_ev_matched, sizeof(sc2_ev_matched), "%s", r->text);
     sc2_evstack[sc2_evdepth++] = e;
+    sc2_data_event_overlay = e.type == SC2_EV_GENERIC ? &local_copy : e.local_table;
     sc2_trig_current = t->id;
     t->exec_count++;
     sc2_fire_named_sync(j, t->func);
     sc2_trig_current = saved;
+    sc2_data_event_overlay = saved_local;
     snprintf(sc2_ev_matched, sizeof(sc2_ev_matched), "%s", matched);
     sc2_evdepth--;
+    if (e.type == SC2_EV_GENERIC) sc2_datatable_free_copy(&local_copy);
+}
+static uint32_t sc2_TriggerEventParamName(jass_t *j) {
+    cstring_t event = jass_checkstring(j, 1), param = jass_checkstring(j, 2);
+    size_t en = event ? strlen(event) : 0, pn = param ? strlen(param) : 0;
+    if (en > SIZE_MAX - pn - 64) { jass_rterror(j, "Generic event parameter name is too large"); return 0; }
+    size_t cap = en + pn + 64;
+    char *key = malloc(cap);
+    if (!key) { jass_rterror(j, "Generic event parameter name allocation failed"); return 0; }
+    snprintf(key, cap, "__sc2ev:%zu:%s:%zu:%s", en, event ? event : "", pn, param ? param : "");
+    uint32_t out = jass_pushstring(j, key); free(key); return out;
+}
+static uint32_t sc2_TriggerAddEventGeneric(jass_t *j) {
+    cstring_t name = jass_checkstring(j, 2);
+    size_t n = name ? strlen(name) : 0;
+    if (n >= SC2_EV_TEXT) { jass_rterror(j, "Generic event name exceeds 63 characters"); return 0; }
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_GENERIC);
+    if (n) memcpy(r.text, name, n);
+    sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_EventGenericName(jass_t *j) {
+    sc2evresp_t const *e = sc2_ev_now();
+    if (!e || e->type != SC2_EV_GENERIC) return jass_pushstring(j, "");
+    return jass_pushstring(j, e->text);
+}
+static uint32_t sc2_TriggerSendEvent(jass_t *j) {
+    cstring_t name = jass_checkstring(j, 1);
+    size_t n = name ? strlen(name) : 0;
+    if (n >= SC2_EV_TEXT) { jass_rterror(j, "Generic event name exceeds 63 characters"); return 0; }
+    sc2DataTable_t *src = sc2_datatable_local(j), payload = {0};
+    if (!src) return 0;
+    char prefix[SC2_EV_TEXT + 48];
+    int len = snprintf(prefix, sizeof(prefix), "__sc2ev:%zu:%s:", n, name ? name : "");
+    if (len < 0 || (size_t)len >= sizeof(prefix)) { jass_rterror(j, "Generic event parameter prefix overflow"); return 0; }
+    for (uint32_t i = 0; i < src->count; i++)
+        if (!strncmp(src->values[i].name, prefix, (size_t)len) && !sc2_data_copy_value(&payload, &src->values[i])) {
+            sc2_datatable_free_copy(&payload); jass_rterror(j, "Generic event payload allocation failed"); return 0;
+        }
+    sc2evresp_t event = { .type = SC2_EV_GENERIC, .local_table = &payload };
+    if (n) memcpy(event.text, name, n);
+    sc2_ev_emit(j, event);
+    /* event name is bounded and copied explicitly, with no truncation */
+    sc2_datatable_free_copy(&payload);
+    return 0;
 }
 static void sc2_ev_emit(jass_t *j, sc2evresp_t e) {
     for (uint32_t i = 0; i < MAX_SC2_EVENTS; i++)
         if (sc2_ev_match(&sc2_evregs[i], &e)) sc2_ev_fire_reg(j, &sc2_evregs[i], e);
+}
+static uint32_t sc2_TriggerDestroy(jass_t *j) {
+    int32_t id = sc2_trigger_id(j, 1);
+    sc2trig_t *t = sc2_trig_by_id(id);
+    if (!t) return 0;
+    t->enabled = false; t->func = NULL;
+    for (uint32_t i = 0; i < MAX_SC2_EVENTS; i++)
+        if (sc2_evregs[i].inuse && sc2_evregs[i].trig == id) sc2_evregs[i].inuse = false;
+    return 0;
 }
 
 static sc2timer_t *sc2_timer(jass_t *j, int arg) {

@@ -2,12 +2,15 @@
 
 #include "galaxy_host.h"
 #include "games/starcraft-2/game/sc2_techtree.h"
+#include "galaxy_datatable.h"
 #include "games/warcraft-3/jass/jass_api.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
+extern handle_t jass_newhandle(jass_t *j,uint32_t size,cstring_t type);
 
 /* -------------------------------------------------------------------------
  * ReadFile fallback for Galaxy script includes.
@@ -71,6 +74,8 @@ bool (*sc2_galaxy_get_camera_by_id)(uint32_t map_id,
     float *tx, float *ty, float *tz,
     float *pitch, float *yaw, float *dist, float *fov, float *height_offset);
 bool (*sc2_galaxy_get_point_by_id)(uint32_t map_id, float *x, float *y);
+bool (*sc2_galaxy_world_height)(int32_t height_map, float x, float y, float *height);
+bool (*sc2_galaxy_cliff_level)(float x, float y, int32_t *level);
 char const *(*sc2_galaxy_get_unit_model)(cstring_t unit_type);
 void (*sc2_galaxy_unit_set_position)(void *ent, float x, float y, float facing);
 void (*sc2_galaxy_unit_move)(void *ent, float x, float y);
@@ -80,6 +85,8 @@ int (*sc2_galaxy_unit_owner)(void *ent);
 
 sc2UnitState_t *(*sc2_galaxy_unit_state)(void *ent);
 bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z, float *facing);
+void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
+void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
 void *(*sc2_galaxy_unit_from_id)(uint32_t map_id);
 void (*sc2_galaxy_unit_changed)(void *ent);
 void (*sc2_galaxy_unit_remove)(void *ent);
@@ -88,6 +95,15 @@ void (*sc2_galaxy_unit_select)(void *ent, int player, bool select);
 bool (*sc2_galaxy_unit_is_selected)(void *ent, int player);
 void (*sc2_galaxy_unit_team_color)(void *ent, int index);
 bool (*sc2_galaxy_unit_is_flying)(void *ent);
+float (*sc2_galaxy_unit_weapon_cooldown)(void *ent);
+void (*sc2_galaxy_unit_set_weapon_cooldown)(void *ent, float seconds);
+bool (*sc2_galaxy_unit_weapon_query)(void *ent,int index,int query,int argument,bool maximum,float *value);
+bool (*sc2_galaxy_unit_harvest)(void *ent,int resource_kind,bool *harvesting,float *carried);
+bool (*sc2_galaxy_weapon_exists)(cstring_t weapon_link);
+bool (*sc2_galaxy_unit_threatens)(void *attacker,void *target,cstring_t alternate_type);
+uint64_t (*sc2_galaxy_unit_filter_flags)(void *ent);
+bool (*sc2_galaxy_unit_test_flag)(cstring_t type,int index);
+bool (*sc2_galaxy_unit_test_attribute)(cstring_t type,int index);
 bool (*sc2_galaxy_unit_transform)(void *ent, cstring_t newType);
 
 void (*sc2_galaxy_on_actor_create)(unsigned actor_id, char const *model,
@@ -99,6 +115,8 @@ void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
  * Domain modules — each brings its own state, helpers, and native functions.
  * ------------------------------------------------------------------------- */
 #include "galaxy_collection.h"
+#include "galaxy_bitmask.h"
+#include "galaxy_string.h"
 #include "galaxy_trigger.h"
 #include "galaxy_player.h"
 #include "galaxy_point.h"
@@ -110,7 +128,9 @@ void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 #include "galaxy_sound.h"
 #include "galaxy_transmission.h"
 #include "galaxy_game.h"
+#include "galaxy_world.h"
 #include "galaxy_ui.h"
+#include "galaxy_dialog.h"
 #include "galaxy_techtree.h"
 #include "galaxy_actor.h"
 #include "galaxy_math.h"
@@ -122,9 +142,13 @@ void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 void galaxy_loaded_reset(void);
 
 void galaxy_reset(void) {
+    sc2_galaxy_cheats_reset();
+    sc2_world_reset();
     sc2_objectives_reset();
+    SC2_HUD_ResetCommandGates();
     SC2_HUD_DialogControlsReset();
     sc2_text_expressions_reset();
+    sc2_datatables_reset();
     sc2_collections_reset();
     memset(sc2_filters,0,sizeof(sc2_filters)); sc2_filter_n=1;
     memset(sc2_players,0,sizeof(sc2_players));
@@ -263,6 +287,7 @@ void galaxy_start(jass_t *vm) {
 }
 
 void galaxy_tick(jass_t *vm) {
+    sc2_world_tick((float)SC2_EVENT_TICK_MS / 1000.0f);
     sc2_ev_tick(vm);
     sc2_run_unit_orders(vm);
     sc2_ev_spatial_tick(vm);
@@ -331,7 +356,23 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "ActorSend",                           sc2_ActorSend },
     { "AIDisableAllScouting",                sc2_AIDisableAllScouting },
     { "AITimePause",                         sc2_AITimePause },
+    { "AITimeIsPaused",                      sc2_AITimeIsPaused },
+    { "AIGetTime",                           sc2_AIGetTime },
     { "AngleBetweenPoints",                  sc2_AngleBetweenPoints },
+    { "BitMaskAddBitMask", sc2_BitMaskAddBitMask },
+    { "BitMaskAndBitMask", sc2_BitMaskAndBitMask },
+    { "BitMaskCountOnBits", sc2_BitMaskCountOnBits },
+    { "BitMaskFalseIndex", sc2_BitMaskFalseIndex },
+    { "BitMaskInvert", sc2_BitMaskInvert },
+    { "BitMaskIsEqual", sc2_BitMaskIsEqual },
+    { "BitMaskLeftShift", sc2_BitMaskLeftShift },
+    { "BitMaskMakeDefaultMask", sc2_BitMaskMakeDefaultMask },
+    { "BitMaskOrBitMask", sc2_BitMaskOrBitMask },
+    { "BitMaskReset", sc2_BitMaskReset },
+    { "BitMaskRightShift", sc2_BitMaskRightShift },
+    { "BitMaskSetIndex", sc2_BitMaskSetIndex },
+    { "BitMaskTrueIndex", sc2_BitMaskTrueIndex },
+    { "BitMaskXorBitMask", sc2_BitMaskXorBitMask },
     { "BankExists",                          sc2_BankExists },
     { "BankKeyRemove",                       sc2_BankKeyRemove },
     { "BankLastCreated",                     sc2_BankLastCreated },
@@ -370,6 +411,8 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "CinematicFade",                       sc2_CinematicFade },
     { "CinematicMode",                       sc2_CinematicMode },
     { "CinematicOverlay",                    sc2_CinematicOverlay },
+    { "Color255FromFixed", sc2_Color255FromFixed },
+    { "ColorGetComponent", sc2_ColorGetComponent },
     { "Color",                               sc2_Color },
     { "ColorWithAlpha",                      sc2_ColorWithAlpha },
     { "ConversationDataResetNodeState",       sc2_ConversationDataResetNodeState },
@@ -385,12 +428,116 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "ConversationDataStateSetValue",       sc2_ConversationDataStateSetValue },
     { "ConversationDataStateText",           sc2_ConversationDataStateText },
     { "Cos",                                 sc2_Cos },
-    { "DataTableSetString",                  sc2_DataTableSetString },
-    { "DataTableValueExists",                sc2_DataTableValueExists },
+    { "DataTableClear", sc2_DataTableClear },
+    { "DataTableGetAIFilter", sc2_DataTableGetAIFilter },
+    { "DataTableGetAbilCmd", sc2_DataTableGetAbilCmd },
+    { "DataTableGetActor", sc2_DataTableGetActor },
+    { "DataTableGetActorScope", sc2_DataTableGetActorScope },
+    { "DataTableGetBank", sc2_DataTableGetBank },
+    { "DataTableGetBool", sc2_DataTableGetBool },
+    { "DataTableGetByte", sc2_DataTableGetByte },
+    { "DataTableGetCameraInfo", sc2_DataTableGetCameraInfo },
+    { "DataTableGetCinematic", sc2_DataTableGetCinematic },
+    { "DataTableGetColor", sc2_DataTableGetColor },
+    { "DataTableGetControl", sc2_DataTableGetControl },
+    { "DataTableGetConversation", sc2_DataTableGetConversation },
+    { "DataTableGetDialog", sc2_DataTableGetDialog },
+    { "DataTableGetDoodad", sc2_DataTableGetDoodad },
+    { "DataTableGetFixed", sc2_DataTableGetFixed },
+    { "DataTableGetGenericHandle", sc2_DataTableGetGenericHandle },
+    { "DataTableGetInt", sc2_DataTableGetInt },
+    { "DataTableGetMarker", sc2_DataTableGetMarker },
+    { "DataTableGetObjective", sc2_DataTableGetObjective },
+    { "DataTableGetOrder", sc2_DataTableGetOrder },
+    { "DataTableGetPing", sc2_DataTableGetPing },
+    { "DataTableGetPlanet", sc2_DataTableGetPlanet },
+    { "DataTableGetPlayerGroup", sc2_DataTableGetPlayerGroup },
+    { "DataTableGetPoint", sc2_DataTableGetPoint },
+    { "DataTableGetPortrait", sc2_DataTableGetPortrait },
+    { "DataTableGetRegion", sc2_DataTableGetRegion },
+    { "DataTableGetReply", sc2_DataTableGetReply },
+    { "DataTableGetRevealer", sc2_DataTableGetRevealer },
+    { "DataTableGetSound", sc2_DataTableGetSound },
+    { "DataTableGetSoundLink", sc2_DataTableGetSoundLink },
+    { "DataTableGetString", sc2_DataTableGetString },
+    { "DataTableGetText", sc2_DataTableGetText },
+    { "DataTableGetTimer", sc2_DataTableGetTimer },
+    { "DataTableGetTransmission", sc2_DataTableGetTransmission },
+    { "DataTableGetTransmissionSource", sc2_DataTableGetTransmissionSource },
+    { "DataTableGetTrigger", sc2_DataTableGetTrigger },
+    { "DataTableGetUnit", sc2_DataTableGetUnit },
+    { "DataTableGetUnitFilter", sc2_DataTableGetUnitFilter },
+    { "DataTableGetUnitGroup", sc2_DataTableGetUnitGroup },
+    { "DataTableGetUnitRef", sc2_DataTableGetUnitRef },
+    { "DataTableGetWave", sc2_DataTableGetWave },
+    { "DataTableGetWaveInfo", sc2_DataTableGetWaveInfo },
+    { "DataTableGetWaveTarget", sc2_DataTableGetWaveTarget },
+    { "DataTableSetAIFilter", sc2_DataTableSetAIFilter },
+    { "DataTableSetAbilCmd", sc2_DataTableSetAbilCmd },
+    { "DataTableSetActor", sc2_DataTableSetActor },
+    { "DataTableSetActorScope", sc2_DataTableSetActorScope },
+    { "DataTableSetBank", sc2_DataTableSetBank },
+    { "DataTableSetBool", sc2_DataTableSetBool },
+    { "DataTableSetByte", sc2_DataTableSetByte },
+    { "DataTableSetCameraInfo", sc2_DataTableSetCameraInfo },
+    { "DataTableSetCinematic", sc2_DataTableSetCinematic },
+    { "DataTableSetColor", sc2_DataTableSetColor },
+    { "DataTableSetControl", sc2_DataTableSetControl },
+    { "DataTableSetConversation", sc2_DataTableSetConversation },
+    { "DataTableSetDialog", sc2_DataTableSetDialog },
+    { "DataTableSetDoodad", sc2_DataTableSetDoodad },
+    { "DataTableSetFixed", sc2_DataTableSetFixed },
+    { "DataTableSetGenericHandle", sc2_DataTableSetGenericHandle },
+    { "DataTableSetInt", sc2_DataTableSetInt },
+    { "DataTableSetMarker", sc2_DataTableSetMarker },
+    { "DataTableSetObjective", sc2_DataTableSetObjective },
+    { "DataTableSetOrder", sc2_DataTableSetOrder },
+    { "DataTableSetPing", sc2_DataTableSetPing },
+    { "DataTableSetPlanet", sc2_DataTableSetPlanet },
+    { "DataTableSetPlayerGroup", sc2_DataTableSetPlayerGroup },
+    { "DataTableSetPoint", sc2_DataTableSetPoint },
+    { "DataTableSetPortrait", sc2_DataTableSetPortrait },
+    { "DataTableSetRegion", sc2_DataTableSetRegion },
+    { "DataTableSetReply", sc2_DataTableSetReply },
+    { "DataTableSetRevealer", sc2_DataTableSetRevealer },
+    { "DataTableSetSound", sc2_DataTableSetSound },
+    { "DataTableSetSoundLink", sc2_DataTableSetSoundLink },
+    { "DataTableSetString", sc2_DataTableSetString },
+    { "DataTableSetText", sc2_DataTableSetText },
+    { "DataTableSetTimer", sc2_DataTableSetTimer },
+    { "DataTableSetTransmission", sc2_DataTableSetTransmission },
+    { "DataTableSetTransmissionSource", sc2_DataTableSetTransmissionSource },
+    { "DataTableSetTrigger", sc2_DataTableSetTrigger },
+    { "DataTableSetUnit", sc2_DataTableSetUnit },
+    { "DataTableSetUnitFilter", sc2_DataTableSetUnitFilter },
+    { "DataTableSetUnitGroup", sc2_DataTableSetUnitGroup },
+    { "DataTableSetUnitRef", sc2_DataTableSetUnitRef },
+    { "DataTableSetWave", sc2_DataTableSetWave },
+    { "DataTableSetWaveInfo", sc2_DataTableSetWaveInfo },
+    { "DataTableSetWaveTarget", sc2_DataTableSetWaveTarget },
+    { "DataTableValueCount", sc2_DataTableValueCount },
+    { "DataTableValueExists", sc2_DataTableValueExists },
+    { "DataTableValueName", sc2_DataTableValueName },
+    { "DataTableValueRemove", sc2_DataTableValueRemove },
+    { "DataTableValueType", sc2_DataTableValueType },
     { "DialogControlHookupStandard",         sc2_DialogControlHookupStandard },
+    { "DialogCreate",                        sc2_DialogCreate },
+    { "DialogLastCreated",                   sc2_DialogLastCreated },
+    { "DialogDestroy",                       sc2_DialogDestroy },
+    { "DialogSetPosition",                   sc2_DialogSetPosition },
+    { "DialogSetVisible",                    sc2_DialogSetVisible },
+    { "DialogSetImage",                      sc2_DialogSetImage },
+    { "DialogSetImageVisible",               sc2_DialogSetImageVisible },
+    { "DialogControlCreate",                 sc2_DialogControlCreate },
+    { "DialogControlDestroy",                sc2_DialogControlDestroy },
+    { "DialogControlSetSize",                sc2_DialogControlSetSize },
     { "DialogControlLastCreated",             sc2_DialogControlLastCreated },
     { "DialogControlSetPosition",             sc2_DialogControlSetPosition },
     { "DialogControlSetPropertyAsText",      sc2_DialogControlSetPropertyAsText },
+    { "DialogControlSetPropertyAsString",    sc2_DialogControlSetPropertyAsString },
+    { "DialogControlSetPropertyAsInt",       sc2_DialogControlSetPropertyAsInt },
+    { "DialogControlSetPropertyAsBool",      sc2_DialogControlSetPropertyAsBool },
+    { "DialogControlSetPropertyAsColor",     sc2_DialogControlSetPropertyAsColor },
     { "DialogControlSetVisible",             sc2_DialogControlSetVisible },
     { "DifficultyEnabled",                   sc2_DifficultyEnabled },
     { "DifficultyName",                      sc2_DifficultyName },
@@ -450,6 +597,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "FixedToString",                       sc2_FixedToString },
     { "FormatNumber",                        sc2_FormatNumber },
     { "GameCheatAllow",                      sc2_GameCheatAllow },
+    { "GameCheatIsAllowed",                  sc2_GameCheatIsAllowed },
     { "GameCheatsEnabled",                   sc2_GameCheatsEnabled },
     { "GameGetSpeedValue",                   sc2_GameGetSpeedValue },
     { "GameIsDebugOptionSet",                sc2_GameIsDebugOptionSet },
@@ -464,6 +612,17 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "GameSetSpeedValue",                   sc2_GameSetSpeedValue },
     { "GameTimeOfDayPause",                  sc2_GameTimeOfDayPause },
     { "GameTimeOfDaySet",                    sc2_GameTimeOfDaySet },
+    { "GameTimeOfDayGet",                    sc2_GameTimeOfDayGet },
+    { "GameTimeOfDayGetLength",              sc2_GameTimeOfDayGetLength },
+    { "GameTimeOfDaySetLength",              sc2_GameTimeOfDaySetLength },
+    { "GameTimeOfDayIsPaused",               sc2_GameTimeOfDayIsPaused },
+    { "GameSetMissionTimePaused",            sc2_GameSetMissionTimePaused },
+    { "GameIsMissionTimePaused",             sc2_GameIsMissionTimePaused },
+    { "GameGetMissionTime",                  sc2_GameGetMissionTime },
+    { "GameSetAbsoluteTimeRemaining",        sc2_GameSetAbsoluteTimeRemaining },
+    { "GameGetAbsoluteTimeRemaining",        sc2_GameGetAbsoluteTimeRemaining },
+    { "GameSetAbsoluteTimeRemainingPaused",  sc2_GameSetAbsoluteTimeRemainingPaused },
+    { "GameGetAbsoluteTimeRemainingPaused",  sc2_GameGetAbsoluteTimeRemainingPaused },
     { "HelpPanelAddTip",                     sc2_HelpPanelAddTip },
     { "HelpPanelDisplayPage",                sc2_HelpPanelDisplayPage },
     { "HelpPanelAddTutorial",                sc2_HelpPanelAddTutorial },
@@ -557,11 +716,14 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "PlayerValidateEffectUnit",            sc2_PlayerValidateEffectUnit },
     { "Point",                               sc2_Point },
     { "PointFromId",                         sc2_PointFromId },
+    { "PointInterpolate", sc2_PointInterpolate },
     { "PointGetFacing",                      sc2_PointGetFacing },
     { "PointGetHeight",                      sc2_PointGetHeight },
     { "PointGetX",                           sc2_PointGetX },
     { "PointGetY",                           sc2_PointGetY },
     { "PointPathingCliffLevel",              sc2_PointPathingCliffLevel },
+    { "CliffLevel",                          sc2_CliffLevel },
+    { "WorldHeight",                         sc2_WorldHeight },
     { "PointReflect",                        sc2_PointReflect },
     { "PointSetFacing",                      sc2_PointSetFacing },
     { "PointWithOffset",                     sc2_PointWithOffset },
@@ -613,12 +775,19 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "SoundtrackPause",                     sc2_SoundtrackPause },
     { "SoundtrackPlay",                      sc2_SoundtrackPlay },
     { "SquareRoot",                          sc2_SquareRoot },
+    { "StringCase", sc2_StringCase },
+    { "StringCompare", sc2_StringCompare },
+    { "StringContains", sc2_StringContains },
+    { "StringEqual", sc2_StringEqual },
+    { "StringFind", sc2_StringFind },
     { "StringExternal",                      sc2_StringExternal },
+    { "StringReplace", sc2_StringReplace },
     { "StringLength",                        sc2_StringLength },
     { "TextExpressionSetToken",              sc2_TextExpressionSetToken },
     { "TextExpressionAssemble",              sc2_TextExpressionAssemble },
     { "StringReplaceWord",                   sc2_StringReplaceWord },
     { "StringSub",                           sc2_StringSub },
+    { "StringToInt", sc2_StringToInt },
     { "StringToText",                        sc2_StringToText },
     { "StringToFixed",                       sc2_StringToFixed },
     { "StringWord",                          sc2_StringWord },
@@ -656,6 +825,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventCustomDialogDismissed", sc2_TriggerAddEventCustomDialogDismissed },
     { "TriggerAddEventDialogControl",        sc2_TriggerAddEventDialogControl },
     { "TriggerAddEventGameCreditsFinished",  sc2_TriggerAddEventGameCreditsFinished },
+    { "TriggerAddEventGeneric",              sc2_TriggerAddEventGeneric },
     { "TriggerAddEventGameMenuItemSelected", sc2_TriggerAddEventGameMenuItemSelected },
     { "TriggerAddEventKeyPressed",           sc2_TriggerAddEventKeyPressed },
     { "TriggerAddEventMapInit",              sc2_TriggerAddEventMapInit },
@@ -704,7 +874,11 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventUnitTrainProgress",    sc2_TriggerAddEventUnitTrainProgress },
     { "TriggerDebugOutput",                  sc2_TriggerDebugOutput },
     { "TriggerCreate",                       sc2_TriggerCreate },
+    { "TriggerDestroy",                      sc2_TriggerDestroy },
+    { "TriggerEventParamName",               sc2_TriggerEventParamName },
+    { "TriggerSendEvent",                    sc2_TriggerSendEvent },
     { "TriggerEnable",                       sc2_TriggerEnable },
+    { "EventGenericName",                    sc2_EventGenericName },
     { "TriggerExecute",                      sc2_TriggerExecute },
     { "TriggerGetCurrent",                   sc2_TriggerGetCurrent },
     { "TriggerGetExecCount",                 sc2_TriggerGetExecCount },
@@ -724,6 +898,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UIFlyerHelperOverride",               sc2_UIFlyerHelperOverride },
     { "UIFrameVisible",                      sc2_UIFrameVisible },
     { "UISetCursorVisible",                  sc2_UISetCursorVisible },
+    { "UISetCommandAllowed",                  sc2_UISetCommandAllowed },
+    { "UISetHotkeyAllowed",                   sc2_UISetHotkeyAllowed },
+    { "UISetDragSelectEnabled",                sc2_UISetDragSelectEnabled },
     { "UISetFrameVisible",                   sc2_UISetFrameVisible },
     { "UISetGameMenuItemVisible",            sc2_UISetGameMenuItemVisible },
     { "UISetMode",                           sc2_UISetMode },
@@ -739,23 +916,31 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitCreate",                          sc2_UnitCreate },
     { "UnitFilter",                          sc2_UnitFilter },
     { "UnitFilterMatch",                     sc2_UnitFilterMatch },
+    { "UnitFilterGetState",                  sc2_UnitFilterGetState },
     { "UnitFilterSetState",                  sc2_UnitFilterSetState },
     { "UnitFilterStr",                       sc2_UnitFilterStr },
     { "UnitForceStatusBar",                  sc2_UnitForceStatusBar },
     { "UnitFromId",                          sc2_UnitFromId },
     { "UnitGetAttachmentPoint",              sc2_UnitGetAttachmentPoint },
     { "UnitGetFacing",                       sc2_UnitGetFacing },
+    { "UnitGetGoalPosition",                  sc2_UnitGetGoalPosition },
     { "UnitGetHeight",                       sc2_UnitGetHeight },
     { "UnitGetOwner",                        sc2_UnitGetOwner },
+    { "UnitGetTag",                          sc2_UnitGetTag },
     { "UnitGetPosition",                     sc2_UnitGetPosition },
     { "UnitGetPropertyFixed",                sc2_UnitGetPropertyFixed },
     { "UnitGetType",                         sc2_UnitGetType },
     { "UnitGroup",                           sc2_UnitGroup },
     { "UnitGroupAdd",                        sc2_UnitGroupAdd },
+    { "UnitGroupAddUnitGroup",               sc2_UnitGroupAddUnitGroup },
     { "UnitGroupAlliance",                   sc2_UnitGroupAlliance },
     { "UnitGroupClear",                      sc2_UnitGroupClear },
+    { "UnitGroupCenterOfGroup",              sc2_UnitGroupCenterOfGroup },
+    { "UnitGroupClosestToPoint",             sc2_UnitGroupClosestToPoint },
     { "UnitGroupCopy",                       sc2_UnitGroupCopy },
     { "UnitGroupCount",                      sc2_UnitGroupCount },
+    { "UnitCount",                           sc2_UnitCount },
+    { "UnitCountAlliance",                   sc2_UnitCountAlliance },
     { "UnitGroupEmpty",                      sc2_UnitGroupEmpty },
     { "UnitGroupFilter",                     sc2_UnitGroupFilter },
     { "UnitGroupFilterAlliance",             sc2_UnitGroupFilterAlliance },
@@ -763,7 +948,6 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitGroupFilterPlayer",               sc2_UnitGroupFilterPlayer },
     { "UnitGroupFilterRegion",               sc2_UnitGroupFilterRegion },
     { "UnitGroupFilterThreat",               sc2_UnitGroupFilterThreat },
-    { "UnitGroupFromId",                     sc2_UnitGroupFromId },
     { "UnitGroupHasUnit",                    sc2_UnitGroupHasUnit },
     { "UnitGroupIdle",                       sc2_UnitGroupIdle },
     { "UnitGroupIssueOrder",                 sc2_UnitGroupIssueOrder },
@@ -773,14 +957,19 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitGroupLoopEnd",                    sc2_UnitGroupLoopEnd },
     { "UnitGroupLoopStep",                   sc2_UnitGroupLoopStep },
     { "UnitGroupNearestUnit",                sc2_UnitGroupNearestUnit },
+    { "UnitGroupPauseAll",                   sc2_UnitGroupPauseAll },
     { "UnitGroupRandomUnit",                 sc2_UnitGroupRandomUnit },
     { "UnitGroupRemove",                     sc2_UnitGroupRemove },
+    { "UnitGroupRemoveUnitGroup",            sc2_UnitGroupRemoveUnitGroup },
+    { "UnitGroupSearch",                     sc2_UnitGroupSearch },
     { "UnitGroupTestPlane",                  sc2_UnitGroupTestPlane },
     { "UnitGroupUnit",                       sc2_UnitGroupUnit },
     { "UnitGroupUnitFromEnd",                sc2_UnitGroupUnitFromEnd },
     { "UnitGroupWaitUntilIdle",              sc2_UnitGroupWaitUntilIdle },
     { "UnitInventoryGroup",                  sc2_UnitInventoryGroup },
     { "UnitIsAlive",                         sc2_UnitIsAlive },
+    { "UnitIsHarvesting",                    sc2_UnitIsHarvesting },
+    { "UnitLevel",                           sc2_UnitLevel },
     { "UnitIsValid",                         sc2_UnitIsValid },
     { "UnitIssueOrder",                      sc2_UnitIssueOrder },
     { "UnitKill",                            sc2_UnitKill },
@@ -794,6 +983,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitRemove",                          sc2_UnitRemove },
     { "UnitRevive",                          sc2_UnitRevive },
     { "UnitTransformUnit",                   sc2_UnitTransformUnit },
+    { "UnitXPTotal",                         sc2_UnitXPTotal },
     { "UnitSetCursor",                       sc2_UnitSetCursor },
     { "UnitSetFacing",                       sc2_UnitSetFacing },
     { "UnitSetHeight",                       sc2_UnitSetHeight },
@@ -808,6 +998,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitOrderCount",                     sc2_UnitOrderCount },
     { "UnitOrder",                          sc2_UnitOrder },
     { "UnitOrderHasAbil",                   sc2_UnitOrderHasAbil },
+    { "UnitOrderIsAcquired",                sc2_UnitOrderIsAcquired },
     { "UnitSetAIOption",                    sc2_UnitSetAIOption },
     { "UnitGetAIOption",                    sc2_UnitGetAIOption },
     { "UnitResetSpeed",                     sc2_UnitResetSpeed },
@@ -842,6 +1033,13 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitWeaponCount",                    sc2_UnitWeaponCount },
     { "UnitWeaponGet",                      sc2_UnitWeaponGet },
     { "UnitWeaponIsEnabled",                sc2_UnitWeaponIsEnabled },
+    { "UnitWeaponPeriod",                   sc2_UnitWeaponPeriod },
+    { "UnitWeaponRange",                    sc2_UnitWeaponRange },
+    { "UnitWeaponCheck",                    sc2_UnitWeaponCheck },
+    { "UnitWeaponDamage",                   sc2_UnitWeaponDamage },
+    { "UnitWeaponsPlaneTest",               sc2_UnitWeaponsPlaneTest },
+    { "UnitWeaponPeriodRemaining",          sc2_UnitWeaponPeriodRemaining },
+    { "UnitWeaponSetPeriodRemaining",       sc2_UnitWeaponSetPeriodRemaining },
     { "UnitWeaponAdd",                      sc2_UnitWeaponAdd },
     { "UnitWeaponRemove",                   sc2_UnitWeaponRemove },
     { "UnitBehaviorAddPlayer",              sc2_UnitBehaviorAddPlayer },
