@@ -25,6 +25,7 @@ GAME_WOW_LIB     := $(LIB_DIR)/libgame-wow$(LIB_EXT)
 MENU_WOW_LIB       := $(LIB_DIR)/libmenu-wow$(LIB_EXT)
 WOW_BINARY       := $(BIN_DIR)/openwow$(EXE_EXT)
 WOW_COMMON_SRCS  := $(shell find $(WOW_DIR)/common -name '*.c' 2>/dev/null | sort)
+WOW_LIQUID_SRC   := $(WOW_DIR)/common/wow_liquid.c
 WOW_COMMON_HEADERS := $(wildcard $(WOW_DIR)/common/*.h)
 
 WOW_CFLAGS      := $(CFLAGS) -I$(WOW_DIR) -I$(WOW_DIR)/game -DWOW -DOW3_LOAD_ALL_MPQS -Wno-unused-function -D_GNU_SOURCE -DBZ_GAME=\"world-of-warcraft\"
@@ -114,9 +115,9 @@ $(WOW_GENERATED_DIR)/g_%.c: $(WOW_GENERATOR) $(WOW_DIR)/serverdata/%.csv
 	@mkdir -p $(@D)
 	@python3 $(WOW_GENERATOR) --only $(patsubst g_%.c,%,$(notdir $@)) --output-dir $(WOW_GENERATED_DIR)
 
-$(eval $(call unity_lib_schema,$(RENDERER_WOW_LIB),$(RENDERER_BASE_DEPS) $(call CSRC,renderer $(WOW_DIR)/renderer),renderer-wow,renderer $(WOW_DIR)/renderer,,$(WOW_CFLAGS),common/mpq.c,$(RENDERER_SHARED_LIBS)))
+$(eval $(call unity_lib_schema,$(RENDERER_WOW_LIB),$(RENDERER_BASE_DEPS) $(call CSRC,renderer $(WOW_DIR)/renderer) $(WOW_LIQUID_SRC),renderer-wow,renderer $(WOW_DIR)/renderer $(WOW_LIQUID_SRC),,$(WOW_CFLAGS),common/mpq.c,$(RENDERER_SHARED_LIBS)))
 
-$(eval $(call unity_lib_schema,$(GAME_WOW_LIB),$(GAME_BASE_DEPS) $(WOW_GENERATED_SRCS) common/world.c $(WOW_COMMON_SRCS) $(call CSRC,$(WOW_DIR)/game),game-wow,$(WOW_DIR)/game,,$(WOW_CFLAGS),common/mpq.c $(SERVER_GAME_SRCS),-lshared $(LIBS) -lm -lz))
+$(eval $(call unity_lib_schema,$(GAME_WOW_LIB),$(GAME_BASE_DEPS) $(WOW_GENERATED_SRCS) common/world.c $(WOW_COMMON_SRCS) $(call CSRC,$(WOW_DIR)/game),game-wow,$(WOW_DIR)/game $(WOW_LIQUID_SRC),,$(WOW_CFLAGS),common/mpq.c $(SERVER_GAME_SRCS),-lshared $(LIBS) -lm -lz))
 
 $(eval $(call unity_lib_schema,$(MENU_WOW_LIB),$(UI_BASE_DEPS) client/menu.h $(LUA_LIB) $(call CSRC,$(WOW_DIR)/menu),menu-wow,$(WOW_DIR)/menu,,$(WOW_MENU_CFLAGS),,-lshared -llua -lm))
 
@@ -133,7 +134,7 @@ $(WOW_BINARY) $(WOW_TEST_BINARY) $(GAME_WOW_LIB) $(GAME_WOW_TEST_LIB) $(RENDERER
 $(addprefix $(BIN_DIR)/,$(addsuffix $(EXE_EXT),test_wow_appearance test_wow_game test_wow_abilities test_wow_entities)): $(WOW_COMMON_HEADERS)
 $(RENDERER_WOW_LIB) $(BIN_DIR)/test_wow_appearance$(EXE_EXT): $(WOW_DIR)/renderer/m2/r_m2_portrait.h
 
-$(eval $(call unity_lib_schema,$(GAME_WOW_TEST_LIB),$(GAME_BASE_DEPS) $(WOW_GENERATED_SRCS) common/world.c $(WOW_COMMON_SRCS) $(call CSRC,$(WOW_DIR)/game) $(RENDERER_WOW_LIB),game-wow-test,$(WOW_DIR)/game,,$(WOW_CFLAGS) -DBZ_TESTS,common/mpq.c $(SERVER_GAME_SRCS),-lshared -lrenderer-wow $(LIBS) -lm -lz))
+$(eval $(call unity_lib_schema,$(GAME_WOW_TEST_LIB),$(GAME_BASE_DEPS) $(WOW_GENERATED_SRCS) common/world.c $(WOW_COMMON_SRCS) $(call CSRC,$(WOW_DIR)/game) $(RENDERER_WOW_LIB),game-wow-test,$(WOW_DIR)/game $(WOW_LIQUID_SRC),,$(WOW_CFLAGS) -DBZ_TESTS,common/mpq.c $(SERVER_GAME_SRCS),-lshared -lrenderer-wow $(LIBS) -lm -lz))
 $(eval $(call app_schema,$(WOW_TEST_BINARY),$(SHARED_LIB) $(SHEET_LIB) $(GAME_WOW_TEST_LIB) $(RENDERER_WOW_LIB) $(MENU_WOW_LIB) $(APP_SRCS) $(CLIENT_HEADERS) $(COMMON_HEADERS) $(WOW_TEST_DIR)/test_coordinates.c,openwow-tests,$(WOW_CFLAGS),-lsheet -lshared -lgame-wow-test -lrenderer-wow -lmenu-wow $(LIBS) -lz,$(WOW_TEST_DIR)/test_coordinates.c))
 
 openwow-tests: $(WOW_TEST_BINARY)
@@ -154,14 +155,14 @@ WOW_WMO_TEST_MPQ    := $(TESTS_DIR)/test-wow-wmo.mpq
 WOW_WMO_TEST_CFLAGS := $(WOW_TEST_CFLAGS) -DTEST_WOW_WMO_MPQ=\"$(WOW_WMO_TEST_MPQ)\"
 
 # Standalone gameplay suites use the same gameplay features as the unity build.
-WOW_FEATURE_SRCS := $(filter-out $(addprefix $(WOW_DIR)/game/,g_model.c g_ui.c),$(wildcard $(WOW_DIR)/game/*.c))
+WOW_FEATURE_SRCS := $(WOW_LIQUID_SRC) $(filter-out $(addprefix $(WOW_DIR)/game/,g_model.c g_ui.c),$(wildcard $(WOW_DIR)/game/*.c))
 
 $(eval $(call test_schema,test-wow-appearance,,$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_appearance$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_appearance.c $(WOW_DIR)/renderer/m2/r_dbc.c common/msg.c common/net.c $(call CSRC,shared),-lm $(NET_LIBS),))
 $(eval $(call test_schema,test-wow-abilities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_abilities$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_abilities.c $(WOW_FEATURE_SRCS) $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
-$(eval $(call test_schema,test-wow-game,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_game$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_game.c $(WOW_TEST_DIR)/test_wow_taxi.c $(WOW_TEST_DIR)/test_wow_exploration.c $(WOW_FEATURE_SRCS) $(WOW_DIR)/game/g_ui.c $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
+$(eval $(call test_schema,test-wow-game,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_game$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_game.c $(WOW_TEST_DIR)/test_wow_water.c $(WOW_TEST_DIR)/test_wow_emote.c $(WOW_TEST_DIR)/test_wow_taxi.c $(WOW_TEST_DIR)/test_wow_exploration.c $(WOW_FEATURE_SRCS) $(WOW_DIR)/game/g_ui.c $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 $(eval $(call test_schema,test-wow-entities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_entities$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_entities.c $(WOW_FEATURE_SRCS) $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 $(eval $(call test_schema,test-wow-menu,$(LUA_LIB),$(WOW_MENU_TEST_CFLAGS),$(BIN_DIR)/test_wow_ui$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_ui.c $(WOW_DIR)/menu/menu_main.c $(WOW_DIR)/menu/menu_lua.c $(WOW_DIR)/menu/menu_dbc.c $(WOW_DIR)/menu/menu_loading.c $(WOW_DIR)/menu/menu_xml.c common/mpq.c,-lshared -llua -lm -lz,,test-wow-assets))
-$(eval $(call test_schema,test-wow-wmo,,$(WOW_WMO_TEST_CFLAGS),$(BIN_DIR)/test_wow_wmo$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_wmo.c $(call CSRC,shared),-lm,,test-wow-wmo-assets))
+$(eval $(call test_schema,test-wow-wmo,,$(WOW_WMO_TEST_CFLAGS),$(BIN_DIR)/test_wow_wmo$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_wmo.c $(WOW_TEST_DIR)/test_wow_liquid.c $(WOW_TEST_DIR)/test_wow_liquid_mesh.c $(WOW_LIQUID_SRC) $(call CSRC,shared),-lm,,test-wow-wmo-assets))
 $(eval $(call test_schema,test-wow-hud-xml,$(LUA_LIB),$(WOW_MENU_TEST_CFLAGS),$(BIN_DIR)/test_wow_hud_xml$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_hud_xml.c $(WOW_DIR)/menu/menu_main.c $(WOW_DIR)/menu/menu_lua.c $(WOW_DIR)/menu/menu_dbc.c $(WOW_DIR)/menu/menu_loading.c $(WOW_DIR)/menu/menu_xml.c common/mpq.c,-lshared -llua -lm -lz,,test-wow-assets))
 
 $(eval $(call test_fixture_schema,test-wow-assets,$(WOW_TEST_MPQ),$(WOW_TEST_SRC_DIR),$(addprefix $(BIN_DIR)/,$(addsuffix $(EXE_EXT),blpgen mpqtool)),games/world-of-warcraft/game.mk Makefile))
@@ -243,7 +244,10 @@ $(WOW_ENGINE_TEST_MPQ): | $(TESTS_DIR)
 	@$(BIN_DIR)/m2gen$(EXE_EXT) $(WOW_ENGINE_MODEL_M2) \
 		Stand=0:0:1000 \
 		Death=1:1000:2600 \
-		Attack1H=17:2600:3600
+		Attack1H=17:2600:3600 \
+		SwimIdle=41:3600:4100 \
+		Swim=42:4100:4700 \
+		Gesture=67:4700:5050
 	@echo "[test-wow-engine-assets] packing test-wow-engine.mpq"
 	@set --; \
 	for f in $$(find $(WOW_ENGINE_TEST_DIR) -type f ! -name '*.mpq' | sort); do \

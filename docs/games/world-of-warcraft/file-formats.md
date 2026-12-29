@@ -38,7 +38,7 @@ Implementation notes:
 | `WDL` | Low-resolution terrain used for far terrain/world map style data. | Coarse map height data; useful for distant terrain planning. | [wowdev WDL](https://wowdev.wiki/WDL), [warcraft-rs WDL support](https://github.com/wowemulation-dev/warcraft-rs). |
 | `WLW` / liquids | Water and liquid data. Classic/TBC liquids are often in `MCLQ`; Wrath-era data moves toward `MH2O`. | Liquid type, flags, heights, UV/depth data depending on era. | [wowdev ADT liquid notes](https://wowdev.wiki/ADT), [wow_adt MCLQ docs](https://docs.rs/wow-adt/latest/wow_adt/chunks/mcnk/mclq/). |
 
-`openwow` currently implements the WDT-to-ADT path, `MCNK` terrain chunks, `MCVT` heights, `MCLY` layers, `MCAL` alpha maps, doodad placement, and WMO placement enough for outdoor terrain experiments. Water/liquid rendering is still a future pass.
+`openwow` currently implements the WDT-to-ADT path, `MCNK` terrain chunks, `MCVT` heights, `MCLY` layers, `MCAL` alpha maps, doodad placement, and WMO placement enough for outdoor terrain experiments. The [terrain water path](terrain-and-world-rendering.md#water) reads MCLQ and Wrath MH2O for surface rendering and swimming.
 
 ## World Map Objects
 

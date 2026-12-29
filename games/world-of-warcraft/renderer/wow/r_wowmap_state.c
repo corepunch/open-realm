@@ -1,4 +1,5 @@
 #include "r_wowmap.h"
+#include "renderer/m2/r_dbc.h"
 #include <ctype.h>
 
 wowMap_t wow_world;
@@ -99,6 +100,7 @@ uint16_t Wow_Read16(uint8_t const *p) {
 
 void Wow_FreeChunks(void) {
     wowAdtChunk_t *chunk = wow_world.chunks;
+    wowLiquidChunk_t *liquid = wow_world.liquids;
     while (chunk) {
         wowAdtChunk_t *next = chunk->next;
         R_ReleaseVertexArrayObject(chunk->buffer);
@@ -110,6 +112,13 @@ void Wow_FreeChunks(void) {
         chunk = next;
     }
     wow_world.chunks = NULL;
+    while (liquid) {
+        wowLiquidChunk_t *next = liquid->next;
+        R_ReleaseVertexArrayObject(liquid->buffer);
+        ri.MemFree(liquid);
+        liquid = next;
+    }
+    wow_world.liquids = NULL;
     memset(wow_world.height_chunks, 0, sizeof(wow_world.height_chunks));
     wow_world.num_grass_chunks = 0;
     wow_world.num_grass_vertices = 0;
@@ -223,6 +232,7 @@ void Wow_ClearLoadedAdts(void) {
 }
 
 void Wow_FreeWorld(void) {
+    Stb_DbcCacheFree(&wow_world.liquid_types, &m2_dbc_io);
     wowM2BoundsCache_t *bounds;
     wowDoodadModel_t *doodad_model;
 

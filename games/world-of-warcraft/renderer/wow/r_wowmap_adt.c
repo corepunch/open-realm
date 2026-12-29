@@ -1,5 +1,53 @@
 #include "r_wowmap.h"
 #include "common/stb_dbc.h"
+#include "renderer/m2/r_dbc.h"
+#include "r_wowmap_liquid.h"
+
+/* Transient mesh accumulator for a single ADT during the terrain window rebuild. */
+typedef struct {
+    uint32_t tile_x, tile_y;
+    vertex_t *vertices;
+    uint32_t count, capacity;
+    box3_t bounds;
+    bool failed, missing_terrain;
+} wowLiquidLoad_t;
+
+/* Join a decoded layer to its MCNK origin before combining the tile draw. */
+static void Wow_LoadLiquidLayer(void *opaque, uint32_t index, wowLiquid_t const *liquid) {
+    wowLiquidLoad_t *load = opaque;
+    uint32_t chunk_x = index % 16, chunk_y = index / 16;
+    uint32_t atlas_x = (load->tile_x - wow_world.alpha_origin_x) * 16 + chunk_x;
+    uint32_t atlas_y = (load->tile_y - wow_world.alpha_origin_y) * 16 + chunk_y;
+    wowAdtChunk_t *terrain;
+    vec3_t points[8 * 8 * 6];
+    wowLiquidBuild_t build;
+    color32_t color = liquid->kind == WOW_LIQUID_OCEAN
+        ? (color32_t){ .r = 30, .g = 55, .b = 100, .a = 150 }
+        : (color32_t){ .r = 24, .g = 48, .b = 82, .a = 135 };
+
+    if (load->failed) return;
+    if (atlas_x >= WOW_HEIGHT_ATLAS_CHUNKS || atlas_y >= WOW_HEIGHT_ATLAS_CHUNKS) { load->missing_terrain = true; return; }
+    terrain = wow_world.height_chunks[atlas_y][atlas_x];
+    if (!liquid->mask) return;
+    if (!terrain) { load->missing_terrain = true; return; }
+    build = (wowLiquidBuild_t){ terrain->position.x, terrain->position.y, WOW_ADT_UNIT_SIZE, points, 0 };
+    Wow_BuildLiquidPoints(liquid, &build);
+    if (!build.count) return;
+    if (load->count + build.count > load->capacity) {
+        uint32_t capacity = load->capacity ? load->capacity * 2 : 384;
+        vertex_t *vertices;
+        while (capacity < load->count + build.count) capacity *= 2;
+        vertices = ri.MemAlloc((size_t)capacity * sizeof(*vertices));
+        if (!vertices) { fprintf(stderr, "WoW ADT liquid: vertex allocation failed\n"); load->failed = true; return; }
+        if (load->vertices) { memcpy(vertices, load->vertices, (size_t)load->count * sizeof(*vertices)); ri.MemFree(load->vertices); }
+        load->vertices = vertices; load->capacity = capacity;
+    }
+    for (uint32_t i = 0; i < build.count; i++) {
+        vertex_t *v = &load->vertices[load->count++];
+        *v = Wow_Vertex(points[i].x, points[i].y, points[i].z, 0.0f, 0.0f, color);
+        Wow_AddBoundsPoint(&load->bounds, &v->position);
+    }
+}
 
 void Wow_LoadAdt(uint8_t const *data, uint32_t size, uint32_t tile_x, uint32_t tile_y) {
     uint32_t offset = 0;
@@ -138,11 +186,7 @@ void Wow_LoadAdt(uint8_t const *data, uint32_t size, uint32_t tile_x, uint32_t t
                        MDDF/MODF directly; required later for per-chunk visibility culling. */
                 } else if (*(uint32_t const *)subtag == ID_ESCM) {
                     /* MCSE: ambient sound emitter placement records. Audio system only. */
-                } else if (*(uint32_t const *)subtag == ID_QLCM) {
-                    /* MCLQ: legacy inline liquid chunk (Vanilla / TBC). Contains water/lava/slime
-                       geometry as a 9×9 vertex grid with type flags. Superseded by MH2O in WotLK;
-                       needs its own liquid rendering pass to display Vanilla/TBC water. */
-                } else if (!is_mcnr) {
+                } else if (!is_mcnr && *(uint32_t const *)subtag != ID_QLCM) {
                     fprintf(stderr, "WoW: unknown MCNK subchunk '%.4s' (%u bytes)\n", (char const *)subtag, sub_size);
                 }
                 sub += sub_size;
@@ -176,9 +220,7 @@ void Wow_LoadAdt(uint8_t const *data, uint32_t size, uint32_t tile_x, uint32_t t
             /* MCIN: 256-entry {offset, size} index into the 16×16 MCNK grid. Sequential
                scanning finds MCNK tags directly; no action needed. */
         } else if (*(uint32_t const *)tag == ID_O2HM) {
-            /* MH2O: WotLK liquid layer data (water, lava, slime). Replaces per-chunk MCLQ.
-               Complex format with per-cell depth, UV arrays and render flags; needs its
-               own liquid rendering pass to display WotLK+ water. */
+            /* Wow_VisitAdtLiquids resolves both liquid formats after all MCNKs are resident. */
         } else if (*(uint32_t const *)tag == ID_OBMF) {
             /* MFBO: two 3×3 height planes defining the min/max flyable altitude per tile
                quadrant. Flight-path clipping only; not relevant to terrain rendering. */
@@ -217,6 +259,23 @@ void Wow_LoadAdt(uint8_t const *data, uint32_t size, uint32_t tile_x, uint32_t t
     SAFE_DELETE(object_vertices, ri.MemFree);
 
     Wow_FreeStringList(textures, num_textures);
+    wowLiquidLoad_t liquid_load = { .tile_x = tile_x, .tile_y = tile_y, .bounds = Wow_EmptyBounds() };
+    wowLiquidSource_t liquid_source = { .data = data, .size = size, .types = &wow_world.liquid_types, .io = &m2_dbc_io };
+    if (!Wow_VisitAdtLiquids(&liquid_source, Wow_LoadLiquidLayer, &liquid_load))
+        fprintf(stderr, "WoW ADT liquid: failed to decode tile %u,%u\n", (unsigned)tile_x, (unsigned)tile_y);
+    if (liquid_load.missing_terrain)
+        fprintf(stderr, "WoW ADT liquid: missing terrain height chunks for tile %u,%u\n", (unsigned)tile_x, (unsigned)tile_y);
+    if (liquid_load.count && !liquid_load.failed) {
+        wowLiquidChunk_t *chunk = ri.MemAlloc(sizeof(*chunk));
+        if (chunk) {
+            chunk->buffer = R_MakeVertexArrayObject(liquid_load.vertices, liquid_load.count);
+            if (chunk->buffer) {
+                chunk->num_vertices = liquid_load.count; chunk->bounds = liquid_load.bounds;
+                chunk->next = wow_world.liquids; wow_world.liquids = chunk;
+            } else { fprintf(stderr, "WoW ADT liquid: vertex buffer creation failed\n"); ri.MemFree(chunk); }
+        } else fprintf(stderr, "WoW ADT liquid: chunk allocation failed\n");
+    }
+    SAFE_DELETE(liquid_load.vertices, ri.MemFree);
     wow_world.num_adts++;
 }
 

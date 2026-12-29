@@ -16,7 +16,7 @@ static void *M2_DbcRead(cstring_t filename, uint32_t *size) {
 static void M2_DbcFree(void *p) { ri.FS_FreeFile(p); }
 static void *M2_DbcAlloc(size_t n) { return ri.MemAlloc((long)n); }
 static void M2_DbcDealloc(void *p) { ri.MemFree(p); }
-static stbDbcIO_t const m2_dbc_io = { M2_DbcRead, M2_DbcFree, M2_DbcAlloc, M2_DbcDealloc };
+stbDbcIO_t const m2_dbc_io = { M2_DbcRead, M2_DbcFree, M2_DbcAlloc, M2_DbcDealloc };
 
 enum {
     M2_SLOT_NONE, M2_SLOT_HEAD, M2_SLOT_SHOULDERS, M2_SLOT_CHEST, M2_SLOT_SHIRT, M2_SLOT_BELT,

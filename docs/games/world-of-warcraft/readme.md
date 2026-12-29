@@ -6,6 +6,8 @@ The `openwow` executable loads a WoW-specific game, menu and renderer. It uses t
 
 | Input | Use |
 | --- | --- |
+| **W A S D** | Wade through shallow water and swim automatically in [deep water](terrain-and-world-rendering.md#water). |
+| `cmd emote wave` | Play a [character gesture](dbc-reference.md#character-gestures). Use `cmd emote dance` for a loop and `cmd emote stop` to end it. |
 | **M** | Browse the current zone, explore subzones and locate landmarks or tracked objectives. [World map](world-map.md) |
 | **L** | Inspect, track or abandon a quest. Return to the giver to claim eligible rewards. [Quest journal](quest-ui.md) |
 | **B** | Inspect the backpack, move or split stacks, and use consumables. [Backpack](backpack.md) |
@@ -49,6 +51,8 @@ This target expects locally supplied World of Warcraft client data. Original ass
 What the World of Warcraft target currently knows how to load and render.
 
 ### Documents
+
+- [Gameplay coverage and reference history](gameplay-features.md) tracks implemented systems and remaining gaps.
 
 - [Data Loading](data-loading.md): MPQ data layout, WDT/ADT map entry, DBC helpers, and tool commands.
 - [DBC Reference](dbc-reference.md): WDBC binary format, packed appearance/equipment values, and per-table field layouts for character/creature/UI DBCs.

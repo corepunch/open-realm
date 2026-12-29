@@ -5,6 +5,7 @@
 #include "common/wow_coords.h"
 #include "common/ui_constants.h"
 #include "common/wow_chunks.h"
+#include "common/wow_liquid.h"
 #include <strings.h>
 #include <stdlib.h>
 #include <float.h>
@@ -28,6 +29,7 @@
 #define WOW_MINIMAP_WORLD_RADIUS 160.0f
 #define WOW_MINIMAP_HASH_LENGTH 32
 #define WOW_WMO_MODEL_BATCH_DIVISOR 2
+#define WOW_TERRAIN_LIQUID 5 // shader mode after the five supported WMO material modes, used by terrain water
 #define WOW_DOODAD_BUCKET_SIZE 128.0f
 #define WOW_DOODAD_BUCKETS 272
 #define WOW_WORLD_COORD_OFFSET (32.0f * WOW_ADT_SIZE)
@@ -277,11 +279,21 @@ typedef struct wowAdtChunk_s {
     struct wowAdtChunk_s *next;
 } wowAdtChunk_t;
 
+/* One static translucent batch per wet ADT, freed with its terrain window. */
+typedef struct wowLiquidChunk_s {
+    buffer_t *buffer;
+    uint32_t num_vertices;
+    box3_t bounds;
+    struct wowLiquidChunk_s *next;
+} wowLiquidChunk_t;
+
 typedef struct wowMap_s {
     wowWdtTile_t tiles[WOW_WDT_TILES][WOW_WDT_TILES];
     wowAdtChunk_t *chunks;
+    wowLiquidChunk_t *liquids;
     wowAdtChunk_t *height_chunks[WOW_HEIGHT_ATLAS_CHUNKS][WOW_HEIGHT_ATLAS_CHUNKS];
     wowTextureCache_t *textures;
+    stbDbcCache_t liquid_types;
     wowM2BoundsCache_t *m2_bounds;
     wowDoodadModel_t *doodad_models;
     wowDoodadInstance_t *doodads;
@@ -429,6 +441,7 @@ typedef struct wowTerrainState_s {
     vec3_t wmoAmbient;
     vec3_t wmoLightAdd;
     int wmoBlendMode;
+    float liquidPhase;
     vec2_t alphaOrigin;
     float alphaAtlasChunks;
     bool fogEnable;
@@ -567,7 +580,7 @@ void Wow_ComputeMoltContribution(wowWmoModel_t const *model, mat4_t const *matri
 void Wow_WmoDoodadLocalMatrix(wowWmoDoodadDef_t const *def, mat4_t *out);
 void Wow_QueueWmoDoodads(wowWmoInstance_t const *wmo);
 bool Wow_EntityInView(renderEntity_t const *entity);
-bool Wow_TerrainChunkInRange(wowAdtChunk_t const *chunk);
+bool Wow_TerrainInRange(box3_t const *bounds);
 bool Wow_WmoGroupInView(wowWmoGroup_t const *group, mat4_t const *matrix);
 bool Wow_WmoContainsPoint(wowWmoModel_t const *model, mat4_t const *matrix, vec3_t point);
 void Wow_BindWorldTexture(texture_t const *texture, uint32_t unit, texture_t const *bound[5], uint32_t *binds);

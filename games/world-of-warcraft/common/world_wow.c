@@ -1,6 +1,7 @@
 #include "common/common.h"
 #include "common/ui_constants.h"
 #include "common/stb_dbc.h"
+#include "common/wow_liquid.h"
 #include "wow_chunks.h"
 #include "wow_coords.h"
 #include "wow_view.h"
@@ -120,6 +121,8 @@ typedef struct {
     uint32_t area_id;
     vec3_t position;
     float   heights[CM_WOW_MCVT_COUNT];
+    wowLiquid_t *liquids;
+    uint16_t liquid_count, liquid_capacity;
 } cmWowChunkHeight_t;
 
 typedef struct {
@@ -146,16 +149,67 @@ static char                 cm_wow_map_name[128]      = { 0 };
 static cmWowAdtHeightCache_t cm_wow_height_cache[CM_WOW_HEIGHT_CACHE_TILES];
 static uint32_t                 cm_wow_height_cache_stamp;
 static cmWowWmoModel_t       *cm_wow_wmo_models;
+static stbDbcCache_t cm_wow_liquid_types;
 
-static void CM_WowFreeWmos(void) {
+static void CM_WowFreeAdtLiquids(cmWowAdtHeightCache_t *cache) {
+    if (!cache) return;
+    FOR_LOOP(row, 16) FOR_LOOP(col, 16) {
+        SAFE_DELETE(cache->chunks[row][col].liquids, MemFree);
+        cache->chunks[row][col].liquid_count = 0;
+        cache->chunks[row][col].liquid_capacity = 0;
+    }
+}
+
+static void CM_WowCollectLiquid(void *ctx, uint32_t index, wowLiquid_t const *liquid) {
+    cmWowAdtHeightCache_t *cache = ctx;
+    cmWowChunkHeight_t *chunk;
+    wowLiquid_t *layers;
+    uint16_t capacity;
+    if (!cache || !liquid || index >= 256) return;
+    chunk = &cache->chunks[index / 16][index % 16];
+    if (chunk->liquid_count == chunk->liquid_capacity) {
+        if (chunk->liquid_capacity > UINT16_MAX / 2) {
+            fprintf(stderr, "CM WoW: too many liquid layers for tile %d,%d chunk %u\n",
+                    cache->tile_x, cache->tile_y, (unsigned)index);
+            return;
+        }
+        capacity = chunk->liquid_capacity ? (uint16_t)(chunk->liquid_capacity * 2) : 1;
+        layers = MemAlloc(capacity * sizeof(*layers));
+        if (!layers) {
+            fprintf(stderr, "CM WoW: unable to retain liquid layer for tile %d,%d chunk %u\n",
+                    cache->tile_x, cache->tile_y, (unsigned)index);
+            return;
+        }
+        if (chunk->liquid_count)
+            memcpy(layers, chunk->liquids, chunk->liquid_count * sizeof(*layers));
+        SAFE_DELETE(chunk->liquids, MemFree);
+        chunk->liquids = layers;
+        chunk->liquid_capacity = capacity;
+    }
+    chunk->liquids[chunk->liquid_count++] = *liquid;
+}
+
+static void CM_WowFreeAdtWmos(cmWowAdtHeightCache_t *cache) {
+    cmWowWmoInstance_t *instance = cache ? cache->wmos : NULL;
+    while (instance) {
+        cmWowWmoInstance_t *next = instance->next;
+        MemFree(instance); instance = next;
+    }
+    if (cache) cache->wmos = NULL;
+}
+
+/* Collision tiles and their lazy database belong to one map and one allocator. */
+void CM_WowClearTerrain(void) {
     cmWowWmoModel_t *model = cm_wow_wmo_models;
     FOR_LOOP(i, CM_WOW_HEIGHT_CACHE_TILES) {
-        cmWowWmoInstance_t *instance = cm_wow_height_cache[i].wmos;
-        while (instance) {
-            cmWowWmoInstance_t *next = instance->next;
-            MemFree(instance); instance = next;
-        }
+        cmWowAdtHeightCache_t *tile = &cm_wow_height_cache[i];
+        if (!tile->loaded) continue;
+        CM_WowFreeAdtWmos(tile);
+        CM_WowFreeAdtLiquids(tile);
+        tile->loaded = false;
     }
+    Stb_DbcCacheFree(&cm_wow_liquid_types, &g_dbc_io);
+    cm_wow_height_cache_stamp = 0;
     while (model) {
         cmWowWmoModel_t *next = model->next;
         SAFE_DELETE(model->triangles, MemFree);
@@ -229,9 +283,7 @@ static void CM_WowSetMapPath(cstring_t mapFilename) {
     cstring_t base;
     size_t dir_len, name_len;
 
-    CM_WowFreeWmos();
-    memset(cm_wow_height_cache, 0, sizeof(cm_wow_height_cache));
-    cm_wow_height_cache_stamp = 0;
+    CM_WowClearTerrain();
     cm_wow_map_dir[0]  = '\0';
     cm_wow_map_name[0] = '\0';
 
@@ -472,15 +524,6 @@ static cstring_t CM_WowStringAt(cstring_t blob, uint32_t size, uint32_t offset) 
     return blob && offset < size && memchr(blob + offset, '\0', size - offset) ? blob + offset : NULL;
 }
 
-static void CM_WowFreeAdtWmos(cmWowAdtHeightCache_t *cache) {
-    cmWowWmoInstance_t *instance = cache ? cache->wmos : NULL;
-    while (instance) {
-        cmWowWmoInstance_t *next = instance->next;
-        MemFree(instance); instance = next;
-    }
-    if (cache) cache->wmos = NULL;
-}
-
 /* Cache only lightweight MODF instances; collision geometry remains lazy until a query enters its authored bounds. */
 static void CM_WowLoadAdtWmos(cmWowAdtHeightCache_t *cache, uint8_t const *data, uint32_t size) {
     cstring_t names = NULL;
@@ -535,6 +578,7 @@ static void CM_WowLoadAdtHeights(int tile_x, int tile_y) {
     if (!cache)
         cache = oldest;
     CM_WowFreeAdtWmos(cache);
+    CM_WowFreeAdtLiquids(cache);
     memset(cache, 0, sizeof(*cache));
     cache->loaded = true;
     cache->tile_x = tile_x;
@@ -593,6 +637,11 @@ static void CM_WowLoadAdtHeights(int tile_x, int tile_y) {
         offset += chunk_size;
     }
     CM_WowLoadAdtWmos(cache, data, size);
+    wowLiquidSource_t liquid_source = {
+        .data = data, .size = size, .types = &cm_wow_liquid_types, .io = &g_dbc_io,
+    };
+    if (!Wow_VisitAdtLiquids(&liquid_source, CM_WowCollectLiquid, cache))
+        fprintf(stderr, "CM WoW: unable to parse liquid data in %s\n", path);
     FS_FreeFile(data);
 }
 
@@ -688,9 +737,9 @@ bool CM_WowTestWallRay(bool wall) {
 #endif
 
 /* Select the highest authored surface reachable by a small upward step, just like a ground trace. */
-float CM_WowFloorHeight(float sx, float sy, float ref_z, float step_up) {
+static float CM_WowTraceFloor(vec3_t start_pos, float best) {
     cmWowAdtHeightCache_t *cache = NULL;
-    float best = CM_GetHeightAtPoint(sx, sy), top = ref_z + MAX(step_up, 0.0f);
+    float sx = start_pos.x, sy = start_pos.y, top = start_pos.z;
     int tile_x = Wow_TileIndex(sy), tile_y = Wow_TileIndex(sx);
     if (tile_x < 0 || tile_x >= 64 || tile_y < 0 || tile_y >= 64) return best;
     CM_WowLoadAdtHeights(tile_x, tile_y);
@@ -745,6 +794,10 @@ float CM_WowFloorHeight(float sx, float sy, float ref_z, float step_up) {
         }
     }
     return best;
+}
+
+float CM_WowFloorHeight(float sx, float sy, float ref_z, float step_up) {
+    return CM_WowTraceFloor((vec3_t){sx, sy, ref_z + MAX(step_up, 0.0f)}, CM_GetHeightAtPoint(sx, sy));
 }
 
 /* Test one player-height ray against authored WMO walls, using BSP or the existing fallback grid. */
@@ -855,57 +908,57 @@ static bool CM_WowHeightInCell(float const *heights, int row, int col, float fx,
            CM_WowBarycentricHeight(fx, fy, 0.5f, 0.5f, h_c,  1.0f, 0.0f, h_bl, 1.0f, 1.0f, h_br, height);
 }
 
-static bool CM_WowTerrainSample(float sx, float sy, float *height, uint32_t *area) {
-    cmWowAdtHeightCache_t *cache = NULL;
-    int tile_x = Wow_TileIndex(sy);
-    int tile_y = Wow_TileIndex(sx);
+/* A single cell locator serves area, ground, and liquid queries. Coordinates
+ * within a cell follow the row (-X) and column (-Y) convention used by MCVT. */
+typedef struct {
+    cmWowChunkHeight_t const *chunk;
+    int row, col;
+    float u, v;
+} cmWowCell_t;
 
-    if (tile_x < 0 || tile_x >= 64 || tile_y < 0 || tile_y >= 64)
-        return false;
-    FOR_LOOP(i, CM_WOW_HEIGHT_CACHE_TILES)
-        if (cm_wow_height_cache[i].loaded && cm_wow_height_cache[i].tile_x == tile_x && cm_wow_height_cache[i].tile_y == tile_y) {
-            cache = &cm_wow_height_cache[i];
-            break;
-        }
-    if (!cache)
-        CM_WowLoadAdtHeights(tile_x, tile_y);
-    FOR_LOOP(i, CM_WOW_HEIGHT_CACHE_TILES)
-        if (cm_wow_height_cache[i].loaded && cm_wow_height_cache[i].tile_x == tile_x && cm_wow_height_cache[i].tile_y == tile_y) {
-            cache = &cm_wow_height_cache[i];
-            break;
-        }
-    if (!cache || !cache->valid)
-        return false;
-    cache->use_stamp = ++cm_wow_height_cache_stamp;
-
-    FOR_LOOP(row, 16) {
-        FOR_LOOP(col, 16) {
+static bool CM_WowFindCell(float sx, float sy, cmWowCell_t *cell) {
+    int tx = Wow_TileIndex(sy), ty = Wow_TileIndex(sx);
+    if (tx < 0 || tx >= 64 || ty < 0 || ty >= 64) return false;
+    CM_WowLoadAdtHeights(tx, ty);
+    FOR_LOOP(i, CM_WOW_HEIGHT_CACHE_TILES) {
+        cmWowAdtHeightCache_t const *cache = cm_wow_height_cache + i;
+        if (!cache->loaded || cache->tile_x != tx || cache->tile_y != ty) continue;
+        if (!cache->valid) return false;
+        FOR_LOOP(row, 16) FOR_LOOP(col, 16) {
             cmWowChunkHeight_t const *ch = &cache->chunks[row][col];
-            float local_row, local_col, cell_height;
-            int   cell_row, cell_col;
-
-            if (!ch->has_heights ||
-                sx > ch->position.x + 0.001f ||
-                sx < ch->position.x - 8.0f * CM_WOW_ADT_UNIT_SIZE - 0.001f ||
-                sy > ch->position.y + 0.001f ||
-                sy < ch->position.y - 8.0f * CM_WOW_ADT_UNIT_SIZE - 0.001f)
-                continue;
-
-            local_row = (ch->position.x - sx) / CM_WOW_ADT_UNIT_SIZE;
-            local_col = (ch->position.y - sy) / CM_WOW_ADT_UNIT_SIZE;
-            cell_row  = (int)floorf(MIN(local_row, 7.9999f));
-            cell_col  = (int)floorf(MIN(local_col, 7.9999f));
-            if (cell_row < 0 || cell_row >= 8 || cell_col < 0 || cell_col >= 8)
-                continue;
-            if (area) *area = ch->area_id;
-            if (!height) return true;
-            if (CM_WowHeightInCell(ch->heights, cell_row, cell_col, local_row - cell_row, local_col - cell_col, &cell_height)) {
-                *height = ch->position.z + cell_height;
-                return true;
-            }
+            if (!ch->has_heights) continue;
+            float dx = ch->position.x - sx, dy = ch->position.y - sy;
+            if (dx < -0.001f || dx > 8 * CM_WOW_ADT_UNIT_SIZE + 0.001f ||
+                dy < -0.001f || dy > 8 * CM_WOW_ADT_UNIT_SIZE + 0.001f) continue;
+            float r = MIN(MAX(dx / CM_WOW_ADT_UNIT_SIZE, 0.0f), 8.0f);
+            float c = MIN(MAX(dy / CM_WOW_ADT_UNIT_SIZE, 0.0f), 8.0f);
+            cell->chunk = ch;
+            cell->row = MIN((int)r, 7);
+            cell->col = MIN((int)c, 7);
+            cell->u = r - cell->row;
+            cell->v = c - cell->col;
+            return true;
         }
+        break;
     }
     return false;
+}
+
+/* The liquid grid has no diamond center. Interpolate the same two triangles
+ * as the mesh and keep the highest visible layer above the terrain. */
+static float CM_WowSurface(cmWowCell_t const *cell, float ground) {
+    int r = cell->row, c = cell->col;
+    float u = cell->u, v = cell->v;
+    uint64_t bit = UINT64_C(1) << (r * 8 + c);
+    FOR_LOOP(i, cell->chunk->liquid_count) {
+        wowLiquid_t const *layer = &cell->chunk->liquids[i];
+        if (!(layer->mask & bit)) continue;
+        float const (*z)[9] = layer->z;
+        float h = z[r][c] * (1 - MAX(u, v)) + z[r+1][c+1] * MIN(u, v);
+        h += u > v ? z[r+1][c] * (u - v) : z[r][c+1] * (v - u);
+        ground = MAX(ground, h);
+    }
+    return ground;
 }
 
 static bool CM_WowFindMapId(cstring_t map_name, uint32_t *map_id) {
@@ -1084,27 +1137,51 @@ bool CM_LoadMapFormat(cstring_t mapFilename, cmLoadYield_t yield) {
 }
 
 uint32_t CM_WowAreaAtPoint(float sx, float sy) {
-    uint32_t area = 0;
-    CM_WowTerrainSample(sx, sy, NULL, &area);
-    return area;
+    cmWowCell_t cell;
+    return CM_WowFindCell(sx, sy, &cell) ? cell.chunk->area_id : 0;
 }
 
-float CM_GetHeightAtPoint(float sx, float sy) {
-    float terrain_height;
-    if (CM_WowTerrainSample(sx, sy, &terrain_height, NULL))
-        return terrain_height;
+/* A dry point always returns terrain. Never infer water from a missing tile
+ * or from the spawn height used while no collision data is resident. */
+static float CM_WowTerrainSample(float sx, float sy, float *water) {
+    cmWowCell_t cell;
+    float height;
+    if (CM_WowFindCell(sx, sy, &cell) &&
+        CM_WowHeightInCell(cell.chunk->heights, cell.row, cell.col, cell.u, cell.v, &height)) {
+        height += cell.chunk->position.z;
+        if (water) *water = CM_WowSurface(&cell, height);
+        return height;
+    }
+    height = cm_wow_spawn_position.z;
     FOR_LOOP(i, MAX_PLAYERS) {
         if (world.info.players[i].used &&
             fabsf(world.info.players[i].startingPosition.x - sx) < 0.001f &&
-            fabsf(world.info.players[i].startingPosition.y - sy) < 0.001f)
-            return cm_wow_spawn_heights[i];
+            fabsf(world.info.players[i].startingPosition.y - sy) < 0.001f) {
+            height = cm_wow_spawn_heights[i];
+            break;
+        }
     }
-    return cm_wow_spawn_position.z;
+    if (water) *water = height;
+    return height;
 }
 
+float CM_GetHeightAtPoint(float sx, float sy) { return CM_WowTerrainSample(sx, sy, NULL); }
+
 float CM_GetWaterHeightAtPoint(float sx, float sy) {
-    /* This terrain backend has no separate water-surface query. */
-    return CM_GetHeightAtPoint(sx, sy);
+    float surface;
+    CM_WowTerrainSample(sx, sy, &surface);
+    return surface;
+}
+
+/* Trace reachable WMO floors above the same terrain sample, so a bridge
+ * over water remains walkable and the swimmer collides at surface height. */
+wowGround_t CM_WowGround(vec3_t pos, float step_up) {
+    wowGround_t g;
+    g.terrain = CM_WowTerrainSample(pos.x, pos.y, &g.water);
+    if (g.water > g.terrain) pos.z = MAX(pos.z, g.water);
+    pos.z += step_up;
+    g.floor = CM_WowTraceFloor(pos, g.terrain);
+    return g;
 }
 
 vec2_t CM_GetNormalizedMapPosition(float x, float y) {
