@@ -15,6 +15,8 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef BZ_TESTS
 
@@ -24,36 +26,70 @@
 #include "games/starcraft-2/game/galaxy/galaxy_host.h"
 #include "games/starcraft-2/game/sc2_techtree.h"
 
+static uint32_t test_conversation_index_count(cstring_t state_id) {
+    return state_id && !strcmp(state_id, "ConversationTest") ? 2 : 0;
+}
+
+static cstring_t test_conversation_index(cstring_t state_id, uint32_t index) {
+    static cstring_t const ids[] = { "ConversationTest|First", "ConversationTest|Second" };
+    return test_conversation_index_count(state_id) && index > 0 && index <= 2 ? ids[index - 1] : NULL;
+}
+
 /* Standalone Galaxy tests link game natives without the game-owned HUD module. */
 bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control) {
     (void)type; (void)path; (void)control; return false;
 }
 static int32_t test_dialog_next, test_dialog_control_next;
+static int32_t test_dialog_w[256], test_dialog_h[256], test_control_w[256], test_control_h[256], test_control_dialog[256];
+static float test_control_value[256];
+static float test_dialog_alpha[256];
+static int32_t test_dialog_x[256], test_dialog_y[256];
+static float test_control_fixed[256][32][3];
+static bool test_dialog_visible[256][32], test_control_visible[256][32];
+static bool test_control_enabled[256][32];
 int32_t SC2_HUD_DialogControlLastCreated(void) { return 1000 + test_dialog_control_next; }
 bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
                                       int32_t anchor, int32_t offset_x, int32_t offset_y) {
     (void)player; (void)offset_x; (void)offset_y; return control > 1000 && anchor >= 0 && anchor <= 8;
 }
-void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; }
+bool SC2_HUD_DialogControlSetPositionRelative(int32_t c,uint32_t p,int32_t a,int32_t r,int32_t ra,int32_t x,int32_t y) { (void)x;(void)y;return p<32&&a>=0&&a<=8&&r>=0&&ra>=0&&ra<=8&&c>1000&&c<=1000+test_dialog_control_next; }
+void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; memset(test_dialog_w,0,sizeof(test_dialog_w));memset(test_dialog_h,0,sizeof(test_dialog_h));memset(test_control_w,0,sizeof(test_control_w));memset(test_control_h,0,sizeof(test_control_h));memset(test_control_dialog,0,sizeof(test_control_dialog));memset(test_control_value,0,sizeof(test_control_value));memset(test_dialog_alpha,0,sizeof(test_dialog_alpha));memset(test_control_fixed,0,sizeof(test_control_fixed));memset(test_dialog_visible,0,sizeof(test_dialog_visible));memset(test_control_visible,0,sizeof(test_control_visible));memset(test_control_enabled,1,sizeof(test_control_enabled)); }
 int32_t SC2_HUD_DialogCreate(int32_t w, int32_t h, int32_t a, int32_t x, int32_t y, bool modal) {
-    (void)w; (void)h; (void)a; (void)x; (void)y; (void)modal; return ++test_dialog_next;
+    (void)a; (void)x; (void)y; (void)modal;int32_t id=++test_dialog_next;if(id<256){test_dialog_w[id]=w;test_dialog_h[id]=h;}return id;
 }
 int32_t SC2_HUD_DialogLastCreated(void) { return test_dialog_next; }
-int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { (void)d; (void)t; return 1000 + ++test_dialog_control_next; }
+int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { (void)t;int32_t id=1000+(++test_dialog_control_next);if(test_dialog_control_next<256)test_control_dialog[test_dialog_control_next]=d;return id; }
 bool SC2_HUD_DialogDestroy(int32_t d) { return d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogDestroyAll(void) { return true; }
+bool SC2_HUD_DialogSetTitle(int32_t d,cstring_t title) { return d>0&&d<=test_dialog_next&&title; }
+bool SC2_HUD_DialogGetOffset(int32_t d,bool y,int32_t *v) { if(d<=0||d>test_dialog_next||!v)return false;*v=y?test_dialog_y[d]:test_dialog_x[d];return true; }
 bool SC2_HUD_DialogControlDestroy(int32_t c) { return c > 1000 && c <= 1000 + test_dialog_control_next; }
-bool SC2_HUD_DialogSetVisible(int32_t d, uint32_t p, bool v) { (void)p; (void)v; return d > 0 && d <= test_dialog_next; }
-bool SC2_HUD_DialogControlSetVisible(int32_t c, uint32_t p, bool v) { (void)p; (void)v; return SC2_HUD_DialogControlDestroy(c); }
-bool SC2_HUD_DialogControlSetSize(int32_t c, uint32_t p, int32_t w, int32_t h) { (void)p; return w >= 0 && h >= 0 && SC2_HUD_DialogControlDestroy(c); }
+bool SC2_HUD_DialogSetVisible(int32_t d, uint32_t p, bool v) { if(d<=0||d>test_dialog_next||p>=32)return false;test_dialog_visible[d][p]=v;return true; }
+bool SC2_HUD_DialogControlSetVisible(int32_t c, uint32_t p, bool v) { int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32)return false;test_control_visible[i][p]=v;return true; }
+bool SC2_HUD_DialogControlSetSize(int32_t c, uint32_t p, int32_t w, int32_t h) { int32_t i=c-1000;(void)p;if(i<=0||i>test_dialog_control_next||w<0||h<0)return false;test_control_w[i]=w;test_control_h[i]=h;return true; }
 bool SC2_HUD_DialogControlSetText(int32_t c, uint32_t p, cstring_t s) { (void)p; return s && SC2_HUD_DialogControlDestroy(c); }
 bool SC2_HUD_DialogControlSetTooltip(int32_t c, uint32_t p, cstring_t s) { return SC2_HUD_DialogControlSetText(c,p,s); }
 bool SC2_HUD_DialogControlSetImage(int32_t c, uint32_t p, cstring_t s) { return SC2_HUD_DialogControlSetText(c,p,s); }
 bool SC2_HUD_DialogControlSetColor(int32_t c, uint32_t p, uint32_t color) { (void)p; (void)color; return SC2_HUD_DialogControlDestroy(c); }
 bool SC2_HUD_DialogControlSetWidth(int32_t c, uint32_t p, int32_t w) { return w >= 0 && SC2_HUD_DialogControlDestroy(c); }
 bool SC2_HUD_DialogControlSetHeight(int32_t c, uint32_t p, int32_t h) { return h >= 0 && SC2_HUD_DialogControlDestroy(c); }
-bool SC2_HUD_DialogSetPosition(int32_t d, int32_t a, int32_t x, int32_t y) { (void)x; (void)y; return a >= 0 && a <= 8 && d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogSetPosition(int32_t d, int32_t a, int32_t x, int32_t y) { if(a<0||a>8||d<=0||d>test_dialog_next)return false;test_dialog_x[d]=x;test_dialog_y[d]=y;return true; }
+bool SC2_HUD_DialogSetPositionRelative(int32_t d,int32_t a,int32_t r,int32_t ra,int32_t x,int32_t y) { return a>=0&&a<=8&&ra>=0&&ra<=8&&r>=0&&r<=test_dialog_next&&SC2_HUD_DialogSetPosition(d,a,x,y); }
 bool SC2_HUD_DialogSetImage(int32_t d, cstring_t s) { return d > 0 && d <= test_dialog_next && s && *s; }
 bool SC2_HUD_DialogSetImageVisible(int32_t d, bool v) { (void)v; return d > 0 && d <= test_dialog_next; }
+bool SC2_HUD_DialogSetSize(int32_t d,int32_t w,int32_t h){if(d<=0||d>test_dialog_next||w<0||h<0)return false;test_dialog_w[d]=w;test_dialog_h[d]=h;return true;}
+bool SC2_HUD_DialogSetTransparency(int32_t d,float v){if(d<=0||d>test_dialog_next||!isfinite(v)||v<0.0f||v>100.0f)return false;test_dialog_alpha[d]=1.0f-v/100.0f;return true;}
+bool SC2_HUD_DialogGetSize(int32_t d,int32_t *w,int32_t *h){if(d<=0||d>test_dialog_next||!w||!h)return false;*w=test_dialog_w[d];*h=test_dialog_h[d];return true;}
+bool SC2_HUD_DialogIsVisible(int32_t d,uint32_t p,bool *v){if(d<=0||d>test_dialog_next||p>=32||!v)return false;*v=test_dialog_visible[d][p];return true;}
+bool SC2_HUD_DialogControlGetDialog(int32_t c,int32_t *d){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||!d)return false;*d=test_control_dialog[i];return true;}
+bool SC2_HUD_DialogControlGetSize(int32_t c,uint32_t p,int32_t *w,int32_t *h){int32_t i=c-1000;(void)p;if(i<=0||i>test_dialog_control_next||!w||!h)return false;*w=test_control_w[i];*h=test_control_h[i];return true;}
+bool SC2_HUD_DialogControlIsVisible(int32_t c,uint32_t p,bool *v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32||!v)return false;*v=test_control_visible[i][p];return true;}
+bool SC2_HUD_DialogControlSetValue(int32_t c,uint32_t p,float v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32||!isfinite(v))return false;test_control_value[i]=v;return true;}
+bool SC2_HUD_DialogControlSetFixed(int32_t c,uint32_t p,int32_t prop,float v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32||prop<8||prop>10||!isfinite(v))return false;test_control_fixed[i][p][prop-8]=v;return true;}
+bool SC2_HUD_DialogControlGetFixed(int32_t c,uint32_t p,int32_t prop,float *v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32||prop<8||prop>10||!v)return false;*v=test_control_fixed[i][p][prop-8];return true;}
+bool SC2_HUD_DialogControlFadeTransparency(int32_t c,uint32_t p,float d,float v){int32_t i=c-1000;return i>0&&i<=test_dialog_control_next&&p<32&&isfinite(d)&&d>=0&&isfinite(v)&&v>=0&&v<=100;}
+bool SC2_HUD_DialogControlSetEnabled(int32_t c,uint32_t p,bool v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32)return false;test_control_enabled[i][p]=v;return true;}
+bool SC2_HUD_DialogControlIsEnabled(int32_t c,uint32_t p,bool *v){int32_t i=c-1000;if(i<=0||i>test_dialog_control_next||p>=32||!v)return false;*v=test_control_enabled[i][p];return true;}
 
 #define BZ_GAL_INDEX_TEST_DECLS 5000 // declarations; exceeds VM bucket count; used to exercise collision chains
 
@@ -302,9 +338,17 @@ static jassModule_t gal_test_natives[] = {
     { NULL, NULL },
 };
 
+static jass_t *gal_nested_vm;
+static uint32_t gal_emit_nested(jass_t *j) {
+    (void)j;
+    sc2GalaxyEvent_t event = { .player = 3 };
+    galaxy_emit_event(gal_nested_vm, SC2_GALAXY_EVENT_LOAD_GAME_DONE, &event);
+    return 0;
+}
 static jassModule_t gal_assert_natives[] = {
     { "TestFail", gal_TestFail },
     { "NoValue", gal_void },
+    { "TestEmitNested", gal_emit_nested },
     { NULL, NULL },
 };
 
@@ -358,6 +402,8 @@ static int gal_run_mode(gal_state_t *s, char const *src, JASSMODE mode) {
 }
 
 static int gal_run(gal_state_t *s, char const *src) { return gal_run_mode(s, src, JASS_MODE_GALAXY); }
+
+#include "test_galaxy_bits.h"
 
 /* Parse-only: load but don't call main(). */
 static int gal_parse_mode(gal_state_t *s, char const *src, JASSMODE mode) {
@@ -1420,21 +1466,53 @@ TEST(galaxy, vm_dialog_native_family) {
         "native void TestFail(string msg); void main() {"
         "int d = DialogCreate(320, 180, 4, 0, 0, false);"
         "if (d == 0 || DialogLastCreated() != d) { TestFail(\"dialog identity\"); }"
-        "DialogSetPosition(d, 4, 8, 12); DialogSetVisible(d, PlayerGroupAll(), true);"
+        "int peer = DialogCreate(40, 20, 4, 0, 0, false);"
+        "DialogSetSize(d, 300, 160); DialogSetTransparency(d, 0.0); DialogSetTransparency(d, 50.0); DialogSetTransparency(d, 100.0); DialogSetTransparency(d, 25.0);"
+        "if (DialogGetWidth(d) != 300 || DialogGetHeight(d) != 160) { TestFail(\"dialog size\"); }"
+        "DialogSetPosition(d, 4, 8, 12); DialogSetPositionRelative(d, 0, peer, 8, 7, 9);"
+        "if (DialogGetOffsetX(d) != 7 || DialogGetOffsetY(d) != 9) { TestFail(\"dialog offsets\"); }"
+        "DialogSetTitle(d, StringToText(\"Layout probe\")); DialogSetVisible(d, PlayerGroupAll(), true);"
+        "if (!DialogIsVisible(d, 0)) { TestFail(\"dialog visibility query\"); }"
         "int c = DialogControlCreate(d, 1);"
         "if (c == 0 || DialogControlLastCreated() != c) { TestFail(\"control identity\"); }"
         "DialogControlSetSize(c, PlayerGroupAll(), 120, 24);"
         "DialogControlSetPosition(c, PlayerGroupAll(), 4, 0, 0);"
+        "DialogControlSetPositionRelative(c, PlayerGroupAll(), 0, peer, 8, 2, 3);"
         "DialogControlSetVisible(c, PlayerGroupAll(), true);"
+        "DialogControlSetEnabled(c, PlayerGroupAll(), false); if (DialogControlIsEnabled(c, 0)) { TestFail(\"control enabled state\"); }"
+        "if (DialogControlGetDialog(c) != d || DialogControlGetWidth(c, 0) != 120 || DialogControlGetHeight(c, 0) != 24 || !DialogControlIsVisible(c, 0)) { TestFail(\"control state query\"); }"
         "DialogControlSetPropertyAsText(c, 1, PlayerGroupAll(), StringToText(\"Hello\"));"
         "DialogControlSetPropertyAsText(c, 11, PlayerGroupAll(), StringToText(\"Tip\"));"
         "DialogControlSetPropertyAsInt(c, 14, PlayerGroupAll(), 160);"
+        "DialogControlSetPropertyAsFixed(c, 8, PlayerGroupAll(), -1.0); DialogControlSetPropertyAsFixed(c, 9, PlayerGroupAll(), 5.0);"
+        "DialogControlSetPropertyAsFixed(c, 10, PlayerGroupAll(), 0.75);"
+        "if (DialogControlGetPropertyAsFixed(c, 8, 0) != -1.0 || DialogControlGetPropertyAsFixed(c, 9, 0) != 5.0 || DialogControlGetPropertyAsFixed(c, 10, 0) != 0.75) { TestFail(\"fixed control properties\"); }"
+        "DialogControlFadeTransparency(c, PlayerGroupAll(), 0.2, 100.0);"
         "DialogControlSetPropertyAsBool(c, 12, PlayerGroupAll(), true);"
         "DialogControlSetPropertyAsColor(c, 6, PlayerGroupAll(), Color(100.0, 50.0, 25.0));"
-        "DialogControlDestroy(c); DialogDestroy(d);"
-        "}"));
+        "DialogControlDestroy(c); DialogDestroy(d); DialogDestroyAll();"
+        "} void check_transparency_range() { DialogSetTransparency(1, 100.1); }"));
+    T_ASSERT(jass_hasfunction(s.j, "check_transparency_range"));
+    jass_callbyname(s.j, "check_transparency_range", false);
+    T_ASSERT(jass_rterror_pending(s.j));
+    if (jass_rterror_pending(s.j)) jass_rterror_clear(s.j);
     galaxy_reset();
     gal_destroy(&s);
+}
+
+TEST(galaxy, dialog_transparency_uses_percent_units) {
+    SC2_HUD_DialogControlsReset();
+    int32_t dialog = SC2_HUD_DialogCreate(10, 10, 4, 0, 0, false);
+    T_ASSERT(dialog > 0);
+    float values[] = { 0.0f, 50.0f, 100.0f };
+    float alpha[] = { 1.0f, 0.5f, 0.0f };
+    for (uint32_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        T_ASSERT(SC2_HUD_DialogSetTransparency(dialog, values[i]));
+        T_EQ(test_dialog_alpha[dialog], alpha[i]);
+    }
+    T_ASSERT(!SC2_HUD_DialogSetTransparency(dialog, -0.01f));
+    T_ASSERT(!SC2_HUD_DialogSetTransparency(dialog, 100.01f));
+    SC2_HUD_DialogControlsReset();
 }
 
 /* Cargo must retain the real transport owner rather than defaulting to neutral. */
@@ -2017,6 +2095,66 @@ TEST(galaxy, vm_event_null_abilcmd_matches_any_order) {
     gal_ent_unbind(); galaxy_reset(); gal_destroy(&s);
 }
 
+TEST(galaxy, conversation_state_catalog_values_and_bank_round_trip) {
+    gal_state_t s = gal_new();
+    char bank_file[192], previous_bank_dir[1024];
+    char const *previous = getenv("SC2_BANK_DIR");
+    bool had_previous = previous != NULL;
+    if (previous) strlcpy(previous_bank_dir, previous, sizeof(previous_bank_dir));
+    char const *bank_dir = Test_TempPath("conversation-banks");
+    mkdir(bank_dir, 0700);
+    setenv("SC2_BANK_DIR", bank_dir, 1);
+    sc2_galaxy_conversation_index_count = test_conversation_index_count;
+    sc2_galaxy_conversation_index = test_conversation_index;
+    galaxy_reset(); gal_use_natives();
+    bool passed = gal_run(&s,
+        "native void TestFail(string msg);\n"
+        "native int ConversationDataStateIndexCount(string state);\n"
+        "native string ConversationDataStateIndex(string state, int index);\n"
+        "native void ConversationDataStateSetValue(string stateIndex, int value);\n"
+        "native int ConversationDataStateGetValue(string stateIndex);\n"
+        "native void ConversationDataResetStateValues(string state);\n"
+        "native void ConversationDataSaveStateValues(string state, bank b, string section);\n"
+        "native void ConversationDataLoadStateValues(string state, bank b, string section);\n"
+        "native void ConversationDataSaveNodeState(string conv, bank b, string section);\n"
+        "native void ConversationDataLoadNodeState(string conv, bank b, string section);\n"
+        "native void ConversationDataResetNodeState(string conv);\n"
+        "native void ConversationDataChoiceSetState(string conv, string id, int state); native int ConversationDataChoiceGetState(string conv, string id);\n"
+        "native void ConversationDataChoiceSetPicked(string conv, string id, bool picked); native bool ConversationDataChoiceGetPicked(string conv, string id);\n"
+        "native void ConversationDataChoiceSetPickedCount(string conv, string id, int count); native int ConversationDataChoiceGetPickedCount(string conv, string id);\n"
+        "native void ConversationDataLineSetPickedCount(string conv, string id, int count); native int ConversationDataLineGetPickedCount(string conv, string id);\n"
+        "native bank BankLoad(string name, int player); native void BankSave(bank b); native void BankRemove(bank b);\n"
+        "void main() {\n"
+        " bank b = BankLoad(\"ConversationTest\", 0);\n"
+        " if (b == null || ConversationDataStateIndexCount(\"ConversationTest\") != 2) { TestFail(\"catalog count\"); return; }\n"
+        " if (ConversationDataStateIndex(\"ConversationTest\", 2) != \"ConversationTest|Second\") { TestFail(\"catalog order\"); return; }\n"
+        " ConversationDataStateSetValue(\"ConversationTest|First\", 19);\n"
+        " ConversationDataStateSetValue(\"ConversationTest|Second\", -4);\n"
+        " ConversationDataSaveStateValues(\"ConversationTest\", b, \"Progress\"); BankSave(b); b = BankLoad(\"ConversationTest\", 0);\n"
+        " ConversationDataResetStateValues(\"ConversationTest\");\n"
+        " if (ConversationDataStateGetValue(\"ConversationTest|First\") != 0) { TestFail(\"catalog reset\"); return; }\n"
+        " ConversationDataLoadStateValues(\"ConversationTest\", b, \"Progress\");\n"
+        " if (ConversationDataStateGetValue(\"ConversationTest|First\") != 19 || ConversationDataStateGetValue(\"ConversationTest|Second\") != -4) { TestFail(\"bank round trip\"); }\n"
+        " if (ConversationDataStateGetValue(null) != 0) { TestFail(\"null conversation state ID\"); }\n"
+        " ConversationDataChoiceSetState(\"Intro\", \"ChoiceA\", 3); ConversationDataChoiceSetPicked(\"Intro\", \"ChoiceA\", true); ConversationDataChoiceSetPickedCount(\"Intro\", \"ChoiceA\", 2); ConversationDataLineSetPickedCount(\"Intro\", \"LineA\", 4);\n"
+        " if (ConversationDataChoiceGetState(null, \"ChoiceA\") != 0 || ConversationDataChoiceGetState(\"Intro\", null) != 0 || ConversationDataLineGetPickedCount(null, \"LineA\") != 0) { TestFail(\"null conversation node ID\"); }\n"
+        " ConversationDataSaveNodeState(\"Intro\", b, \"Nodes\"); BankSave(b); b = BankLoad(\"ConversationTest\", 0); ConversationDataResetNodeState(\"Intro\");\n"
+        " if (ConversationDataChoiceGetState(\"Intro\", \"ChoiceA\") != 0 || ConversationDataChoiceGetPicked(\"Intro\", \"ChoiceA\")) { TestFail(\"node reset\"); return; }\n"
+        " ConversationDataLoadNodeState(\"Intro\", b, \"Nodes\");\n"
+        " if (ConversationDataChoiceGetState(\"Intro\", \"ChoiceA\") != 3 || !ConversationDataChoiceGetPicked(\"Intro\", \"ChoiceA\") || ConversationDataChoiceGetPickedCount(\"Intro\", \"ChoiceA\") != 2 || ConversationDataLineGetPickedCount(\"Intro\", \"LineA\") != 4) { TestFail(\"node bank round trip\"); }\n"
+        " BankRemove(b);\n"
+        "}");
+    galaxy_reset(); gal_destroy(&s);
+    sc2_galaxy_conversation_index_count = NULL;
+    sc2_galaxy_conversation_index = NULL;
+    snprintf(bank_file, sizeof(bank_file), "%s/galaxy-bank-p0-ConversationTest.bank", bank_dir);
+    unlink(bank_file);
+    rmdir(bank_dir);
+    if (had_previous) setenv("SC2_BANK_DIR", previous_bank_dir, 1);
+    else unsetenv("SC2_BANK_DIR");
+    T_ASSERT(passed);
+}
+
 TEST(galaxy, vm_library_variables_precede_map_initialization) {
     gal_state_t s=gal_new();
     galaxy_reset(); gal_use_natives();
@@ -2557,5 +2695,8 @@ TEST(galaxy, vm_event_time_and_player) {
 #include "test_galaxy_datatable.h"
 #include "test_galaxy_world.h"
 #include "test_galaxy_ui.h"
+#include "test_galaxy_bank.h"
+#include "test_galaxy_startup.h"
+
 
 #endif /* BZ_TESTS */

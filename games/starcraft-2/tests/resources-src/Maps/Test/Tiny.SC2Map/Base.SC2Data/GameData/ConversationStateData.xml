@@ -1,4 +1,11 @@
 <Catalog><CConversationState id="StoryTips"><Indices>
 <Id value="Marine"/><ImagePath value="Assets/Textures/MarineOverride.dds"/>
 <InfoText><Id value="Description"/><Text value="Map description"/></InfoText>
-</Indices></CConversationState></Catalog>
+</Indices></CConversationState>
+<CConversationState id="OrderedTest">
+<Indices index="5" Id="Second" Name="Second Name"><InfoValue Id="Default" Value="7"/></Indices>
+<Indices index="1" Id="First" Name="First Name"/>
+</CConversationState>
+<CConversationState id="OrderedAlias" parent="OrderedTest">
+<Indices index="5" Id="Second" Name="Alias Name"/>
+</CConversationState></Catalog>

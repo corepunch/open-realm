@@ -133,25 +133,13 @@ static uint32_t sc2_AchievementPercentText(jass_t *j)        { (void)j; return j
 static uint32_t sc2_AchievementTermQuantitySet(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_AchievementsDisable(jass_t *j)           { (void)j; return jass_pushnull(j); }
 
-static uint32_t sc2_BankExists(jass_t *j)                    { (void)j; return jass_pushboolean(j, false); }
-static uint32_t sc2_BankKeyRemove(jass_t *j)                 { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_BankLastCreated(jass_t *j)               { (void)j; return jass_pushnullhandle(j, "bank"); }
-static uint32_t sc2_BankLoad(jass_t *j)                      { (void)j; return jass_pushnullhandle(j, "bank"); }
-static uint32_t sc2_BankSave(jass_t *j)                      { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_BankValueSetFromFlag(jass_t *j)          { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_BankValueSetFromInt(jass_t *j)           { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_BankValueSetFromString(jass_t *j)        { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_BankValueSetFromText(jass_t *j)          { (void)j; return jass_pushnull(j); }
-
-static uint32_t sc2_ConversationDataResetNodeState(jass_t *j)   { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_ConversationDataResetStateValues(jass_t *j) { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_ConversationDataSaveNodeState(jass_t *j)    { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_ConversationDataSaveStateValues(jass_t *j)  { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_ConversationDataStateFixedValue(jass_t *j)  { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_ConversationDataStateFixedValue(jass_t *j) {
+    char field[128];
+    snprintf(field, sizeof(field), "Value:%s", jass_checkstring(j, 2));
+    cstring_t value = sc2_galaxy_conversation_field(jass_checkstring(j, 1), field);
+    return jass_pushnumber(j, value ? strtof(value, NULL) : 0.0f);
+}
 /* Returns int. A null handle makes PlayerModifyPropertyInt abort map init before the intro. */
-static uint32_t sc2_ConversationDataStateGetValue(jass_t *j)    { (void)j; return jass_pushinteger(j, 0); }
-static uint32_t sc2_ConversationDataStateIndex(jass_t *j)       { (void)j; return jass_pushinteger(j, 0); }
-static uint32_t sc2_ConversationDataStateIndexCount(jass_t *j)  { (void)j; return jass_pushinteger(j, 0); }
 /* Presentation fields come from the layered ConversationState catalog, retained by the game module. */
 static uint32_t sc2_conversation_field(jass_t *j, cstring_t field) {
     cstring_t key = jass_checkstring(j, 1);
@@ -161,7 +149,43 @@ static uint32_t sc2_conversation_field(jass_t *j, cstring_t field) {
 }
 static uint32_t sc2_ConversationDataStateName(jass_t *j) { return sc2_conversation_field(j, "Name"); }
 static uint32_t sc2_ConversationDataStateImagePath(jass_t *j) { return sc2_conversation_field(j, "ImagePath"); }
-static uint32_t sc2_ConversationDataStateSetValue(jass_t *j)    { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_ConversationDataStateMoviePath(jass_t *j) {
+    cstring_t value = sc2_galaxy_conversation_field(jass_checkstring(j, 1), "MoviePath");
+    return value && *value ? jass_pushstring(j, value) : jass_pushnull(j);
+}
+static uint32_t sc2_ConversationDataStateAttachPoint(jass_t *j) {
+    cstring_t value = sc2_galaxy_conversation_field(jass_checkstring(j, 1), "ImageAttach");
+    return value && *value ? jass_pushstring(j, value) : jass_pushnull(j);
+}
+static uint32_t sc2_ConversationDataStateImageEdge(jass_t *j) {
+    static struct { cstring_t name; int32_t value; } const edges[] = {
+        { "Top", 0 }, { "Left", 1 }, { "Bottom", 2 }, { "Right", 3 },
+    };
+    cstring_t edge = sc2_galaxy_conversation_field(jass_checkstring(j, 1), "ImageEdge");
+    for (uint32_t i = 0; edge && i < sizeof(edges) / sizeof(edges[0]); i++)
+        if (!strcmp(edge, edges[i].name)) return jass_pushinteger(j, edges[i].value);
+    return jass_pushinteger(j, 0);
+}
+static uint32_t sc2_conversation_item(jass_t *j, cstring_t kind) {
+    char field[160];
+    snprintf(field, sizeof(field), "%s:%s", kind, jass_checkstring(j, 2));
+    cstring_t value = sc2_galaxy_conversation_field(jass_checkstring(j, 1), field);
+    return value && *value ? jass_pushstring(j, value) : jass_pushnull(j);
+}
+static uint32_t sc2_ConversationDataStateModel(jass_t *j) { return sc2_conversation_item(j, "Model"); }
+static uint32_t sc2_ConversationDataStateUpgrade(jass_t *j) { return sc2_conversation_item(j, "Upgrade"); }
+static uint32_t sc2_ConversationDataStateAbilCmd(jass_t *j) {
+    char field[160], cmd_field[176];
+    cstring_t state = jass_checkstring(j, 1), id = jass_checkstring(j, 2);
+    snprintf(field, sizeof(field), "AbilCmd:%s", id);
+    cstring_t ability = sc2_galaxy_conversation_field(state, field);
+    if (!ability || !*ability) return jass_pushnullhandle(j, "abilcmd");
+    snprintf(cmd_field, sizeof(cmd_field), "%s:Cmd", field);
+    cstring_t command = sc2_galaxy_conversation_field(state, cmd_field);
+    int32_t handle = sc2_abilcmd_id(ability, command ? atoi(command) : 0);
+    if (!handle) jass_rterror(j, "ConversationDataStateAbilCmd: ability command lookup failed");
+    return jass_pushlighthandle(j, (handle_t)(uintptr_t)handle, "abilcmd");
+}
 static uint32_t sc2_ConversationDataStateText(jass_t *j) {
     char field[128];
     snprintf(field, sizeof(field), "Text:%s", jass_checkstring(j, 2));

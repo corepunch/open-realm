@@ -33,6 +33,8 @@
 #define SC2_LIGHTING_XML_FIELD(name, field, type) { name, offsetof(sc2MapLighting_t, field), type, 0 }
 #define SC2_DIRECTIONAL_LIGHT_XML_FIELD(name, field, type) { name, offsetof(sc2DirectionalLight_t, field), type, 0 }
 
+#include "sc2_userdata.h"
+
 typedef struct {
     handle_t archive;
     handle_t archive_data;
@@ -156,14 +158,40 @@ typedef struct sc2_convtext {
     char id[64], text[256];
 } sc2Convtext_t;
 
+typedef struct sc2_convvalue {
+    struct sc2_convvalue *next;
+    char id[64], value[64];
+} sc2Convvalue_t;
+
+typedef struct sc2_convitem {
+    struct sc2_convitem *next;
+    char kind, id[64], value[128], ability[64], command[16];
+} sc2Convitem_t;
+
+static struct { cstring_t tag; char kind; } const sc2_conv_item_kinds[] = {
+    { "InfoModel", 'M' },
+    { "InfoUpgrade", 'U' },
+    { "InfoAbilCmd", 'A' },
+};
+
 
 
 typedef struct sc2_conversation {
     struct sc2_conversation *next;
     sc2Convtext_t *text;
-    char id[128], name[256], image[256];
+    sc2Convvalue_t *values;
+    sc2Convitem_t *items;
+    char id[128], group[64], parent[64], name[256], image[256], movie[256], edge[32], attach[64];
+    int catalog_index;
 } sc2Conversation_t;
 
+typedef struct sc2_conversation_group {
+    struct sc2_conversation_group *next;
+    char id[64], parent[64];
+    sc2Conversation_t **ordered;
+    uint32_t ordered_count;
+    bool ordered_ready;
+} sc2ConversationGroup_t;
 
 
 typedef struct { sc2CardButton_t button; char card_id[64]; uint32_t next; bool index_present; } sc2CatalogCard_t;
@@ -263,6 +291,8 @@ typedef struct {
     sc2TechRequirement_t *action_requirements;
     uint32_t action_requirements_count, action_requirements_capacity;
     sc2Conversation_t *conv;
+    sc2ConversationGroup_t *conv_groups;
+    sc2UserDataCatalog_t userdata;
     uint32_t models_count;
     uint32_t actors_count;
     uint32_t units_count;
@@ -351,6 +381,18 @@ static cstring_t const sc2_void_catalog_roots[] = {
     "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Mods/Void.SC2Mod/Base.SC2Data",
     "Mods/VoidMulti.SC2Mod/Base.SC2Data", "Mods/BalanceMulti.SC2Mod/Base.SC2Data", NULL,
 };
+static cstring_t const sc2_swarmstory_catalog_roots[] = {
+    "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
+    "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Mods/Swarm.SC2Mod/Base.SC2Data",
+    "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Campaigns/SwarmStory.SC2Campaign/Base.SC2Data", NULL,
+};
+static cstring_t const sc2_voidstory_catalog_roots[] = {
+    "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
+    "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Mods/Swarm.SC2Mod/Base.SC2Data",
+    "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Mods/Void.SC2Mod/Base.SC2Data",
+    "Mods/VoidMulti.SC2Mod/Base.SC2Data", "Mods/BalanceMulti.SC2Mod/Base.SC2Data",
+    "Campaigns/VoidStory.SC2Campaign/Base.SC2Data", NULL,
+};
 static cstring_t const sc2_catalog_source_names[] = {
     "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
     "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Campaigns/LibertyStory.SC2Campaign/Base.SC2Data",
@@ -368,12 +410,12 @@ static bool sc2_active_catalog_roots_available;
 static bool sc2_select_catalog_profile(void) {
     cstring_t requested=sc2_host.cvar_string ? sc2_host.cvar_string("sc2_catalog_profile","liberty") : "liberty";
     if (!requested || !*requested) requested="liberty";
-    if (strcmp(requested,"liberty") && strcmp(requested,"swarm") && strcmp(requested,"void")) {
+    if (strcmp(requested,"liberty") && strcmp(requested,"swarm") && strcmp(requested,"void") && strcmp(requested,"swarmstory") && strcmp(requested,"voidstory")) {
         fprintf(stderr,"SC2 catalog profile '%s' unknown; map load rejected\n",requested);
         return false;
     }
-    cstring_t const *candidate=!strcmp(requested,"swarm") ? sc2_swarm_catalog_roots : !strcmp(requested,"void") ? sc2_void_catalog_roots : sc2_liberty_catalog_roots;
-    uint32_t first_extra=!strcmp(requested,"swarm") ? 3 : !strcmp(requested,"void") ? 3 : UINT32_MAX;
+    cstring_t const *candidate=!strcmp(requested,"swarmstory") ? sc2_swarmstory_catalog_roots : !strcmp(requested,"voidstory") ? sc2_voidstory_catalog_roots : !strcmp(requested,"swarm") ? sc2_swarm_catalog_roots : !strcmp(requested,"void") ? sc2_void_catalog_roots : sc2_liberty_catalog_roots;
+    uint32_t first_extra=(!strcmp(requested,"swarm")||!strcmp(requested,"void")||!strcmp(requested,"swarmstory")||!strcmp(requested,"voidstory")) ? 3 : UINT32_MAX;
     xmlDoc *core_probe=sc2_read_catalog_xml(candidate[0],"GameData\\WeaponData.xml");
     sc2_active_catalog_roots_available=core_probe!=NULL;
     xmlFreeDoc(core_probe);
@@ -411,6 +453,7 @@ static cstring_t const sc2_catalog_known_files[] = {
     "GameData\\TileData.xml",
     "GameData\\SoundData.xml",
     "GameData\\ConversationStateData.xml",
+    "GameData\\UserData.xml",
     NULL,
 };
 
@@ -418,7 +461,18 @@ static sc2XmlField_t const sc2_conv_fields[] = {
     SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "Id", id),
     SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "Name", name),
     SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "ImagePath", image),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "MoviePath", movie),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "ImageEdge", edge),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Conversation_t, "ImageAttach", attach),
 
+};
+
+static sc2XmlField_t const sc2_conv_item_fields[] = {
+    SC2_STRUCT_XML_STRING_FIELD(sc2Convitem_t, "Id", id),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Convitem_t, "Upgrade", value),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Convitem_t, "Model", value),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Convitem_t, "Abil", ability),
+    SC2_STRUCT_XML_STRING_FIELD(sc2Convitem_t, "Cmd", command),
 };
 
 static sc2XmlField_t const sc2_conv_text_fields[] = {
@@ -487,13 +541,28 @@ static void sc2_free_catalog(sc2Catalog_t *catalog) {
     free(catalog->tech_actions);
     free(catalog->tech_outputs);
     free(catalog->action_requirements);
+    sc2_userdata_free(&catalog->userdata);
     while (catalog->conv) {
         sc2Conversation_t *next = catalog->conv->next;
         while (catalog->conv->text) {
             sc2Convtext_t *text = catalog->conv->text;
             catalog->conv->text = text->next; sc2_free(text);
         }
+        while (catalog->conv->values) {
+            sc2Convvalue_t *value = catalog->conv->values;
+            catalog->conv->values = value->next; sc2_free(value);
+        }
+        while (catalog->conv->items) {
+            sc2Convitem_t *item = catalog->conv->items;
+            catalog->conv->items = item->next; sc2_free(item);
+        }
         sc2_free(catalog->conv); catalog->conv = next;
+    }
+    while (catalog->conv_groups) {
+        sc2ConversationGroup_t *next = catalog->conv_groups->next;
+        free(catalog->conv_groups->ordered);
+        sc2_free(catalog->conv_groups);
+        catalog->conv_groups = next;
     }
     sc2_free(catalog);
 }
@@ -2839,16 +2908,35 @@ static void sc2_parse_tile_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
 }
 
 /* Indices use both compact attributes and child value tags; dependency layers merge by group|index. */
+static sc2ConversationGroup_t *sc2_catalog_conversation_group(sc2Catalog_t *catalog, cstring_t id, bool create) {
+    sc2ConversationGroup_t *group = catalog->conv_groups;
+    while (group && strcmp(group->id, id)) group = group->next;
+    if (!group && create) {
+        group = sc2_alloc(sizeof(*group));
+        if (!group) return NULL;
+        memset(group, 0, sizeof(*group));
+        strlcpy(group->id, id, sizeof(group->id));
+        group->next = catalog->conv_groups;
+        catalog->conv_groups = group;
+    }
+    return group;
+}
+
 static void sc2_parse_conversation_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
     xmlNode *root = xmlDocGetRootElement(doc);
     for (xmlNode *node = root ? root->children : NULL; node; node = node->next) {
-        char group[64];
+        char group[64], parent[64] = "", index_text[32];
         if (node->type != XML_ELEMENT_NODE || strcmp((cstring_t)node->name, "CConversationState")) continue;
         if (!sc2_xml_attr(node, "id", group, sizeof(group))) continue;
+        sc2_xml_attr(node, "parent", parent, sizeof(parent));
+        sc2ConversationGroup_t *group_data = sc2_catalog_conversation_group(catalog, group, true);
+        if (group_data && parent[0]) strlcpy(group_data->parent, parent, sizeof(group_data->parent));
         for (xmlNode *idx = node->children; idx; idx = idx->next) {
             sc2Conversation_t row = {0};
             char key[256], val[256];
+            int catalog_index = -1;
             if (idx->type != XML_ELEMENT_NODE || strcmp((cstring_t)idx->name, "Indices")) continue;
+            if (sc2_xml_attr(idx, "index", index_text, sizeof(index_text))) catalog_index = atoi(index_text);
             FOR_LOOP(i, SC2_ARRAY_LEN(sc2_conv_fields)) {
                 cstring_t field = sc2_conv_fields[i].name;
                 if (sc2_xml_attr(idx, field, val, sizeof(val)))
@@ -2863,10 +2951,18 @@ static void sc2_parse_conversation_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
             sc2Conversation_t *out = catalog->conv;
             while (out && strcmp(out->id, key)) out = out->next;
             if (!out) {
+                int next_index = 0;
+                for (sc2Conversation_t *entry = catalog->conv; entry; entry = entry->next)
+                    if (!strcmp(entry->group, group) && entry->catalog_index >= next_index)
+                        next_index = entry->catalog_index + 1;
                 out = sc2_alloc(sizeof(*out));
                 memset(out, 0, sizeof(*out)); out->next = catalog->conv; catalog->conv = out;
                 strlcpy(out->id, key, sizeof(out->id));
+                strlcpy(out->group, group, sizeof(out->group));
+                out->catalog_index = catalog_index >= 0 ? catalog_index : next_index;
             }
+            if (catalog_index >= 0) out->catalog_index = catalog_index;
+            if (parent[0]) strlcpy(out->parent, parent, sizeof(out->parent));
             for (uint32_t i = 1; i < SC2_ARRAY_LEN(sc2_conv_fields); i++) {
                 cstring_t text = (cstring_t)&row + sc2_conv_fields[i].offset;
                 if (*text) strlcpy((string_t)out + sc2_conv_fields[i].offset, text, sc2_conv_fields[i].size);
@@ -2888,6 +2984,37 @@ static void sc2_parse_conversation_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 if (!text) { text = sc2_alloc(sizeof(*text)); info.next = out->text; out->text = text; }
                 else info.next = text->next;
                 *text = info;
+            }
+            for (xmlNode *child = idx->children; child; child = child->next) {
+                sc2Convvalue_t info = {0};
+                if (child->type != XML_ELEMENT_NODE || strcmp((cstring_t)child->name, "InfoValue")) continue;
+                if (!sc2_xml_attr(child, "Id", info.id, sizeof(info.id))) continue;
+                sc2_xml_attr(child, "Value", info.value, sizeof(info.value));
+                sc2Convvalue_t *value = out->values;
+                while (value && strcmp(value->id, info.id)) value = value->next;
+                if (!value) { value = sc2_alloc(sizeof(*value)); info.next = out->values; out->values = value; }
+                else info.next = value->next;
+                *value = info;
+            }
+            for (xmlNode *child = idx->children; child; child = child->next) {
+                sc2Convitem_t info = {0};
+                if (child->type != XML_ELEMENT_NODE) continue;
+                for (uint32_t k = 0; k < SC2_ARRAY_LEN(sc2_conv_item_kinds); k++)
+                    if (!strcmp((cstring_t)child->name, sc2_conv_item_kinds[k].tag)) info.kind = sc2_conv_item_kinds[k].kind;
+                if (!info.kind) continue;
+                FOR_LOOP(i, SC2_ARRAY_LEN(sc2_conv_item_fields)) {
+                    cstring_t field = sc2_conv_item_fields[i].name;
+                    if (sc2_xml_attr(child, field, val, sizeof(val)))
+                        sc2_parse_xml_field(&info, sc2_conv_item_fields, SC2_ARRAY_LEN(sc2_conv_item_fields), field, val);
+                }
+                if (!info.id[0]) continue;
+                if (info.kind == 'U' && !info.value[0]) sc2_xml_attr(child, "Upgrade", info.value, sizeof(info.value));
+                if (info.kind == 'M' && !info.value[0]) sc2_xml_attr(child, "Model", info.value, sizeof(info.value));
+                sc2Convitem_t *item = out->items;
+                while (item && (item->kind != info.kind || strcmp(item->id, info.id))) item = item->next;
+                if (!item) { item = sc2_alloc(sizeof(*item)); info.next = out->items; out->items = item; }
+                else info.next = item->next;
+                *item = info;
             }
         }
     }
@@ -3007,7 +3134,9 @@ static void sc2_parse_behavior_catalog_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
     }
 }
 
+
 static void sc2_parse_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
+    (void)sc2_parse_userdata_doc(&catalog->userdata,doc);
     xmlNode *root=xmlDocGetRootElement(doc);
     for (xmlNode *node=root ? root->children : NULL;node;node=node->next) {
         char is_default[8];
@@ -3100,6 +3229,10 @@ static void sc2_parse_catalog_layer(sc2Catalog_t *catalog,
         FOR_LOOP(i,SC2_SOURCE_ROOT_MAP) if (!strcmp(sc2_catalog_source_names[i],root_name)) { root_index=(uint8_t)i; break; }
     }
     catalog->current_source_root_index=root_index;
+    xmlDoc *userdata=sc2_read_layer_catalog_xml(source,root_name,"GameData\\UserData.xml");
+    if (!sc2_parse_userdata_doc(&catalog->userdata, userdata))
+        fprintf(stderr, "SC2 UserData: one or more catalog fields could not be loaded\n");
+    if(userdata) xmlFreeDoc(userdata);
     xmlDoc *manifest = sc2_read_layer_catalog_xml(source, root_name, "GameData.xml");
 
     if (manifest) {
@@ -4391,6 +4524,125 @@ cstring_t SC2_MapCatalogRoot(uint32_t index) {
     for (uint32_t i=0;roots[i];i++) if (i==index) return roots[i];
     return NULL;
 }
+static sc2UserType_t *sc2_userdata_find(cstring_t type) {
+    return sc2_persistent_catalog
+        ? sc2_userdata_type(&sc2_persistent_catalog->userdata, type, false)
+        : NULL;
+}
+
+static sc2UserValue_t *sc2_userdata_get_value(sc2UserType_t *type,
+                                               cstring_t instance_id,
+                                               cstring_t field_id,
+                                               uint32_t index, bool create) {
+    int32_t field_index = sc2_userdata_field_index(type, field_id);
+    if (field_index < 0) return NULL;
+    sc2UserInstance_t *instance = sc2_userdata_instance(type, instance_id, create);
+    return sc2_userdata_value(type, instance, (uint32_t)field_index, index, create);
+}
+
+uint32_t SC2_MapUserDataInstanceCount(cstring_t type) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    return entry ? entry->instance_count : 0;
+}
+
+cstring_t SC2_MapUserDataInstance(cstring_t type, uint32_t index) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    return entry && index < entry->instance_count ? entry->instances[index].id : NULL;
+}
+
+uint32_t SC2_MapUserDataFieldCount(cstring_t type) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    return entry ? entry->field_count : 0;
+}
+
+cstring_t SC2_MapUserDataField(cstring_t type, uint32_t index) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    return entry && index < entry->field_count ? entry->fields[index].id : NULL;
+}
+
+int32_t SC2_MapUserDataFieldType(cstring_t type, cstring_t field) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    int32_t type_id = -1;
+    return sc2_userdata_field_type(entry, field, &type_id) ? type_id : -1;
+}
+
+uint32_t SC2_MapUserDataFieldValueCount(cstring_t type, cstring_t field) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    int32_t index = sc2_userdata_field_index(entry, field);
+    return index >= 0 ? entry->fields[index].count : 0;
+}
+
+bool SC2_MapUserDataFieldModifiable(cstring_t type, cstring_t field) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    int32_t index = sc2_userdata_field_index(entry, field);
+    return index >= 0 && entry->fields[index].modifiable;
+}
+
+bool SC2_MapUserDataGet(cstring_t type, cstring_t instance, cstring_t field,
+                        uint32_t index, string_t out, uint32_t out_size) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    if (!entry || !instance || !field || !out || !out_size) return false;
+    sc2UserInstance_t *row = sc2_userdata_instance(entry, instance, false);
+    if (!row) return false;
+    int32_t field_index = sc2_userdata_field_index(entry, field);
+    if (field_index < 0 || index >= entry->fields[field_index].count) return false;
+    sc2UserValue_t *value = sc2_userdata_value(entry, row, (uint32_t)field_index, index, false);
+    cstring_t text = value ? (value->override_value ? value->override_value : value->authored_value) : NULL;
+    if (!text && strcmp(instance, "[Default]")) {
+        value = sc2_userdata_get_value(entry, "[Default]", field, index, false);
+        text = value ? (value->override_value ? value->override_value : value->authored_value) : NULL;
+    }
+    if (!text || strlen(text) >= out_size) return false;
+    memcpy(out, text, strlen(text) + 1);
+    return true;
+}
+
+bool SC2_MapUserDataSet(cstring_t type, cstring_t instance, cstring_t field,
+                        uint32_t index, cstring_t text) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    int32_t field_index = sc2_userdata_field_index(entry, field);
+    if (field_index < 0 || !instance || !text || !entry->fields[field_index].modifiable) return false;
+    sc2UserInstance_t *row = sc2_userdata_instance(entry, instance, false);
+    if (!row) return false;
+    char *copy = strdup(text);
+    if (!copy) return false;
+    sc2UserValue_t *value = sc2_userdata_value(entry, row, (uint32_t)field_index, index, true);
+    if (!value) { free(copy); return false; }
+    free(value->override_value);
+    value->override_value = copy;
+    return true;
+}
+
+bool SC2_MapUserDataReset(cstring_t type, cstring_t instance, cstring_t field,
+                          int32_t index) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    sc2UserInstance_t *row = sc2_userdata_instance(entry, instance, false);
+    if (!row || index < -1) return false;
+    int32_t field_index = field ? sc2_userdata_field_index(entry, field) : -1;
+    if (field && field_index < 0) return false;
+    if (field_index >= 0 && index >= 0 && (uint32_t)index >= entry->fields[field_index].count)
+        return false;
+    for (uint32_t i = 0; i < row->value_count; i++) {
+        sc2UserValue_t *value = &row->values[i];
+        if ((field_index < 0 || value->field_index == (uint32_t)field_index) &&
+            (index < 0 || value->index == (uint32_t)index) && value->override_value) {
+            free(value->override_value);
+            value->override_value = NULL;
+        }
+    }
+    return true;
+}
+
+bool SC2_MapUserDataResetAll(void) {
+    if (!sc2_persistent_catalog) return false;
+    sc2UserDataCatalog_t *catalog = &sc2_persistent_catalog->userdata;
+    for (uint32_t t = 0; t < catalog->type_count; t++)
+        for (uint32_t i = 0; i < catalog->types[t].instance_count; i++)
+            (void)SC2_MapUserDataReset(catalog->types[t].id,
+                                       catalog->types[t].instances[i].id,
+                                       NULL, -1);
+    return true;
+}
 bool SC2_MapCombatEffectGraph(cstring_t id,sc2CombatEffect_t const **effects,uint32_t *count) {
     if (effects) *effects=NULL; if (count) *count=0;
     if (!sc2_persistent_catalog || !id || !*id || !effects || !count) return false;
@@ -4988,15 +5240,159 @@ bool SC2_MapDefaultCamera(sc2MapCamera_t *camera) {
 }
 
 /* Galaxy state IDs are catalog group and index joined by '|', not guessed localization paths. */
+static int sc2_conversation_index_compare(void const *left, void const *right) {
+    sc2Conversation_t const *a = *(sc2Conversation_t * const *)left;
+    sc2Conversation_t const *b = *(sc2Conversation_t * const *)right;
+    if (a->catalog_index != b->catalog_index) return a->catalog_index < b->catalog_index ? -1 : 1;
+    return strcmp(a->id, b->id);
+}
+
+static bool sc2_conversation_group_build(sc2Catalog_t *catalog, sc2ConversationGroup_t *group, uint32_t depth) {
+    sc2ConversationGroup_t *parent;
+    sc2Conversation_t **own = NULL;
+    uint32_t own_count = 0;
+    if (group->ordered_ready) return true;
+    if (depth > 32) return false;
+    parent = group->parent[0] ? sc2_catalog_conversation_group(catalog, group->parent, false) : NULL;
+    if (parent) {
+        if (!sc2_conversation_group_build(catalog, parent, depth + 1)) return false;
+        if (parent->ordered_count) {
+            group->ordered = malloc((size_t)parent->ordered_count * sizeof(*group->ordered));
+            if (!group->ordered) return false;
+            memcpy(group->ordered, parent->ordered, (size_t)parent->ordered_count * sizeof(*group->ordered));
+            group->ordered_count = parent->ordered_count;
+        }
+    }
+    for (sc2Conversation_t *row = catalog->conv; row; row = row->next)
+        if (!strcmp(row->group, group->id)) own_count++;
+    if (own_count) {
+        own = malloc((size_t)own_count * sizeof(*own));
+        if (!own) { free(group->ordered); group->ordered = NULL; group->ordered_count = 0; return false; }
+        uint32_t at = 0;
+        for (sc2Conversation_t *row = catalog->conv; row; row = row->next)
+            if (!strcmp(row->group, group->id)) own[at++] = row;
+        qsort(own, own_count, sizeof(*own), sc2_conversation_index_compare);
+        for (uint32_t i = 0; i < own_count; i++) {
+            cstring_t own_id = strchr(own[i]->id, '|');
+            cstring_t own_suffix = own_id ? own_id + 1 : own[i]->id;
+            uint32_t replace = group->ordered_count;
+            for (uint32_t j = 0; j < group->ordered_count; j++) {
+                cstring_t old_id = strchr(group->ordered[j]->id, '|');
+                if (!strcmp(old_id ? old_id + 1 : group->ordered[j]->id, own_suffix)) { replace = j; break; }
+            }
+            if (replace < group->ordered_count) group->ordered[replace] = own[i];
+            else {
+                sc2Conversation_t **grown = realloc(group->ordered,
+                    (size_t)(group->ordered_count + 1) * sizeof(*grown));
+                if (!grown) { free(own); free(group->ordered); group->ordered = NULL; group->ordered_count = 0; return false; }
+                group->ordered = grown;
+                group->ordered[group->ordered_count++] = own[i];
+            }
+        }
+        free(own);
+    }
+    group->ordered_ready = true;
+    return true;
+}
+
+static sc2ConversationGroup_t *sc2_conversation_group(cstring_t id) {
+    sc2ConversationGroup_t *group = sc2_persistent_catalog && id
+        ? sc2_catalog_conversation_group(sc2_persistent_catalog, id, false) : NULL;
+    if (group && !sc2_conversation_group_build(sc2_persistent_catalog, group, 0)) return NULL;
+    return group;
+}
+
+uint32_t SC2_MapConversationStateIndexCount(cstring_t state_id) {
+    sc2ConversationGroup_t *group = sc2_conversation_group(state_id);
+    return group ? group->ordered_count : 0;
+}
+
+cstring_t SC2_MapConversationStateIndex(cstring_t state_id, uint32_t index) {
+    static char result[128];
+    sc2ConversationGroup_t *group = sc2_conversation_group(state_id);
+    if (!group || !index || index > group->ordered_count) return NULL;
+    cstring_t entry = group->ordered[index - 1]->id;
+    cstring_t separator = strchr(entry, '|');
+    if (!separator || snprintf(result, sizeof(result), "%s%s", state_id, separator) >= (int)sizeof(result)) return NULL;
+    return result;
+}
+
 cstring_t SC2_MapConversationField(cstring_t key, cstring_t field) {
+    if (!key || !field) return NULL;
     sc2Conversation_t *row = sc2_persistent_catalog ? sc2_persistent_catalog->conv : NULL;
     while (row && strcmp(row->id, key)) row = row->next;
+    if (!row && key) {
+        char group[64], index_id[64];
+        cstring_t separator = strchr(key, '|');
+        if (separator && (size_t)(separator - key) < sizeof(group) && strlen(separator + 1) < sizeof(index_id)) {
+            memcpy(group, key, (size_t)(separator - key));
+            group[separator - key] = '\0';
+            strlcpy(index_id, separator + 1, sizeof(index_id));
+            sc2ConversationGroup_t *group_data = sc2_catalog_conversation_group(sc2_persistent_catalog, group, false);
+            char alias[128];
+            if (group_data && group_data->parent[0] && snprintf(alias, sizeof(alias), "%s|%s", group_data->parent, index_id) < (int)sizeof(alias)) {
+                row = sc2_persistent_catalog->conv;
+                while (row && strcmp(row->id, alias)) row = row->next;
+            }
+        }
+    }
     if (row && !strncmp(field, "Text:", 5)) {
         for (sc2Convtext_t *text = row->text; text; text = text->next)
             if (!strcmp(text->id, field + 5)) return text->text;
     }
+    if (row && !strncmp(field, "Value:", 6)) {
+        for (sc2Convvalue_t *value = row->values; value; value = value->next)
+            if (!strcmp(value->id, field + 6)) return value->value;
+    }
+    if (row && (!strncmp(field, "Upgrade:", 8) || !strncmp(field, "Model:", 6) || !strncmp(field, "AbilCmd:", 8))) {
+        cstring_t split = strchr(field, ':');
+        char kind = !strncmp(field, "Upgrade:", 8) ? 'U' : !strncmp(field, "Model:", 6) ? 'M' : 'A';
+        cstring_t id = split ? split + 1 : "";
+        cstring_t sub = strchr(id, ':');
+        size_t id_len = sub ? (size_t)(sub - id) : strlen(id);
+        for (sc2Convitem_t *item = row->items; item; item = item->next)
+            if (item->kind == kind && strlen(item->id) == id_len && !strncmp(item->id, id, id_len)) {
+                if (!sub) return kind == 'A' ? item->ability : item->value;
+                return !strcmp(sub + 1, "Cmd") ? item->command : item->ability;
+            }
+    }
     if (row) for (uint32_t i = 1; i < SC2_ARRAY_LEN(sc2_conv_fields); i++)
-        if (!strcmp(field, sc2_conv_fields[i].name)) return (cstring_t)row + sc2_conv_fields[i].offset;
-    fprintf(stderr, "SC2 conversation: unresolved %s field %s\n", key, field);
+        if (!strcmp(field, sc2_conv_fields[i].name)) {
+            cstring_t value = (cstring_t)row + sc2_conv_fields[i].offset;
+            if (*value) return value;
+        }
+    if (row && row->parent[0]) {
+        char parent_key[128];
+        cstring_t separator = strchr(row->id, '|');
+        if (separator && snprintf(parent_key, sizeof(parent_key), "%s%s", row->parent, separator) < (int)sizeof(parent_key)) {
+            sc2Conversation_t *parent = sc2_persistent_catalog->conv;
+            while (parent && strcmp(parent->id, parent_key)) parent = parent->next;
+            if (parent) {
+                if (!strncmp(field, "Text:", 5)) {
+                    for (sc2Convtext_t *text = parent->text; text; text = text->next)
+                        if (!strcmp(text->id, field + 5)) return text->text;
+                } else if (!strncmp(field, "Value:", 6)) {
+                    for (sc2Convvalue_t *value = parent->values; value; value = value->next)
+                        if (!strcmp(value->id, field + 6)) return value->value;
+                } else if (!strncmp(field, "Upgrade:", 8) || !strncmp(field, "Model:", 6) || !strncmp(field, "AbilCmd:", 8)) {
+                    cstring_t split = strchr(field, ':');
+                    char kind = !strncmp(field, "Upgrade:", 8) ? 'U' : !strncmp(field, "Model:", 6) ? 'M' : 'A';
+                    cstring_t id = split ? split + 1 : "";
+                    cstring_t sub = strchr(id, ':');
+                    size_t id_len = sub ? (size_t)(sub - id) : strlen(id);
+                    for (sc2Convitem_t *item = parent->items; item; item = item->next)
+                        if (item->kind == kind && strlen(item->id) == id_len && !strncmp(item->id, id, id_len))
+                            return !sub ? (kind == 'A' ? item->ability : item->value)
+                                : (!strcmp(sub + 1, "Cmd") ? item->command : item->ability);
+                } else {
+                    for (uint32_t i = 1; i < SC2_ARRAY_LEN(sc2_conv_fields); i++)
+                        if (!strcmp(field, sc2_conv_fields[i].name)) return (cstring_t)parent + sc2_conv_fields[i].offset;
+                }
+            }
+        }
+    }
+    if (strcmp(field, "MoviePath") && strcmp(field, "ImageEdge") && strcmp(field, "ImageAttach") &&
+        strncmp(field, "Model:", 6) && strncmp(field, "Upgrade:", 8) && strncmp(field, "AbilCmd:", 8))
+        fprintf(stderr, "SC2 conversation: unresolved %s field %s\n", key, field);
     return NULL;
 }

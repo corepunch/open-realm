@@ -6,7 +6,7 @@ The SC2 game module owns Galaxy lifecycle through `games/starcraft-2/game/galaxy
 
 1. `SC2_LoadMap` passes its authoritative map directory to `galaxy_set_script_dir`; `galaxy_open` loads its `MapScript.galaxy` through VFS.
 2. Galaxy `include` directives load NativeLib, LibertyLib, and CampaignLib once per VM.
-3. `galaxy_start` calls the loaded NativeLib `libNtve_InitVariables`, then `InitGlobals` and `InitTriggers`. Full `InitLibs` remains unsupported and emits a startup warning.
+3. `galaxy_start` calls authored `InitMap` when present. Its compatibility fallback initializes NativeLib variables, then calls `InitGlobals` and `InitTriggers` for scripts without authored `InitMap`. Full `InitLibs` remains unsupported and emits a startup warning.
 4. `SC2_ClientBegin` calls `galaxy_fire_mapinit` after the local client enters the map.
 5. `SC2_RunFrame` calls `galaxy_tick` to resume yielded trigger coroutines.
 6. `SC2_Shutdown` calls `galaxy_close`.
@@ -131,7 +131,7 @@ Run the TRaynor01 lifecycle with a bounded frame count:
 make run-sc2 ARGS="-com_fast_forward +vid_hidden 1 +com_frame_limit 1500"
 ```
 
-The current bounded retail MapInit regression registers 127 triggers and reaches `gt_Initialization_Func`. This confirms MapInit startup only; it does not prove subsequent full campaign behavior. An earlier bounded run recorded these callbacks:
+The retail TRaynor01 regression passed 130 of 130 runtime assertions on both the first launch and a second launch using the same bank folder. Both launches recorded 218 triggers. The full run was clean under AddressSanitizer and UndefinedBehaviorSanitizer. The corresponding SwarmStory UserData check passed 33 of 33 assertions. These checks cover the reported paths only and do not establish full campaign behavior. An earlier bounded run recorded these callbacks:
 
 - `gt_Initialization_Func`
 - `gt_Init01Technology_Func` through `gt_Init07Help_Func`
@@ -198,7 +198,13 @@ opaque handles dereferenced a missing JASS type declaration in `var_eq`.
 Skipping `InitGlobals` left `gv_p1_USER` at zero instead of its authored value 1 and left objective counters unset. The current startup
 restores map globals before trigger registration. Attempting the complete authored `InitMap` stopped at `TriggerAddEventDialogControl` in `libNtve_InitLib`. Dialog, purchase, chat, and key callbacks now store their filters. `InitLibs` stays unwired until a UI path publishes those events and the library's other missing natives are real. A no-op binding is not that contract. See [Event callbacks](#event-callbacks).
 
-The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. Current startup performs NativeLib variable initialization followed by the last two map phases. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. With retail Liberty libraries loaded, the bounded MapInit regression registers 127 map triggers and reaches `gt_Initialization_Func`. This establishes MapInit startup only; subsequent full campaign behavior has not been proven.
+The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. `galaxy_start` calls the authored `InitMap` when present. Its compatibility fallback for scripts without that entry point initializes NativeLib variables, then calls `InitGlobals` and `InitTriggers`. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. The cold TRaynor01 MapInit path registers 218 triggers and reaches `gt_Initialization_Func`. This establishes only the covered cold-start path. Static registration counts in the [coverage report](galaxy-native-coverage.md) also do not prove that a callback is produced or executed.
+
+Event registrations and event producers remain separate contracts. Host bindings retain typed filters or payload arguments for dialog-control, panel, load, ping, key, and mouse registrations. `galaxy_host.h` exposes typed host event records for panels, load completion, and ping through `galaxy_emit_event`, but the current game path has no call site for that producer API. Current game-side producers cover unit lifecycle, combat, selection, orders, player property/alliance changes, and timer/region/range sampling as listed above. Dialog-control input still has no UI producer. Dynamic dialog/control state is serialized to the HUD independently of those input events.
+
+Bank persistence uses local application storage, with `SC2_BANK_DIR` as an override. Files are isolated by bank name and player and carry a magic value plus format version 1. `BankLoad` parses the file into retained records; `BankSave` writes a temporary file and replaces the target. It is not Blizzard cloud/account storage. The host bounds the number of live banks to 128 and records per bank to 4,096, and rejects malformed or type-mismatched values. This supports local persistence calls, not every retail bank security or platform contract.
+
+Conversation values and node state use shared map-lifetime storage with load/save accessors, and are cleared at map reset. Unset state values read as zero. Conversation catalog fields are a separate read-only lookup; an explicitly present empty InfoText is returned as an empty string, while a missing row or field is an error. Some retail conversation records use optional DDX links that are empty. Preserve those empty authored values rather than treating them as unresolved references. Typed UserData field access is available through the catalog-backed getter/setter API, including SwarmStory data; unsupported field types, missing catalog entries, and immutable fields report script errors. These APIs do not imply that every UserData schema or catalog link is available in every profile.
 
 Retail layout data loaded for the dialog-control check contains 21,508 templates and flattens to 8,117 frame instances. `DialogControlHookupStandard` supports panel type 12 and resolves full frame paths such as `UIContainer/FullscreenUpperContainer/ObjectivePanel`. Dynamic dialogs and controls serialize through the normal `uiFrame_t` HUD path, with per-player visibility, position, size, color, text, tooltip, and image state. The server bounds live state to 64 dialogs, 256 controls, 32 player slots, and the engine frame limit; sparse per-player overrides avoid allocating state for untouched players. Supported dynamic control types are label (1), image (2), button (3), and panel (12). Property support includes text (1), image (4), color (6), tooltip (11), visible (12), width (14), and height (15); other property IDs and control types fail explicitly. Modal behavior and relative positioning are not implemented. Galaxy handle zero is accepted as the invalid-control sentinel for writes; stale nonzero handles still fail. The campaign HUD test serializes dynamic text and size for two players, then checks the destroyed control’s hidden wire frame. Position offsets use the UI frame-point scale, with positive Galaxy Y offsets encoded upward through a negative screen-space Y value.
 
@@ -279,7 +285,7 @@ TRaynor01 run confirmed start/mid/end eye clearances of 17.27, 22.87, and 28.19 
 
 Remaining native coverage gaps:
 
-- The current retail MapInit regression registers 127 triggers and reaches `gt_Initialization_Func`; subsequent full campaign behavior remains unverified.
+- The current retail MapInit regression registers 218 TRaynor01 triggers and reaches `gt_Initialization_Func`; this does not establish subsequent full campaign behavior.
 - `CampaignMode` is a no-op stub.
 - `CinematicMode` only updates game-local state; it does not hide the gameplay layout or select `CLIENT_UI_CINEMATIC`;
 - `CinematicFade` applies its final alpha immediately and ignores both interpolation and `waitUntilDone`, so the script reaches its
@@ -292,7 +298,7 @@ Current (5.0) NativeLib and campaign scripts use C-style `for (init; cond; step)
 (`+=`, `-=`, `*=`, `/=`, `|=`, `&=`, `<<=`, `>>=`). The parser lowers `for` to the init statement followed by a `TT_LOOP`
 of `[exitwhen !cond, body, step]`, and keeps the compound operator on the assignment token so the VM resolves each array index
 once. Coverage lives in `galaxy.vm_for_*`, `galaxy.vm_compound_assignment_operators`, and
-`galaxy.vm_compound_assignment_evaluates_indices_once`. With retail data, TRaynor01 registers 127 triggers and enters
+`galaxy.vm_compound_assignment_evaluates_indices_once`. With retail data, TRaynor01 registers 218 triggers and enters
 `gt_Initialization_Func`; subsequent full campaign behavior remains unverified. The bounded integration target is
 `make test-sc2-campaign SC2_CAMPAIGN_DATA=/path/to/retail-data`. See
 [Galaxy native coverage](galaxy-native-coverage.md#current-retail-501798310-static-inventory).

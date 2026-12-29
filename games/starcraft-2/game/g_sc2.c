@@ -23,6 +23,9 @@ gameTestMedia_t game_test_media;
 #endif
 struct game_export globals;
 static bool entity_is_pathing_ignored(edict_t const *ent);
+static bool SC2_GalaxyStoragePath(cstring_t name, string_t out, uint32_t size) {
+    return Game_StoragePath(&gi, GAME_STORAGE_SAVE, GAME_STORAGE_WRITE, name, out, size);
+}
 
 static uint32_t G_WriteClientDatagram(edict_t *ent, uint8_t *data, uint32_t size) {
     (void)ent;
@@ -845,6 +848,21 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_on_fade            = SC2_GalaxyCinematicFade;
     sc2_galaxy_sound_length       = SC2_MapSoundLength;
     sc2_galaxy_conversation_field = SC2_MapConversationField;
+    sc2_galaxy_conversation_index_count = SC2_MapConversationStateIndexCount;
+    sc2_galaxy_conversation_index = SC2_MapConversationStateIndex;
+    sc2_galaxy_userdata = (sc2GalaxyUserDataApi_t){
+        .instance_count = SC2_MapUserDataInstanceCount,
+        .instance = SC2_MapUserDataInstance,
+        .field_count = SC2_MapUserDataFieldCount,
+        .field = SC2_MapUserDataField,
+        .field_type = SC2_MapUserDataFieldType,
+        .field_value_count = SC2_MapUserDataFieldValueCount,
+        .modifiable = SC2_MapUserDataFieldModifiable,
+        .get = SC2_MapUserDataGet,
+        .set = SC2_MapUserDataSet,
+        .reset = SC2_MapUserDataReset,
+        .reset_all = SC2_MapUserDataResetAll,
+    };
     sc2_galaxy_on_sound           = SC2_GalaxyPlaySound;
     sc2_galaxy_on_unit_create     = SC2_GalaxyCreateUnit;
     sc2_galaxy_get_camera_by_id   = SC2_GalaxyGetCameraById;
@@ -964,6 +982,7 @@ static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
     /* SC2Map archives contain MapScript.galaxy below the map directory; use that
      * authoritative path before the development-only extracted-script fallback. */
     galaxy_set_script_dir(mapFilename);
+    galaxy_set_storage_path(SC2_GalaxyStoragePath);
     sc2_level.vm = galaxy_open(Game_ReadFile, gi.GetTime, gi.MemAlloc, gi.MemFree);
     if (sc2_level.vm)
         galaxy_start(sc2_level.vm);  /* map globals, then trigger registration */
