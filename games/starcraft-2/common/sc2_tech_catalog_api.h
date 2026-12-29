@@ -1,11 +1,6 @@
 #ifndef SC2_TECH_CATALOG_API_H
 #define SC2_TECH_CATALOG_API_H
 
-static cstring_t const sc2_tech_source_roots[] = {
-    "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
-    "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Campaigns/LibertyStory.SC2Campaign/Base.SC2Data",
-    "Campaigns/Liberty.SC2Campaign/Base.SC2Data", "Map", "Unknown"
-};
 static sc2CatalogAbility_t const *sc2_catalog_ability_id(sc2Catalog_t const *catalog,cstring_t id) {
     FOR_LOOP(i,catalog->abilities_count) if (!strcasecmp(catalog->abilities[i].id,id)) return &catalog->abilities[i];
     return NULL;
@@ -208,7 +203,7 @@ static bool sc2_tech_action_build_row(sc2Catalog_t *catalog,sc2CatalogUnit_t *un
     snprintf(action.ability_class,sizeof(action.ability_class),"%s",ability->class_name);
     snprintf(action.command_slot,sizeof(action.command_slot),"%s",command_slot);
     snprintf(action.card_id,sizeof(action.card_id),"%s",card_id ? card_id : "");
-    snprintf(action.source_root,sizeof(action.source_root),"%s",sc2_tech_source_roots[MIN(ability->source_root_index,(uint8_t)6)]);
+    snprintf(action.source_root,sizeof(action.source_root),"%s",sc2_catalog_source_names[MIN(ability->source_root_index,(uint8_t)(SC2_ARRAY_LEN(sc2_catalog_source_names)-1))]);
     action.command_index=-1; action.kind=sc2_tech_action_kind(ability->class_name);
     if (defaults.fields&SC2_ABIL_MORPH_UNIT) {
         snprintf(action.morph_unit_id,sizeof(action.morph_unit_id),"%s",defaults.morph_unit_id);
@@ -437,7 +432,7 @@ static void sc2_resolve_unit_economy(sc2CatalogUnit_t const *unit, sc2TechUnitEc
         out->built_on_count=MIN(unit->built_on_count,(uint32_t)SC2_TECH_BUILT_ON_MAX);
         memcpy(out->built_on,unit->built_on,sizeof(out->built_on));
     }
-    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_tech_source_roots[MIN(unit->source_root_index,(uint8_t)6)]);
+    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_catalog_source_names[MIN(unit->source_root_index,(uint8_t)(SC2_ARRAY_LEN(sc2_catalog_source_names)-1))]);
 }
 bool SC2_MapUnitEconomy(cstring_t unit_id, sc2TechUnitEconomy_t *out) {
     sc2CatalogUnit_t const *unit;
@@ -480,7 +475,7 @@ static void sc2_resolve_harvest_info(sc2CatalogHarvest_t const *row,sc2TechHarve
         if (src->resource_amount_request_present_mask&bit) { out->resource_amount_request_present_mask|=bit; out->resource_amount_request[i]=src->resource_amount_request[i]; }
     }
     out->value_mask|=src->value_mask;
-    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_tech_source_roots[MIN(row->source_root_index,(uint8_t)6)]);
+    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_catalog_source_names[MIN(row->source_root_index,(uint8_t)(SC2_ARRAY_LEN(sc2_catalog_source_names)-1))]);
 }
 bool SC2_MapHarvestInfo(cstring_t ability_id,sc2TechHarvestInfo_t *out) {
     if (!sc2_persistent_catalog || !ability_id || !out) return false;
@@ -514,7 +509,7 @@ static void sc2_resolve_resource_behavior(sc2CatalogResourceBehavior_t const *ro
     out->value_mask|=src->value_mask;
     out->resource_type_mask|=src->resource_type_mask;
     out->resource_state_mask|=src->resource_state_mask;
-    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_tech_source_roots[MIN(row->source_root_index,(uint8_t)6)]);
+    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_catalog_source_names[MIN(row->source_root_index,(uint8_t)(SC2_ARRAY_LEN(sc2_catalog_source_names)-1))]);
 }
 static void sc2_resolve_resource_behavior_types(void) {
     if (!sc2_persistent_catalog) return;
@@ -555,7 +550,7 @@ static void sc2_resolve_upgrade_info(sc2CatalogUpgrade_t const *row,sc2UpgradeIn
     if (*row->parent) sc2_resolve_upgrade_info(sc2_catalog_upgrade_find(sc2_persistent_catalog,row->parent),out,depth+1);
     if (row->value_mask&SC2_TECH_VALUE_MAX_LEVEL) out->max_level=row->max_level;
     out->value_mask|=row->value_mask;
-    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_tech_source_roots[MIN(row->source_root_index,(uint8_t)6)]);
+    snprintf(out->source_root,sizeof(out->source_root),"%s",sc2_catalog_source_names[MIN(row->source_root_index,(uint8_t)(SC2_ARRAY_LEN(sc2_catalog_source_names)-1))]);
 }
 bool SC2_MapUpgradeInfo(cstring_t upgrade_id,sc2UpgradeInfo_t *out) {
     if (!sc2_persistent_catalog || !upgrade_id || !out) return false;

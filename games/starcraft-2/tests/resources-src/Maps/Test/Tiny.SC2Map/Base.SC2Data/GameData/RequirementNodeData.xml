@@ -8,7 +8,13 @@
     <CRequirementCountUnit id="CountBarracksAtUnit">
         <Count Link="Alias_Barracks" State="CompleteOnlyAtUnit" Unlock="Barracks"/>
     </CRequirementCountUnit>
+    <CRequirementCountUnit id="RuntimeCountAtUnit"><Count Link="RuntimeAmmo" State="QueuedOrBetterAtUnit"/></CRequirementCountUnit>
+    <CRequirementConst id="RuntimeCountLimit"><Value value="8"/></CRequirementConst>
+    <CRequirementLt id="RuntimeCountCap"><OperandArray index="0" value="RuntimeCountAtUnit"/><OperandArray index="1" value="RuntimeCountLimit"/></CRequirementLt>
+    <CRequirementEq id="RuntimeCountEqual"><OperandArray index="0" value="RuntimeCountAtUnit"/><OperandArray index="1" value="RuntimeCountLimit"/></CRequirementEq>
+    <CRequirementNot id="RuntimeCountNotCap"><OperandArray index="0" value="RuntimeCountCap"/></CRequirementNot>
     <CRequirementConst id="OneFixture"><Value value="1"/></CRequirementConst>
+    <CRequirementConst id="RuntimeRequirementTrue"><Value value="1"/></CRequirementConst>
     <CRequirementConst id="0"/>
     <CRequirementEq id="EqZeroFixture"><OperandArray index="0" value="0"/><OperandArray index="1" value="0"/></CRequirementEq>
     <CRequirementConst id="LongRequirementNode012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"><Value value="1"/></CRequirementConst>

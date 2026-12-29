@@ -10,8 +10,17 @@ static sc2TechCountMode_t sc2_tech_count_mode(cstring_t state) {
         {"RevivableOnly",SC2_TECH_COUNT_REVIVABLE_ONLY}
     };
     if (!state || !*state) return SC2_TECH_COUNT_COMPLETE_ONLY;
-    FOR_LOOP(i,(sizeof(modes)/sizeof(modes[0]))) if (!strcmp(state,modes[i].name)) return modes[i].mode;
+    size_t length=strlen(state),suffix=strlen("AtUnit");
+    bool at_unit=length>suffix && !strcmp(state+length-suffix,"AtUnit");
+    size_t base_length=at_unit ? length-suffix : length;
+    FOR_LOOP(i,(sizeof(modes)/sizeof(modes[0])))
+        if (strlen(modes[i].name)==base_length && !strncmp(state,modes[i].name,base_length)) return modes[i].mode;
     return (sc2TechCountMode_t)-1;
+}
+
+static bool sc2_tech_state_at_unit(cstring_t state) {
+    size_t length=state ? strlen(state) : 0,suffix=strlen("AtUnit");
+    return length>suffix && !strcmp(state+length-suffix,"AtUnit");
 }
 
 static bool sc2_tech_compare(float left,sc2TechCompare_t op,float right) {
@@ -43,8 +52,8 @@ static bool sc2_tech_number(uint32_t player,uint32_t id,edict_t const *producer,
     stack[depth]=id;
     if (node->kind==SC2_TECH_NODE_COUNT_UNIT || node->kind==SC2_TECH_NODE_COUNT_UPGRADE) {
         if (!node->link[0]) return false;
-        sc2TechCountMode_t const mode=!strcmp(node->state,"CompleteOnlyAtUnit") ?
-            SC2_TECH_COUNT_COMPLETE_ONLY : sc2_tech_count_mode(node->state);
+        if (node->kind==SC2_TECH_NODE_COUNT_UNIT && sc2_tech_state_at_unit(node->state) && !producer) return false;
+        sc2TechCountMode_t const mode=sc2_tech_count_mode(node->state);
         if ((int)mode<0) return false;
         uint32_t const count=node->kind==SC2_TECH_NODE_COUNT_UNIT ?
             SC2_ProductionCountRequirement(player,node,mode,producer) :
@@ -81,7 +90,8 @@ static sc2RequirementResult_t sc2_tech_eval_node(uint32_t player,uint32_t id,
         return value!=0.0f ? SC2_REQ_TRUE : SC2_REQ_FALSE;
     }
     if (node->kind==SC2_TECH_NODE_COUNT_UNIT || node->kind==SC2_TECH_NODE_COUNT_UPGRADE) {
-        bool const at_unit=node->kind==SC2_TECH_NODE_COUNT_UNIT && !strcmp(node->state,"CompleteOnlyAtUnit");
+        bool const at_unit=node->kind==SC2_TECH_NODE_COUNT_UNIT && sc2_tech_state_at_unit(node->state);
+        if (at_unit && !producer) return SC2_REQ_UNKNOWN;
         sc2TechCountMode_t const mode=at_unit ? SC2_TECH_COUNT_COMPLETE_ONLY : sc2_tech_count_mode(node->state);
         if ((int)mode<0 || !node->link[0]) return SC2_REQ_UNKNOWN;
         uint32_t count=node->kind==SC2_TECH_NODE_COUNT_UNIT ? SC2_ProductionCountRequirement(player,node,mode,producer) :
@@ -132,6 +142,12 @@ static bool sc2_tech_requirement_allows(uint32_t player,cstring_t requirement_id
 bool SC2_TechTreeRequirementAllows(uint32_t player,cstring_t requirement_id,
                                    sc2TechRequirementKind_t kind) {
     return sc2_tech_requirement_allows(player,requirement_id,kind,NULL);
+}
+
+bool SC2_TechTreeRequirementAllowsForProducer(edict_t const *producer,cstring_t requirement_id,
+                                               sc2TechRequirementKind_t kind) {
+    if (!producer || !producer->inuse || !producer->unit.initialized || !SC2_UnitAlive(&producer->unit)) return false;
+    return sc2_tech_requirement_allows(producer->s.player,requirement_id,kind,producer);
 }
 
 static bool sc2_tech_action_command_allows(uint32_t player,sc2TechAction_t const *action) {

@@ -14,7 +14,7 @@ typedef struct { float value, max_value, regen; } sc2Vital_t;
 enum { SC2_LINK_ABIL, SC2_LINK_WEAPON, SC2_LINK_BEHAVIOR, SC2_LINK_TECH_ALIAS, SC2_LINK_KINDS };
 
 typedef struct { char link[SC2_LINK_LEN]; uint8_t level; bool disabled, hidden; } sc2UnitAbil_t;
-typedef struct { char link[SC2_LINK_LEN], turret[SC2_LINK_LEN]; bool disabled; } sc2UnitWeapon_t;
+typedef struct { char link[SC2_LINK_LEN], turret[SC2_LINK_LEN]; bool disabled, catalog_disabled; } sc2UnitWeapon_t;
 /* duration is seconds left; 0 never expires. Stack counts share one slot per link. */
 typedef struct { char link[SC2_LINK_LEN]; int32_t count; float duration; } sc2UnitBehavior_t;
 /* Cooldown and charge links are global catalog ids, so the unit, ability, and behavior

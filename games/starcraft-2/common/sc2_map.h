@@ -410,6 +410,8 @@ cstring_t        SC2_MapConversationField(cstring_t key, cstring_t field);
 
 float         SC2_MapHeightAtPoint(float x, float y);
 float         SC2_MapAirHeightAtPoint(float x, float y);
+/* Returns the authored CLIF tier at a world point; false when CLIF is absent or out of bounds. */
+bool          SC2_MapCliffLevelAtPoint(float x, float y, int32_t *level);
 box2_t          SC2_MapBounds(void);
 vec2_t       SC2_MapNormalizedPosition(float x, float y);
 vec2_t       SC2_MapDenormalizedPosition(float x, float y);

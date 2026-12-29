@@ -2,6 +2,7 @@
  * and observed effects stay distinct so button presence is not mistaken for
  * a working gameplay ability. */
 #include "shared/test.h"
+#include <stdlib.h>
 
 typedef struct {
     struct game_export globals;
@@ -83,8 +84,21 @@ static sc2UnitActionResult_t sc2_unit_action_check_button(edict_t *client, edict
     bool const has_catalog_action=SC2_MapTechActionByAbilCmd(unit->unit.type,ability,command,
                                                               &catalog_action)==SC2_TECH_LOOKUP_FOUND &&
                                   catalog_action!=NULL;
-    if (has_catalog_action) T_ASSERT(!result.enabled || (basic_eligible && result.supported));
-    else T_EQ(result.enabled,basic_eligible && result.supported);
+    bool const is_toggle=SC2_AbilityToggleCommandSupported(unit,ability,command);
+    if (is_toggle) T_EQ(result.enabled,basic_eligible && SC2_AbilityToggleCommandEnabled(unit,ability,command));
+    else if (has_catalog_action) T_ASSERT(!result.enabled || (basic_eligible && result.supported));
+    else {
+        bool const expected=basic_eligible && result.supported;
+        if (result.enabled!=expected) fprintf(stderr,"button eligibility mismatch unit=%s abilcmd=%s registered=%d supported=%d basic=%d catalog=%d toggle=%d\n",
+            unit->unit.type,button->abilcmd,result.registered,result.supported,basic_eligible,has_catalog_action,is_toggle);
+        T_EQ(result.enabled,expected);
+    }
+    sc2AbilityBehavior_t toggle_behavior={0};
+    if (is_toggle) T_ASSERT(SC2_MapAbilityBehavior(ability,&toggle_behavior));
+    int32_t toggle_before[8]={0};
+    for (uint32_t i=0;is_toggle && i<toggle_behavior.behavior_count;i++)
+        for (uint32_t j=0;j<unit->unit.behavior_n;j++) if (!strcmp(unit->unit.behaviors[j].link,toggle_behavior.behaviors[i]))
+            toggle_before[i]=unit->unit.behaviors[j].count;
 
     unit->order.kind = SC2_ORDER_NONE;
     unit->order.target = 0;
@@ -100,12 +114,22 @@ static sc2UnitActionResult_t sc2_unit_action_check_button(edict_t *client, edict
         uint8_t const queued_after=unit->production ? unit->production->count : 0;
         bool queued=queued_after>queued_before;
         bool targeted=pending_action && pending_producer==unit->s.number;
-        bool accepted=immediate_stop ? unit->order.kind==expected_kind && !unit->move.moving :
+        bool toggle_changed=false;
+        if (is_toggle) {
+            bool all_active=true,any_active=false;
+            for (uint32_t i=0;i<toggle_behavior.behavior_count;i++) {
+                int32_t count=0;
+                for (uint32_t j=0;j<unit->unit.behavior_n;j++) if (!strcmp(unit->unit.behaviors[j].link,toggle_behavior.behaviors[i])) count=unit->unit.behaviors[j].count;
+                all_active&=count>0; any_active|=count>0; toggle_changed|=count!=toggle_before[i];
+            }
+            toggle_changed=toggle_changed && ((!strcmp(command,"On") && all_active) || (!strcmp(command,"Off") && !any_active));
+        }
+        bool accepted=is_toggle ? toggle_changed : immediate_stop ? unit->order.kind==expected_kind && !unit->move.moving :
                       targeted || queued || (expected_kind!=SC2_ORDER_NONE && client->client->pending_order==expected_kind);
         T_ASSERT(accepted);
         result.issue = accepted ? "accepted" : "issue_mismatch";
-        result.effect = !accepted ? "issue_mismatch" : immediate_stop ? "confirmed_stop" :
-                        queued ? "queued_effect_not_completed" : targeted ? "target_required" :
+        result.effect = !accepted ? "issue_mismatch" : is_toggle ? (!strcmp(command,"On") ? "toggle_enabled" : "toggle_disabled") :
+                        immediate_stop ? "confirmed_stop" : queued ? "queued_effect_not_completed" : targeted ? "target_required" :
                         "order_accepted_effect_not_checked";
     } else {
         bool rejected = !SC2_PendingAction(client,NULL) &&
@@ -176,7 +200,8 @@ static FILE *sc2_unit_action_effect_file(void) {
 typedef struct {
     struct game_export globals;
     struct game_import imports;
-    edict_t edicts[3];
+    edict_t *edicts;
+    uint32_t edict_count;
     struct client_s client;
     sc2Level_t level;
     sc2PlayerState_t players[32];
@@ -185,12 +210,14 @@ typedef struct {
 
 static void sc2_unit_action_begin_frame_world(sc2UnitActionFrameSaved_t *saved, uint32_t edict_count) {
     saved->globals = globals; saved->imports = gi; saved->level = sc2_level;
-    memcpy(saved->edicts, sc2_edicts, sizeof(saved->edicts));
+    saved->edict_count=MAX(globals.num_edicts,edict_count);
+    saved->edicts=calloc(saved->edict_count,sizeof(saved->edicts[0]));
+    if (saved->edicts) memcpy(saved->edicts,sc2_edicts,saved->edict_count*sizeof(saved->edicts[0]));
     saved->client = sc2_clients[0];
     memcpy(saved->players, sc2_players, sizeof(saved->players));
     saved->test_time = sc2_test_time; saved->test_count = sc2_test_count;
     memset(&sc2_level, 0, sizeof(sc2_level));
-    memset(sc2_edicts, 0, sizeof(saved->edicts));
+    memset(sc2_edicts, 0, saved->edict_count*sizeof(saved->edicts[0]));
     memset(sc2_players, 0, sizeof(saved->players));
     globals.edicts = sc2_edicts; globals.max_clients = 0; globals.num_edicts = edict_count;
     globals.max_edicts = SC2_MAX_EDICTS;
@@ -202,8 +229,11 @@ static void sc2_unit_action_begin_frame_world(sc2UnitActionFrameSaved_t *saved, 
 }
 
 static void sc2_unit_action_end_frame_world(sc2UnitActionFrameSaved_t const *saved) {
+    if (globals.num_edicts>saved->edict_count)
+        memset(&sc2_edicts[saved->edict_count],0,(globals.num_edicts-saved->edict_count)*sizeof(sc2_edicts[0]));
     globals = saved->globals; gi = saved->imports; sc2_level = saved->level;
-    memcpy(sc2_edicts, saved->edicts, sizeof(saved->edicts));
+    if (saved->edicts) memcpy(sc2_edicts,saved->edicts,saved->edict_count*sizeof(saved->edicts[0]));
+    free(saved->edicts);
     sc2_clients[0] = saved->client;
     memcpy(sc2_players, saved->players, sizeof(saved->players));
     sc2_test_time = saved->test_time; sc2_test_count = saved->test_count;
@@ -445,6 +475,38 @@ TEST(sc2_unit_actions, thor_hammer_uses_two_authored_period_entries) {
     T_FEQ(target->unit.vitals[0].value,70.0f,0.001f);
     sc2_test_time=475; SC2_RunFrame();
     T_FEQ(target->unit.vitals[0].value,40.0f,0.001f);
+    SC2_CombatReset();
+    sc2_unit_action_end_frame_world(&saved);
+}
+
+TEST(sc2_unit_actions, siege_cannon_respects_authored_minimum_range) {
+    sc2UnitActionFrameSaved_t saved;
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"SiegeTankSieged",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Marine",2,2,(vec2_t){11.2f,10}));
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("CrucioShockCannon",&combat));
+    T_FEQ(combat.weapon.minimum_range,2.0f,0.001f);
+    float const before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    attacker->order.kind=SC2_ORDER_ATTACK;
+    attacker->order.target=target->s.number;
+    SC2_RunOrders(attacker);
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,before,0.001f);
+    T_ASSERT(!attacker->move.moving);
+    sc2_unit_action_end_frame_world(&saved);
+
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    attacker=&sc2_edicts[1]; target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"SiegeTankSieged",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Marine",2,2,(vec2_t){12.5f+attacker->unit.radius+target->unit.radius,10}));
+    attacker->order.kind=SC2_ORDER_ATTACK;
+    attacker->order.target=target->s.number;
+    SC2_RunOrders(attacker);
+    T_ASSERT(target->unit.vitals[0].value+target->unit.vitals[2].value<
+             target->unit.vitals[0].max_value+target->unit.vitals[2].max_value);
     SC2_CombatReset();
     sc2_unit_action_end_frame_world(&saved);
 }
