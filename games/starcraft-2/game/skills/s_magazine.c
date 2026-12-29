@@ -17,8 +17,14 @@ static bool sc2_magazine_requirement_allows(edict_t const *owner,sc2UnitMagazine
 
 static uint32_t sc2_magazine_edict_number(edict_t const *unit) {
     if (!unit || !globals.edicts) return SC2_MAX_EDICTS;
-    ptrdiff_t number=unit-globals.edicts;
-    return number>=0 && number<SC2_MAX_EDICTS ? (uint32_t)number : SC2_MAX_EDICTS;
+    uintptr_t const base=(uintptr_t)(void const *)globals.edicts;
+    uintptr_t const address=(uintptr_t)(void const *)unit;
+    if (address<base) return SC2_MAX_EDICTS;
+    uintptr_t const offset=address-base;
+    uintptr_t const span=(uintptr_t)SC2_MAX_EDICTS*sizeof(*unit);
+    if (offset>=span || offset%sizeof(*unit)) return SC2_MAX_EDICTS;
+    uint32_t const number=(uint32_t)(offset/sizeof(*unit));
+    return &globals.edicts[number]==unit ? number : SC2_MAX_EDICTS;
 }
 
 static uint32_t sc2_magazine_rows(edict_t const *unit,sc2UnitMagazine_t rows[SC2_MAGAZINE_CAP]) {
