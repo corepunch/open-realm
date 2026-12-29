@@ -57,7 +57,7 @@ The quest log is part of `playerState_s` — generic, game-agnostic per-player s
 | `quest_inspect <id>` | Opens journal details for a quest in the active log, without opening a giver dialog. |
 | `quest_back` | Returns from journal details to the journal. |
 | `quest_accept <id>` | Adds a quest when its matching dialog and a nearby selected giver are valid (also checks prerequisites and capacity). |
-| `quest_complete <id>` | Awards XP and copper once when objectives are complete and the matching nearby giver dialog is valid. |
+| `quest_complete <id>` | Awards XP, copper and supported weapons once after validating objectives, backpack space and the nearby giver dialog. |
 | `quest_abandon <id>` | Removes an active or completed quest from the log and clears its objective progress. |
 | `quest_close` | Hides dialog and quest log. |
 | `quest_track <id>` | Toggles tracking for an active or completed quest. |
@@ -150,8 +150,7 @@ kill objectives and the player's progress is tracked.
   to be rewarded. Rewarded IDs occupy a 65,536-bit history, while the active
   log has 16 entries. IDs outside that history are rejected.
 - `Wow_CompleteQuest(player, id)` rewards only `SV_QUEST_COMPLETE` entries,
-  records the ID, removes the active entry, and credits authoritative player
-  XP and copper. The HUD projects those values each frame.
+  places [weapon rewards](equipment.md) in free bag slots, records the ID, removes the active entry and credits XP and copper. A failed item transaction leaves the quest available to turn in.
 - `Wow_QuestAwardKillCredit(attacker, display_id)` — called from AI death
   handler; iterates `wowClient_t.quest_log`, matches display_id against kill objectives,
   increments `wc->kill_progress[slot][j]`, auto-transitions to `SV_QUEST_COMPLETE`
@@ -159,8 +158,7 @@ kill objectives and the player's progress is tracked.
 
 The generated detail table currently represents kill objectives. Quests whose
 item, interaction, exploration, or other objectives are not represented cannot
-yet transition to complete. Progress and reward history are in-memory state.
-Player-local XP and copper are initialized again by the map spawn path.
+yet transition to complete. The [character save](character-progress.md) stores quest progress, reward history, XP and copper.
 
 ## Quest Spawning (m_creature.c)
 

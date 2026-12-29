@@ -13,10 +13,15 @@ The `openwow` executable loads a WoW-specific game, menu and renderer. It uses t
 | **B** | Inspect the backpack, move or split stacks, and use consumables. [Backpack](backpack.md) |
 | **P** | Read spell details, cast a spell and assign it to an action button. [Spellbook](spellbook.md) |
 | **T** | Discover the nearby flight point or buy a route through previously discovered stops. [Flight paths](taxi.md) |
-| **First Aid** | Craft bandages from looted linen and use them from the backpack. [Crafting](crafting.md) |
+| **Character** | Check [level and XP](character-progress.md), inspect [weapons](equipment.md) and unequip gear. Select a weapon in the backpack to equip it. |
+| **Talents** | Spend points from level 10 on [Warrior or Mage talents](talents.md). |
+| **First Aid** | [Craft bandages, learn Heavy Linen and train Journeyman](crafting.md). |
+| **Social** | Manage [local contacts](social.md). Use `cmd social add friend Mira` to add a name. |
 | **Interact with an NPC** | Buy or sell provisions, recover recently sold stacks, and deposit or withdraw items at eligible NPCs. [Merchants](merchants.md) · [Bank](bank.md) |
 
 Named characters retain progress through the character-selection and game save paths. [Character progress](character-progress.md)
+
+**Save format change** — [Version 2](character-progress.md#saves) rejects older character saves and leaves them untouched.
 
 ## Engine and data coverage
 

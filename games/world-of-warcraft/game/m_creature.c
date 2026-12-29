@@ -12,6 +12,7 @@
 
 typedef struct {
     uint32_t display_id;
+    uint32_t entry;
     float min_radius;
     float walk_speed;
 } wowAmbientCreatureType_t;
@@ -46,11 +47,13 @@ static stbDbcField_t const creature_model_data_schema[] = {
 static stbDbcCache_t creature_display_info_dbc;
 static stbDbcCache_t creature_model_data_dbc;
 
+/* These starter encounters have authored display overrides for objectives and
+ * loot. Gameplay uses a template entry because many creatures share a model. */
 static wowAmbientCreatureType_t const wow_ambient_creature_types[] = {
-    { WOW_CREATURE_DISPLAY_WOLF,   18.0f, 2.0f },
-    { WOW_CREATURE_DISPLAY_BOAR,   20.0f, 1.4f },
-    { WOW_CREATURE_DISPLAY_KOBOLD, 22.0f, 0.0f },
-    { WOW_CREATURE_DISPLAY_MURLOC, 24.0f, 1.7f },
+    { WOW_CREATURE_DISPLAY_WOLF,   299, 18.0f, 2.0f }, /* Diseased Young Wolf */
+    { WOW_CREATURE_DISPLAY_BOAR,   113, 20.0f, 1.4f }, /* Stonetusk Boar */
+    { WOW_CREATURE_DISPLAY_KOBOLD,   6, 22.0f, 0.0f }, /* Kobold Vermin */
+    { WOW_CREATURE_DISPLAY_MURLOC, 735, 24.0f, 1.7f }, /* Murloc Streamrunner */
 };
 
 static wowCreatureModelCache_t wow_creature_model_cache[sizeof(wow_ambient_creature_types) /
@@ -390,7 +393,9 @@ void Wow_SpawnAmbientCreatures(vec2_t const *origin) {
             origin->x + cosf(angle) * radius,
             origin->y + sinf(angle) * radius,
         };
-        if (Wow_SpawnCreature(type->display_id, &creature_origin, (float)RAD2DEG(angle) + 180.0f, patrol_radius, type->walk_speed)) {
+        edict_t *actor = Wow_SpawnCreature(type->display_id, &creature_origin, (float)RAD2DEG(angle) + 180.0f, patrol_radius, type->walk_speed);
+        if (actor) {
+            Wow_EntityLocal(actor)->creature_entry = type->entry;
             spawned++;
         }
     }

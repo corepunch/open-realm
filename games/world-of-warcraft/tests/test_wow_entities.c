@@ -151,8 +151,11 @@ static handle_t make_creature_model_data_dbc(uint32_t *size_out) {
     return data;
 }
 
+#include "wow_test_weapon_dbc.h"
+
 /* ---- game_import stubs ---- */
 static handle_t test_read_file(cstring_t filename, uint32_t *size) {
+    if (path_eq(filename, "DBFilesClient\\ItemDisplayInfo.dbc")) return make_weapon_display_dbc(size);
     if (path_eq(filename, "DBFilesClient\\Map.dbc")) return make_map_dbc(size);
     if (path_eq(filename, "DBFilesClient\\WorldSafeLocs.dbc")) return make_world_safe_locs_dbc(size);
     if (path_eq(filename, "DBFilesClient\\CreatureDisplayInfo.dbc")) return make_creature_display_info_dbc(size);

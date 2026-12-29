@@ -299,7 +299,10 @@ static uint8_t *test_exploration_adt(uint32_t *size) {
     return data;
 }
 
+#include "wow_test_weapon_dbc.h"
+
 static handle_t test_read_file(cstring_t filename, uint32_t *size) {
+    if (path_eq(filename, "DBFilesClient\\ItemDisplayInfo.dbc")) return make_weapon_display_dbc(size);
     if (path_eq(filename, "World/Maps/WaterTest/WaterTest_32_32.adt") ||
         path_eq(filename, "World/Maps/EmptyTest/EmptyTest_32_32.adt"))
         return Wow_WaterTestReadFile(filename, size);
@@ -3650,6 +3653,8 @@ TEST(wow_game, first_aid_crafting_atomic_inventory) {
     edict_t *player = &wow_edicts[0];
     T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
+    client->profession.skill = 40;
+    client->profession.flags |= WOW_PROFESSION_KNOWN_HEAVY_LINEN;
     memset(client->inventory, 0, sizeof(client->inventory));
     client->inventory[0] = (wowHudIcon_t){"Interface\\Icons\\INV_Fabric_Linen_01.blp", "Linen Cloth", 1, 2589};
     client->inventory[1] = (wowHudIcon_t){"Interface\\Icons\\INV_Fabric_Linen_01.blp", "Linen Cloth", 1, 2589};
@@ -3878,6 +3883,7 @@ TEST(wow_game, character_save_roundtrip_and_corruption_is_atomic) {
     char path[512]; snprintf(path, sizeof(path), "%s", Test_TempPath("character-save.sav"));
     wowClient_t source = {0}, dest = {0};
     wowEntityLocal_t player = {0}, restored = {0};
+    source.profession = Wow_ProfessionInitialState();
     source.inventory[0] = (wowHudIcon_t){ .icon = "potion", .name = "Potion", .count = 3, .item_id = 118 };
     source.bank[0] = source.inventory[0];
     source.quest_count = 1; source.quest_log[0].quest_id = 42; source.quest_log[0].status = SV_QUEST_ACTIVE;
@@ -4065,6 +4071,7 @@ TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {
     wowEntityLocal_t progression = { .copper = 625, .experience = 901 };
     test_save_path("wow-character-2000000000000002.sav", path, sizeof(path));
     test_save_path("character-before-failed-spawn.sav", reference, sizeof(reference));
+    source.profession = Wow_ProfessionInitialState();
     source.inventory[0] = (wowHudIcon_t){ .icon = "potion", .name = "Potion", .count = 3, .item_id = 118 };
     T_ASSERT(Wow_CharacterSavePath(reference, &source, &progression));
 
@@ -4130,4 +4137,201 @@ TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {
     T_EQ(client->action_spells[0], SPELL_NONE);
     T_EQ(client->action_spells[1], WOW_SPELL_FIREBALL_RANK2);
     game->Shutdown(); remove(path);
+}
+
+static bool wow_test_button(cstring_t command) {
+    FOR_LOOP(i, test_ui_frame_count)
+        if (!strcmp(test_ui_frames[i].onclick, command)) return true;
+    return false;
+}
+
+TEST(wow_game, killing_a_hostile_creature_levels_once_and_projects_progress) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 399;
+    edict_t *victim = first_creature();
+    T_NOT_NULL(victim);
+    T_EQ(Wow_EntityLocal(victim)->creature_entry, 299);
+    Wow_ApplyDamage(victim, player, 1);
+    T_EQ(local->experience, 399);
+    test_ui_frame_count = 0;
+    Wow_ApplyDamage(victim, player, 2);
+    T_EQ(local->experience, 449);
+    bool xp_visible = false;
+    FOR_LOOP(i, test_ui_frame_count)
+        if (test_ui_frames[i].layer == LAYER_INFOPANEL && !strcmp(test_ui_frames[i].text, "+50 XP")) xp_visible = true;
+    T_ASSERT(xp_visible);
+    uint32_t earned = local->experience;
+    Wow_AIDie(victim, player);
+    T_EQ(local->experience, earned);
+    game->RunFrame();
+    T_EQ(player->client->ps.stats[WOW_STAT_LEVEL], 2);
+    T_EQ(player->client->ps.stats[WOW_STAT_XP], earned);
+    T_EQ(player->client->ps.stats[WOW_STAT_XP_MAX], 1300);
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    T_EQ(Wow_EntityLocal(player)->experience, earned);
+    T_EQ(player->client->ps.stats[WOW_STAT_LEVEL], 2);
+    game->Shutdown();
+}
+
+TEST(wow_game, progression_controls_and_weapon_swap_are_playable_from_the_hud) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    wowClient_t *wc = (wowClient_t *)player->client;
+    T_ASSERT(wow_test_button("character"));
+    T_ASSERT(wow_test_button("talents"));
+    T_ASSERT(wow_test_button("social"));
+    FOR_LOOP(i, test_ui_frame_count) {
+        testUiFrame_t const *button = &test_ui_frames[i];
+        if (!strcmp(button->onclick, "character") || !strcmp(button->onclick, "talents") || !strcmp(button->onclick, "social"))
+            T_ASSERT(button->y + button->h <= 287.0f / 768.0f); /* first tracked quest */
+    }
+    T_EQ(wc->inventory[4].item_id, 25);
+    game->ClientCommand(player, 1, (cstring_t[]){"backpack"});
+    test_ui_frame_count = 0;
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_select", "4"});
+    T_ASSERT(wow_test_button("equip 4"));
+    game->ClientCommand(player, 2, (cstring_t[]){"equip", "4"});
+    T_EQ(Wow_EntityLocal(player)->weapon_entry, 25);
+    T_EQ(player->s.model2, test_model_index("Item\\ObjectComponents\\Weapon\\test_blade.m2"));
+    T_EQ(Wow_EntityLocal(player)->attack_backswing, 1650);
+    T_EQ(wc->inventory[4].item_id, 37);
+    T_STREQ(wc->inventory[4].icon, "Interface\\Icons\\fixture_icon.blp");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    T_EQ(Wow_EntityLocal(player)->weapon_entry, 25);
+    game->ClientCommand(player, 1, (cstring_t[]){"unequip"});
+    T_EQ(Wow_EntityLocal(player)->weapon_entry, 0);
+    T_EQ(player->s.model2, 0);
+    game->Shutdown();
+}
+
+TEST(wow_game, earned_talent_and_first_aid_training_use_server_progress) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8\\name\\Lin");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    wowClient_t *wc = (wowClient_t *)player->client;
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    T_STREQ(player->client->ps.name, "Lin");
+    game->ClientCommand(player, 1, (cstring_t[]){"crafting"});
+    wc->inventory[6] = (wowHudIcon_t){"cloth", "Linen Cloth", 5, 2589};
+    game->ClientCommand(player, 2, (cstring_t[]){"craft", "3276"});
+    T_EQ(wc->inventory[6].count, 5);
+    game->ClientCommand(player, 2, (cstring_t[]){"craft", "3275"});
+    T_EQ(wc->profession.skill, 2);
+    T_EQ(wc->inventory[6].count, 4);
+    uint32_t copper = local->copper;
+    wc->profession.skill = 39;
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    T_EQ(local->copper, copper);
+    wc->profession.skill = 40;
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    T_EQ(local->copper, copper - 100);
+    game->ClientCommand(player, 2, (cstring_t[]){"craft", "3276"});
+    T_EQ(wc->inventory[6].count, 2);
+    wc->profession.skill = 50;
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_train"});
+    T_EQ(wc->profession.cap, 75);
+    local->experience = 27600; /* level 10 */
+    game->RunFrame();
+    T_EQ(player->client->ps.stats[WOW_STAT_LEVEL], 10);
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_train"});
+    T_EQ(wc->profession.cap, 150);
+    T_EQ(local->copper, copper - 600);
+    test_ui_frame_count = 0;
+    game->ClientCommand(player, 1, (cstring_t[]){"talents"});
+    T_ASSERT(!wc->crafting_open);
+    T_ASSERT(wow_test_button("talent 0"));
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "0"});
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "1"});
+    T_EQ(wc->talents.ranks[0], 1);
+    T_EQ(wc->talents.ranks[1], 0);
+    edict_t *creature = first_creature();
+    T_NOT_NULL(creature);
+    creature->s.origin2 = player->s.origin2;
+    wc->selected_entity = creature->s.number;
+    game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "1"});
+    T_EQ(local->cast_duration, 1400);
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "reset"});
+    T_EQ(wc->talents.ranks[0], 1);
+    game->Shutdown();
+}
+
+TEST(wow_game, contact_commands_and_character_progress_are_isolated_and_durable) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s", Test_TempPath("wow-extended-character.sav"));
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Orc\\sex\\Male\\class\\1\\name\\Lin");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    wowClient_t *wc = (wowClient_t *)player->client;
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 27600;
+    game->RunFrame();
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "1"});
+    game->ClientCommand(player, 4, (cstring_t[]){"social", "add", "friend", "lin"});
+    T_EQ(wc->social.contacts.count, 0);
+    game->ClientCommand(player, 5, (cstring_t[]){"social", "add", "friend", "Mira", "First Aid"});
+    game->ClientCommand(player, 4, (cstring_t[]){"social", "add", "ignore", "mira"});
+    game->ClientCommand(player, 3, (cstring_t[]){"social", "status", "afk"});
+    T_EQ(wc->social.contacts.count, 1);
+    T_EQ(wc->social.status, WOW_SOCIAL_AFK);
+    test_ui_frame_count = 0;
+    game->ClientCommand(player, 1, (cstring_t[]){"social"});
+    T_ASSERT(wow_test_button("social remove Mira"));
+    wc->profession.skill = 47;
+    wc->profession.flags |= WOW_PROFESSION_KNOWN_HEAVY_LINEN;
+    T_ASSERT(Wow_CharacterSavePath(path, wc, local));
+    wowClient_t restored = {0};
+    wowEntityLocal_t progress = {0};
+    T_EQ(Wow_CharacterLoadPath(path, &restored, &progress), 1);
+    T_EQ(restored.social.contacts.count, 1);
+    T_EQ(restored.social.status, WOW_SOCIAL_AVAILABLE);
+    T_STREQ(restored.social.contacts.entries[0].note, "First Aid");
+    T_EQ(restored.social.contacts.entries[0].ignored, 0);
+    T_EQ(restored.equipment.main, 37);
+    T_EQ(restored.talents.ranks[1], 1);
+    T_EQ(restored.profession.skill, 47);
+    T_EQ(restored.profession.flags, wc->profession.flags);
+    T_EQ(progress.experience, 27600);
+    game->ClientCommand(player, 3, (cstring_t[]){"social", "remove", "mIrA"});
+    T_EQ(wc->social.contacts.count, 0);
+    FILE *f = fopen(path, "r+b");
+    T_NOT_NULL(f);
+    uint32_t version = 1;
+    T_EQ(fseek(f, sizeof(uint32_t), SEEK_SET), 0);
+    T_EQ(fwrite(&version, sizeof(version), 1, f), 1);
+    fclose(f);
+    restored.profession.skill = 15;
+    T_EQ(Wow_CharacterLoadPath(path, &restored, &progress), -1);
+    T_EQ(restored.profession.skill, 15);
+    remove(path);
+    game->Shutdown();
+}
+
+TEST(wow_game, warrior_melee_talents_use_only_purchased_ranks) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *wolf = first_creature();
+    T_NOT_NULL(wolf);
+    Wow_EntityLocal(player)->experience = 35200;
+    game->RunFrame();
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "0"});
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "1"});
+    T_EQ(Wow_TalentMeleeDamage(player, wolf, 8, 0), 16);
+    T_EQ(Wow_TalentMeleeDamage(wolf, player, 8, 0), 0);
+    T_EQ(Wow_TalentMeleeDamage(wolf, player, 8, 1), 8);
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "reset"});
+    T_EQ(Wow_TalentMeleeDamage(player, wolf, 8, 0), 8);
+    T_EQ(Wow_TalentMeleeDamage(wolf, player, 8, 0), 8);
+    game->Shutdown();
 }

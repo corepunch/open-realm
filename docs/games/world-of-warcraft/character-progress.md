@@ -1,7 +1,21 @@
 # Character progress
 
-Character select stores an opaque ID in each entry of `characters.xml` and passes it to the game. Older entries acquire IDs when loaded. IDs distinguish duplicate names and a deleted character from a newly created one. Progress files use the ID, not the displayed name, and are resolved through the engine save directory.
+Character select assigns an opaque ID to each entry of `characters.xml` and passes it with the display name to the game. Existing names can be duplicated. Only a committed roster ID selects a save file. ID allocation checks for existing saves, including files left by deleted characters. Sessions without a selected ID are transient.
 
-On map change, disconnect and shutdown, the game writes a versioned, checksummed snapshot to a temporary file and atomically replaces the previous save. It restores a selected character after player initialization. It preserves backpack and bank contents, copper, experience, learned Fireball rank, quest state and kill progress, reward flags, known taxi nodes and explored-area bits and action-slot bindings. Bindings are restored only for spells allowed by the character class and learned rank; empty slots remain empty. Map transitions retain pending teleport behavior and preserve the in-memory progress even if writing fails. A failed write is reported; switching characters is rejected when the outgoing character could not be saved.
+## Saves
 
-Missing saves start fresh. Invalid or unreadable saves do not partially modify game state, and the session does not overwrite such a file. Sessions without a selected character ID are transient. Inventory, bank and progression persist; world state, position, flight in progress, and transient windows do not. Version 1 uses a fixed C structure and requires the same byte order and compatible structure layout; cross-architecture migration is not yet implemented. Character IDs are published only after the roster is atomically written; migration failures leave the session without a persistent ID. ID allocation checks for existing character save files.
+**Character saves require version 2.** The loader checks the exact structure size, version, checksum, character class for allocated talents, earned-point budget, weapon eligibility, First Aid rank and contact records before modifying the character. It rejects older or corrupt files and prevents the session from overwriting them. A missing file starts a new character. The binary format requires a compatible C structure layout and byte order.
+
+The snapshot includes the backpack and bank, copper, total XP, [equipped weapons](equipment.md), [talent ranks](talents.md), [First Aid](crafting.md), [contacts](social.md), learned Fireball rank, class-valid action bindings, quest history and kill credit, known taxi nodes and exploration. Empty action bindings stay empty. Position, active flight, open panels, current social status and combat timers are transient.
+
+On map change, disconnect and shutdown the game writes a temporary file and atomically replaces the previous save. A failed write blocks switching characters. A transition of the same character preserves progress in memory. An aborted spawn cannot overwrite the incoming save before the game restores it.
+
+## Experience and levels
+
+The server keeps total XP in `uint32_t`. The Character panel shows level, XP earned within the level and the amount needed for the next one. It uses full-width counts even where the existing 16-bit cumulative HUD stats saturate. The first 59 thresholds come from the reference client's 3.3.5a `player_xp_for_level` table. This mode caps the level at 60. Quest rewards and cheats can still add total XP up to the integer limit after the cap. Kills stop granting XP at the cap.
+
+`Wow_AIDie` is the single transition that grants credit. A living player must kill a hostile monster with an imported creature entry. The starter encounters pair their existing display overrides with template entries 299, 113, 6 and 735. The game keeps display IDs for art, loot and kill objectives. It reads the encounter level from the template minimum and uses the template's experience modifier. Shared display IDs alone cannot identify a creature's level.
+
+The [reference kill formula](https://github.com/Kelsidavis/WoWee/commit/78442f8aea8054d72e59e67ab363946edb8d0271) excludes trivial opponents. Base XP is 45 plus five times the creature level. Each level of difference adjusts the multiplier by 5 percentage points, clamped to 0.1–2.0, before the experience modifier. The combat feedback layer shows the gain for 1.5 seconds. A level change also refreshes the player frame.
+
+Run `make test-wow-game test-wow-engine test-wow-menu` for spawn-to-kill, XP rollover, training, equipment, roster identity, persistence and rejection coverage.

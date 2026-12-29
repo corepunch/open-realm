@@ -418,6 +418,7 @@ TEST(wow_ui, roster_migrates_duplicate_names_and_preserves_ids) {
     wow_ui.selected_char_idx = 0; UIWow_SetSelectedCharCvars();
     char first[512]; snprintf(first, sizeof(first), "%s", test_playerinfo);
     T_ASSERT(strstr(first, "charid") != NULL);
+    T_STREQ(Wow_InfoValueForKey(first, "name", ""), "Same & name");
     wow_ui.selected_char_idx = 1; UIWow_SetSelectedCharCvars();
     T_ASSERT(strcmp(first, test_playerinfo));
     menu.Shutdown();

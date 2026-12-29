@@ -8,6 +8,12 @@
 #include "common/stb_dbc.h"
 #include "g_taxi.h"
 #include "g_exploration.h"
+#include "g_crafting.h"
+#include "g_equipment.h"
+#include "g_talents.h"
+#include "g_social.h"
+
+enum { WOW_CONTACTS_PER_PAGE = 3 };
 
 void UI_WriteLoadingLayout(edict_t *ent);
 extern char wow_loading_texture[MAX_PATHLEN];
@@ -214,7 +220,6 @@ wowQuestDetail_t const *Wow_QuestDetail(uint32_t quest_id);
 #define WOW_MAX_EDICTS 128
 #define BZ_WOW_MOVE_MASK (WOW_MOVE_FORWARD | WOW_MOVE_BACK | WOW_MOVE_LEFT | WOW_MOVE_RIGHT)
 #define WOW_PLAYER_MODEL "Character\\Orc\\Male\\OrcMale.m2"
-#define WOW_PLAYER_WEAPON_MODEL "Item\\ObjectComponents\\Weapon\\Axe_1H_Horde_A_01.m2"
 #define WOW_CLASS_WARRIOR 1
 #define WOW_CLASS_PALADIN 2 // ChrClasses.dbc ID; Human reference class; used by quest-text substitution tests
 #define WOW_CLASS_MAGE    8
@@ -280,6 +285,13 @@ typedef struct {
     uint32_t count;
     uint32_t item_id; /* stable item entry; zero for legacy/presentation icons */
 } wowHudIcon_t;
+
+bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]);
+bool Wow_InventorySlotArg(cstring_t arg, uint32_t *slot);
+void Wow_CommandPrintf(edict_t *ent, cstring_t fmt, ...);
+bool Wow_WeaponItem(uint32_t entry, wowHudIcon_t *item);
+void Wow_ApplyEquipment(edict_t *player);
+void Wow_FreeWeaponDisplays(void);
 
 /* Per-entity game state.  Entity behaviour is driven entirely by function
  * pointers (Quake2 style); there is no type/kind tag. */
@@ -353,7 +365,8 @@ typedef struct {
     uint32_t dyn_duration;
     bool godmode;
     uint32_t copper;        /* player copper balance (written to WOW_STAT_COPPER each frame) */
-    uint32_t experience;    /* player experience, projected to the HUD */
+    uint32_t experience;    /* cumulative player experience */
+    uint32_t projected_xp;  /* full-width total used to derive current HUD stats */
     void (*think)(edict_t *);
     void (*idle)(edict_t *);
     void (*move)(edict_t *);
@@ -366,6 +379,15 @@ typedef struct {
     UINAME name;
     wowHudIcon_t inventory[WOW_UI_INVENTORY_SLOTS];
     bool inventory_initialized;
+    wowWeaponSlots_t equipment;
+    wowProfessionState_t profession;
+    wowTalents_t talents;
+    uint8_t character_class;
+    wowSocial_t social;
+    uint8_t social_page;
+    bool character_open;
+    bool talents_open;
+    bool social_open;
     wowHudIcon_t actions[WOW_UI_ACTION_SLOTS];
     uint32_t action_spells[WOW_UI_ACTION_SLOTS]; /* SPELL_NONE for an empty slot */
     uint32_t selected_entity;  /* entity this player has targeted (server-side only, not synced to client) */
@@ -420,6 +442,8 @@ typedef struct {
     uint32_t outgoing_damage;      /* last outgoing hit amount */
     uint32_t outgoing_dmg_timer;   /* ms remaining to display */
     bool combat_feedback_visible;
+    uint16_t xp_notice_ms;
+    uint32_t xp_gained;
     wowExploration_t exploration;
     uint32_t exploration_sample_ms;
     uint32_t worldmap_area_record_id;
@@ -461,7 +485,9 @@ bool Wow_MerchantBuy(edict_t *player, uint32_t index);
 bool Wow_MerchantSell(edict_t *player, uint32_t slot);
 bool Wow_MerchantBuyback(edict_t *player, uint32_t slot);
 
+bool Wow_GrantQuestWeapons(wowClient_t *client, wowQuestDetail_t const *detail);
 bool Wow_QuestWasRewarded(wowClient_t const *client, uint32_t quest_id);
+void Wow_AwardKill(edict_t *attacker, edict_t const *victim);
 
 extern wowTaxiGraph_t wow_taxi_graph;
 void UI_WriteTaxi(edict_t *ent);
@@ -557,7 +583,7 @@ uint32_t Wow_GetPlayerClass(void);
 bool Wow_SpellKnown(uint32_t class_id, uint32_t spell);
 bool Wow_PlayerKnowsSpell(edict_t *ent, uint32_t spell);
 cstring_t Wow_SpellIcon(uint32_t spell);
-void Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id);
+bool Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id);
 
 /* Ability/projectile system */
 uint32_t      Wow_FireboltModel(void);

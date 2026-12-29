@@ -4,6 +4,7 @@
 #include "g_quest_tracker.h"
 #include "g_wow_local.h"
 #include "g_character_save.h"
+#include "g_progression.h"
 #include "../common/wow_config.h"
 #include "../common/wow_view.h"
 #include "common/stb_dbc.h"
@@ -91,7 +92,7 @@ static wowHudIcon_t const wow_start_inventory[WOW_UI_INVENTORY_SLOTS] = {
     { "Interface\\Icons\\INV_Misc_Bag_08.blp",          "Worn Knapsack",           1 },
     { "Interface\\Icons\\INV_Potion_51.blp",            "Minor Healing Potion",    2, 118 },
     { "Interface\\Icons\\INV_Misc_Food_24.blp",         "Tough Jerky",             5, 117 },
-    { "Interface\\Icons\\INV_Weapon_ShortBlade_05.blp", "Worn Shortsword",         1 },
+    { "Interface\\Icons\\INV_Weapon_ShortBlade_05.blp", "Worn Shortsword",         1, 25 },
     { "Interface\\Icons\\INV_Misc_Coin_01.blp",         "Copper Coin",            10 },
 };
 
@@ -931,8 +932,8 @@ static void Wow_BeginSpellCast(edict_t *caster, uint32_t spell_id, uint32_t targ
     wowSpellDef_t const *def = &wow_spells[spell_id];
     cl->attack_damage_time = 0; cl->attack_backswing_time = 0; cl->attack_time = 0;
     cl->cast_spell     = spell_id;
-    cl->cast_duration  = def->cast_time;
-    cl->cast_remaining = def->cast_time;
+    cl->cast_duration = Wow_TalentCastTime(caster, spell_id, def->cast_time);
+    cl->cast_remaining = cl->cast_duration;
     cl->cast_target    = target_num;
     cl->cast_origin    = (vec2_t){ caster->s.origin.x, caster->s.origin.y };
     cl->cast_release_time = 0;
@@ -1328,6 +1329,37 @@ static void Wow_UpdateCamera(edict_t *ent) {
     player_set_lens(&ent->client->ps, &cam);
 }
 
+/* Keep the cumulative XP stats for existing bindings. The level bar reads
+ * the full-width within-level values, including thresholds above 65535. */
+static void Wow_ProjectExperience(edict_t *ent, uint32_t xp) {
+    wowProgressionState_t progress;
+    Wow_ProgressionState(xp, &progress);
+    Wow_EntityLocal(ent)->projected_xp = xp;
+    player_t *ps = &ent->client->ps;
+    ps->stats[WOW_STAT_LEVEL] = progress.level;
+    ps->stats[WOW_STAT_XP] = MIN(xp, UINT16_MAX);
+    ps->stats[WOW_STAT_XP_MAX] = MIN(xp - progress.level_xp + progress.next_level_xp, UINT16_MAX);
+}
+
+/* A kill can advance both a quest and a level. Refresh the retained layout
+ * at most once and keep the short XP notice on the combat feedback layer. */
+void Wow_AwardKill(edict_t *attacker, edict_t const *victim) {
+    if (!attacker || !attacker->client) return;
+    wowClient_t *wc = (wowClient_t *)attacker->client;
+    uint32_t old_level = wc->client.ps.stats[WOW_STAT_LEVEL];
+    bool quest_changed = Wow_QuestAwardKillCredit(attacker, Wow_EntityLocal(victim)->display_id);
+    uint32_t earned = Wow_ProgressionAwardKill(attacker, victim);
+    if (earned) Wow_ProjectExperience(attacker, Wow_EntityLocal(attacker)->experience);
+    if (wc->client.ps.client_ui_state != CLIENT_UI_GAME) return;
+    if (quest_changed || old_level != wc->client.ps.stats[WOW_STAT_LEVEL] || (earned && wc->character_open))
+        UI_WriteWowHud(attacker);
+    if (earned) {
+        wc->xp_gained = earned;
+        wc->xp_notice_ms = 1500;
+        UI_WriteWowCombatFeedback(attacker, true);
+    }
+}
+
 static void Wow_UpdatePlayerHud(edict_t *ent) {
     wowEntityLocal_t *local = Wow_EntityLocal(ent);
     player_t *ps;
@@ -1340,9 +1372,8 @@ static void Wow_UpdatePlayerHud(edict_t *ent) {
     ps->stats[WOW_STAT_HEALTH_MAX] = 100;
     ps->stats[WOW_STAT_POWER] = (uint16_t)local->mana;
     ps->stats[WOW_STAT_POWER_MAX] = WOW_MANA_MAX;
-    ps->stats[WOW_STAT_LEVEL] = 1;
-    ps->stats[WOW_STAT_XP] = (uint16_t)MIN(local->experience, 0xFFFFu);
-    ps->stats[WOW_STAT_XP_MAX] = 400;
+    if (!ps->stats[WOW_STAT_LEVEL] || ps->stats[WOW_STAT_XP] != MIN(local->experience, UINT16_MAX) ||
+        local->experience != local->projected_xp) Wow_ProjectExperience(ent, local->experience);
     ps->stats[WOW_STAT_COPPER] = (uint16_t)MIN(local->copper, 0xFFFFu);
     /* Cast progress: remaining ms and total ms for client-side cast bar */
     ps->stats[WOW_STAT_CAST_PROGRESS] = (uint16_t)(local->cast_spell != SPELL_NONE ? local->cast_remaining : 0);
@@ -1577,6 +1608,7 @@ static void Wow_CharacterFinish(edict_t *ent) {
         }
     }
     wow_character_ready = true;
+    Wow_ApplyEquipment(ent);
     Wow_UpdatePlayerHud(ent);
 }
 
@@ -1605,14 +1637,13 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
         local->experience = 120;
         local->attack_damage_point = 250;
         local->attack_backswing = 450;
-        local->weapon_entry = WOW_START_WEAPON_ENTRY;
     }
     ent->client = &wow_clients[0].client;
+    wow_clients[0].character_class = class_id;
     ent->inuse = true;
     ent->s.number = 0;
     snprintf(model_path, sizeof(model_path), "Character\\%s\\%s\\%s%s.m2", race, sex, race, sex);
     ent->s.model = G_RegisterModel(model_path);
-    ent->s.model2 = G_RegisterModel(WOW_PLAYER_WEAPON_MODEL);
     ent->s.appearance = appearance;
     ent->s.equipment = Wow_PackEquipment(WOW_PLAYER_EQUIPMENT_UPPER_BODY, WOW_PLAYER_EQUIPMENT_LOWER_BODY, WOW_PLAYER_EQUIPMENT_HANDS, WOW_PLAYER_EQUIPMENT_FEET);
     ent->s.origin = (vec3_t){ spawn_origin.x, spawn_origin.y, height };
@@ -1631,17 +1662,22 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
     memset(ps, 0, sizeof(*ps));
     ps->number = 0;
     ps->start_location = spawn_location;
-    snprintf(wow_clients[0].name, sizeof(wow_clients[0].name), "%s", "Thrall");
+    cstring_t info = gi.CvarString(WOW_CVAR_PLAYERINFO, "");
+    cstring_t name = Wow_InfoValueForKey(info, "name", "");
+    strlcpy(wow_clients[0].name, *name ? name : "Thrall", sizeof(wow_clients[0].name));
     {
         wowActionDef_t const *actions = (class_id == WOW_CLASS_MAGE)
             ? wow_actions_mage : wow_actions_warrior;
         if (!wow_clients[0].inventory_initialized) {
             memcpy(wow_clients[0].inventory, wow_start_inventory, sizeof(wow_start_inventory));
+            wow_clients[0].equipment.main = WOW_START_WEAPON_ENTRY;
+            wow_clients[0].profession = Wow_ProfessionInitialState();
             wow_clients[0].inventory_initialized = true;
         }
         wow_clients[0].bank_target = wow_clients[0].bank_entry = 0;
         wow_clients[0].merchant_target = wow_clients[0].merchant_entry = 0;
         wow_clients[0].merchant_buyback_view = false;
+        wow_clients[0].xp_notice_ms = 0;
         if (!wow_character_same) FOR_LOOP(i, WOW_UI_ACTION_SLOTS) {
             wow_clients[0].actions[i] = actions[i].icon;
             wow_clients[0].action_spells[i] = actions[i].icon.icon[0] ? actions[i].spell : SPELL_NONE;
@@ -1676,6 +1712,7 @@ static void Wow_Shutdown(void) {
     Wow_ClearMapOverlayCache();
     CM_WowClearTerrain();
     Wow_FreeEmotes();
+    Wow_FreeWeaponDisplays();
     WowTaxi_Free(&wow_taxi_graph);
     wow_taxi_attempted = false;
     G_FreeModels();
@@ -1695,6 +1732,7 @@ static bool Wow_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
         gi.configstring(CS_PLAYERSKINS,
             "\\race\\Human\\sex\\Male\\class\\2\\appearance\\0");
         Wow_InitPlayer(&wow_edicts[0], (vec2_t){0, 0}, -1);
+        Wow_ApplyEquipment(&wow_edicts[0]);
         return true;
     }
     if (CM_LoadMap(mapFilename, yield) && Wow_CharacterPrepare()) {
@@ -2300,8 +2338,12 @@ process_entities:
         if (e->inuse && local && local->think)
             local->think(e);
     }
-    if (ent->client->ps.client_ui_state == CLIENT_UI_GAME)
-        UI_WriteWowCombatFeedback(ent, false);
+    if (ent->client->ps.client_ui_state == CLIENT_UI_GAME) {
+        wowClient_t *client = (wowClient_t *)ent->client;
+        bool expired = client->xp_notice_ms && client->xp_notice_ms <= FRAMETIME;
+        if (client->xp_notice_ms) client->xp_notice_ms = expired ? 0 : client->xp_notice_ms - FRAMETIME;
+        UI_WriteWowCombatFeedback(ent, expired);
+    }
 }
 
 static cstring_t Wow_GetThemeValue(cstring_t filename) {
@@ -2330,11 +2372,11 @@ static void Wow_SelectEntity(edict_t *ent, edict_t *target) {
     gi.unicast(ent);
 }
 
-void Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id) {
+bool Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id) {
     wowClient_t *wc;
     bool changed = false;
 
-    if (!attacker || !attacker->client) return;
+    if (!attacker || !attacker->client) return false;
     wc = (wowClient_t *)attacker->client;
     FOR_LOOP(i, wc->quest_count) {
         svQuestEntry_t *qs = &wc->quest_log[i];
@@ -2361,7 +2403,7 @@ void Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id) {
         if (all_done)
             qs->status = SV_QUEST_COMPLETE;
     }
-    if (changed) UI_WriteWowHud(attacker);
+    return changed;
 }
 
 bool Wow_QuestWasRewarded(wowClient_t const *client, uint32_t quest_id) {
@@ -2448,11 +2490,15 @@ static void Wow_CompleteQuest(edict_t *player, uint32_t quest_id) {
         quest_id >= sizeof(client->rewarded_quests) * 8) return;
     detail = Wow_QuestDetail(quest_id);
     if (!detail) return;
-    if (state->status != SV_QUEST_COMPLETE) return;
+    if (state->status != SV_QUEST_COMPLETE || Wow_QuestWasRewarded(client, quest_id)) return;
+    if (!Wow_GrantQuestWeapons(client, detail)) {
+        Wow_CommandPrintf(player, "Could not receive the weapon reward. Check backpack space and item data.");
+        return;
+    }
     uint32_t slot = (uint32_t)(state - client->quest_log);
     client->rewarded_quests[quest_id / 8] |= 1u << (quest_id % 8);
     Wow_RemoveQuest(client, slot);
-    local->experience += MIN(detail->reward_xp, UINT32_MAX - local->experience);
+    Wow_ProgressionAddXP(player, detail->reward_xp);
     local->copper += MIN(detail->reward_gold, UINT32_MAX - local->copper);
     Wow_UpdatePlayerHud(player);
     if (client->message_count < WOW_UI_MAX_MESSAGES) {
@@ -2472,7 +2518,7 @@ static bool Wow_CheatsEnabled(void) {
 }
 
 /* Only the issuing client should receive replies to player commands. */
-static void Wow_CommandPrintf(edict_t *ent, cstring_t fmt, ...) {
+void Wow_CommandPrintf(edict_t *ent, cstring_t fmt, ...) {
     char text[1024];
     int32_t opcode = svc_console_print;
     va_list args;
@@ -2505,7 +2551,10 @@ static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (!strcasecmp(argv[1], "all")) {
         local->health = 100;
         local->mana = WOW_MANA_MAX;
-        local->experience = ent->client->ps.stats[WOW_STAT_XP_MAX];
+        wowProgressionState_t progress;
+        Wow_ProgressionState(local->experience, &progress);
+        if (progress.next_level_xp > progress.level_xp)
+            Wow_ProgressionAddXP(ent, progress.next_level_xp - progress.level_xp);
         local->copper += MIN(100000u, UINT32_MAX - local->copper);
     } else if (!strcasecmp(argv[1], "health")) {
         local->health = MIN(100, amount ? amount : 100);
@@ -2514,7 +2563,7 @@ static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     } else if (!strcasecmp(argv[1], "gold")) {
         local->copper += MIN(amount, UINT32_MAX - local->copper);
     } else if (!strcasecmp(argv[1], "xp")) {
-        local->experience += MIN(amount, UINT32_MAX - local->experience);
+        Wow_ProgressionAddXP(ent, amount);
     } else {
         Wow_CommandPrintf(ent, "WoW: unsupported give target '%s'", argv[1]);
         Wow_CheatHelp(ent);
@@ -2587,7 +2636,8 @@ static void Wow_RefreshLootSnapshot(wowClient_t *client, wowEntityLocal_t const 
 
 uint32_t Wow_InventoryStackLimit(uint32_t item_id) {
     wowItemDef_t const *def = Wow_ItemByEntry(item_id);
-    return def ? def->stack_limit : 0;
+    if (def) return def->stack_limit;
+    return item_id && Wow_WeaponByEntry(item_id) ? 1 : 0;
 }
 
 bool Wow_StorageAdd(wowHudIcon_t *slots, uint32_t slot_count, wowHudIcon_t const *item) {
@@ -2685,7 +2735,7 @@ static bool Wow_InventoryUse(edict_t *ent, uint32_t slot) {
     return true;
 }
 
-static bool Wow_InventorySlotArg(cstring_t arg, uint32_t *slot) {
+bool Wow_InventorySlotArg(cstring_t arg, uint32_t *slot) {
     char *end;
     if (!arg[0] || arg[0] < '0' || arg[0] > '9') return false;
     unsigned long value = strtoul(arg, &end, 10);
@@ -2769,6 +2819,7 @@ static void Wow_EmoteCommand(edict_t *ent, cstring_t key) {
 
 static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (((wowClient_t *)ent->client)->taxi_flying) return;
+    if (Wow_CharacterCommand(ent, argc, argv)) return;
     if (argc && !strcasecmp(argv[0], "emote")) {
         if (argc == 2) Wow_EmoteCommand(ent, argv[1]);
         else Wow_CommandPrintf(ent, "Usage: cmd emote <name|id|stop>");
@@ -3007,22 +3058,12 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         Wow_InventoryMove((wowClient_t *)ent->client, from, to, !strcasecmp(argv[0], "bag_split"));
         ((wowClient_t *)ent->client)->backpack_selected = 0;
         UI_WriteWowHud(ent);
-    } else if (argc == 1 && !strcasecmp(argv[0], "crafting")) {
-        wowClient_t *client = (wowClient_t *)ent->client;
-        client->crafting_open = !client->crafting_open;
-        if (client->crafting_open) client->spellbook_open = false;
-        UI_WriteWowHud(ent);
     } else if (argc == 2 && !strcasecmp(argv[0], "craft")) {
         char *end;
         if (!argv[1] || argv[1][0] < '0' || argv[1][0] > '9') return;
         unsigned long spell = strtoul(argv[1], &end, 10);
         if (*end || spell > UINT32_MAX) return;
         Wow_Craft(ent, (uint32_t)spell);
-        UI_WriteWowHud(ent);
-    } else if (argc >= 1 && !strcasecmp(argv[0], "spellbook")) {
-        wowClient_t *client = (wowClient_t *)ent->client;
-        client->spellbook_open = !client->spellbook_open;
-        if (client->spellbook_open) client->crafting_open = false;
         UI_WriteWowHud(ent);
     } else if (argc == 1 && !strcasecmp(argv[0], "spellbook_train_fireball")) {
         wowClient_t *client = (wowClient_t *)ent->client;
