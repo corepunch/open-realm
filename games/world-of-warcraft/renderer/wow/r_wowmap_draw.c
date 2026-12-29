@@ -39,7 +39,7 @@ bool Wow_EntityInView(renderEntity_t const *entity) {
     return Frustum_ContainsSphere(&tr.viewDef.frustum, &(sphere3_t){ .center = entity->origin, .radius = radius, });
 }
 
-bool Wow_TerrainChunkInRange(wowAdtChunk_t const *chunk) {
+bool Wow_TerrainInRange(box3_t const *bounds) {
     vec3_t camera_origin;
     vec3_t center;
     vec3_t extents;
@@ -48,20 +48,16 @@ bool Wow_TerrainChunkInRange(wowAdtChunk_t const *chunk) {
     float max_distance_sq;
     float radius;
 
-    if (!chunk) {
-        return false;
-    }
-
     camera_origin = tr.viewDef.camerastate[0].origin;
-    if (camera_origin.x < chunk->bounds.min.x) {
-        dx = chunk->bounds.min.x - camera_origin.x;
-    } else if (camera_origin.x > chunk->bounds.max.x) {
-        dx = camera_origin.x - chunk->bounds.max.x;
+    if (camera_origin.x < bounds->min.x) {
+        dx = bounds->min.x - camera_origin.x;
+    } else if (camera_origin.x > bounds->max.x) {
+        dx = camera_origin.x - bounds->max.x;
     }
-    if (camera_origin.y < chunk->bounds.min.y) {
-        dy = chunk->bounds.min.y - camera_origin.y;
-    } else if (camera_origin.y > chunk->bounds.max.y) {
-        dy = camera_origin.y - chunk->bounds.max.y;
+    if (camera_origin.y < bounds->min.y) {
+        dy = bounds->min.y - camera_origin.y;
+    } else if (camera_origin.y > bounds->max.y) {
+        dy = camera_origin.y - bounds->max.y;
     }
 
     max_distance_sq = WOW_TERRAIN_DRAW_DISTANCE * WOW_TERRAIN_DRAW_DISTANCE;
@@ -70,14 +66,14 @@ bool Wow_TerrainChunkInRange(wowAdtChunk_t const *chunk) {
     }
 
     center = (vec3_t){
-        (chunk->bounds.min.x + chunk->bounds.max.x) * 0.5f,
-        (chunk->bounds.min.y + chunk->bounds.max.y) * 0.5f,
-        (chunk->bounds.min.z + chunk->bounds.max.z) * 0.5f,
+        (bounds->min.x + bounds->max.x) * 0.5f,
+        (bounds->min.y + bounds->max.y) * 0.5f,
+        (bounds->min.z + bounds->max.z) * 0.5f,
     };
     extents = (vec3_t){
-        chunk->bounds.max.x - center.x,
-        chunk->bounds.max.y - center.y,
-        chunk->bounds.max.z - center.z,
+        bounds->max.x - center.x,
+        bounds->max.y - center.y,
+        bounds->max.z - center.z,
     };
     radius = MAX(Vector3_len(&extents), WOW_ADT_CHUNK_SIZE);
     return Frustum_ContainsSphere(&tr.viewDef.frustum, &(sphere3_t){ .center = center, .radius = radius, });

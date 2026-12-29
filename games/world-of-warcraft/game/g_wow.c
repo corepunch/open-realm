@@ -1,5 +1,6 @@
 #include "g_landmarks.h"
 #include "g_crafting.h"
+#include "g_emote.h"
 #include "g_quest_tracker.h"
 #include "g_wow_local.h"
 #include "g_character_save.h"
@@ -58,6 +59,8 @@ enum {
     WOW_PLAYER_EQUIPMENT_HANDS = 1,
     WOW_PLAYER_EQUIPMENT_FEET = 1
 };
+/* The active move identifies the lifetime. The selected model owns the sequence. */
+static wowMove_t wow_emote_once, wow_emote_loop;
 static wowMove_t wow_move_cast = { "SpellCastDirected", NULL, NULL };
 
 static struct {
@@ -1671,6 +1674,8 @@ static void Wow_Shutdown(void) {
     wow_pending_teleport.pending = false;
     Wow_CharacterFlush();
     Wow_ClearMapOverlayCache();
+    CM_WowClearTerrain();
+    Wow_FreeEmotes();
     WowTaxi_Free(&wow_taxi_graph);
     wow_taxi_attempted = false;
     G_FreeModels();
@@ -1914,19 +1919,31 @@ static bool Wow_SpawnEntities(void) {
     return true;
 }
 
-static bool Wow_TryPlayerStep(edict_t *ent, float dx, float dy) {
-    vec3_t const from = ent->s.origin;
-    vec3_t to = { from.x + dx, from.y + dy, from.z };
-    /* WMO floors can sit above the outdoor ground inside buildings. */
-    to.z = Wow_FloorHeight(to.x, to.y, from.z);
-    if ((dx != 0.0f || dy != 0.0f) &&
-        (CM_WowMoveBlocked(&from, &to) ||
-         !Wow_TerrainMoveWalkable(&from, &to, Wow_TerrainHeight(to.x, to.y))))
-        return false;
-    ent->s.origin = to;
-    return true;
+/* Resolve the supporting plane once per candidate. Swimming changes root
+ * height before the collision sweep, so a steep submerged floor cannot trap
+ * the player and a reachable bridge above the liquid still supports walking. */
+static bool Wow_SettlePlayer(vec3_t *pos, wowGround_t *ground) {
+    *ground = CM_WowGround(*pos, 1.5f);
+    bool swim = ground->water - ground->floor >= WOW_SWIM_DEPTH;
+    pos->z = swim ? ground->water - WOW_SWIM_DEPTH : ground->floor;
+    return swim;
 }
 
+static bool Wow_TryPlayerStep(edict_t *ent, vec2_t delta, bool *swimming) {
+    vec3_t from = ent->s.origin, to = {from.x + delta.x, from.y + delta.y, from.z};
+    wowGround_t ground;
+    bool swim = Wow_SettlePlayer(&to, &ground);
+    if (!swim) {
+        if (*swimming) {
+            float rise = ground.floor - (from.z + WOW_SWIM_DEPTH);
+            if (rise > Vector2_len(&delta) * WOW_MAX_WALK_SLOPE_TAN + WOW_GROUND_EPSILON) return false;
+        } else if (!Wow_TerrainMoveWalkable(&from, &to, ground.terrain)) return false;
+    }
+    if (CM_WowMoveBlocked(&from, &to)) return false;
+    ent->s.origin = to;
+    *swimming = swim;
+    return true;
+}
 
 static bool Wow_TaxiLoad(void) {
     uint32_t ns = 0, ps = 0, qs = 0;
@@ -2104,14 +2121,29 @@ static bool Wow_TaxiStep(edict_t *ent) {
     return true;
 }
 
+/* Higher-priority actions replace currentmove. An idle gesture can therefore
+ * never resume after combat, a cast, locomotion or a map change. */
+static bool Wow_PlayerLocomotion(edict_t *ent, bool moving, bool swimming) {
+    wowEntityLocal_t *local = Wow_EntityLocal(ent);
+    if (swimming) return Wow_SetSwimMove(ent, moving);
+    if (moving) return Wow_SetDirectionalMove(ent, wow_move.flags);
+    if (Wow_EntityAffectingCombat(ent)) return Wow_SetCombatReadyAnimation(ent);
+    if (local->animation && (local->currentmove == &wow_emote_loop ||
+        (local->currentmove == &wow_emote_once && local->animation->interval[1] - ent->s.frame > FRAMETIME)))
+        return true;
+    return Wow_SetStandMove(ent);
+}
+
 static void Wow_RunFrame(void) {
     edict_t *ent = &wow_edicts[0];
     vec2_t forward;
     vec2_t right;
     vec2_t dir = { 0.0f, 0.0f };
     float len;
+    wowGround_t ground;
     bool moving;
     bool locked;
+    bool swimming;
 
     wow_spawns_this_frame = 0;
 
@@ -2132,6 +2164,8 @@ static void Wow_RunFrame(void) {
     }
 
     if (Wow_TaxiStep(ent)) goto process_entities;
+
+    swimming = Wow_SettlePlayer(&ent->s.origin, &ground);
 
     Wow_AngleVectors(wow_move.yaw, &forward, &right);
 
@@ -2154,10 +2188,10 @@ static void Wow_RunFrame(void) {
 
     len = sqrtf(dir.x * dir.x + dir.y * dir.y);
     moving = len > 0.001f;
-    float step = WOW_WALK_SPEED * FRAMETIME / 1000.0f;
+    float step = (swimming ? WOW_SWIM_SPEED : WOW_WALK_SPEED) * FRAMETIME / 1000.0f;
     float input_step = moving ? step / len : 0.0f;
-    Wow_TryPlayerStep(ent, dir.x * input_step, dir.y * input_step);
-    Wow_CheckAreaTriggers(ent); /* check dungeon/zone portals after position is settled */
+    if (moving) Wow_TryPlayerStep(ent, Vector2_scale(&dir, input_step), &swimming);
+    Wow_CheckAreaTriggers(ent); /* run even at rest and against a blocked edge; portals can be crossed by state changes */
     /* Run spell cast state machine before entity lock check.
      * Cast animation plays via Wow_AdvanceEntityFrame; cooldowns tick down. */
     {
@@ -2200,7 +2234,7 @@ static void Wow_RunFrame(void) {
         float dist = Vector2_len(&delta);
         if (dist > WOW_MELEE_RANGE) {
             float approach = MIN(step, dist - WOW_MELEE_RANGE) / dist;
-            pursuing = Wow_TryPlayerStep(ent, delta.x * approach, delta.y * approach);
+            pursuing = Wow_TryPlayerStep(ent, Vector2_scale(&delta, approach), &swimming);
             if (pursuing) {
                 moving = true;
                 dir = delta;
@@ -2222,20 +2256,11 @@ static void Wow_RunFrame(void) {
     float facing = (float)DEG2RAD(wow_move.yaw);
     if (pursuing || (len > 0.001f && !((wow_move.flags & WOW_MOVE_BACK) && !(wow_move.flags & WOW_MOVE_FORWARD))))
         facing = atan2f(dir.y, dir.x);
-    if (locked) {
-        Wow_UpdateCamera(ent);
-    } else if (moving
-        ? Wow_SetDirectionalMove(ent, wow_move.flags)
-        : (Wow_EntityAffectingCombat(ent)
-            ? Wow_SetCombatReadyAnimation(ent)
-            : Wow_SetStandMove(ent))) {
+    if (!locked) {
         ent->s.angle = facing;
-        Wow_MovePlayerFrame(ent);
-        Wow_UpdateCamera(ent);
-    } else {
-        ent->s.angle = facing;
-        Wow_UpdateCamera(ent);
+        if (Wow_PlayerLocomotion(ent, moving, swimming)) Wow_MovePlayerFrame(ent);
     }
+    Wow_UpdateCamera(ent);
     /* Regen mana every frame: WOW_MANA_REGEN_PER_SEC / (1000/FRAMETIME) per tick. */
     {
         wowEntityLocal_t *pl = Wow_EntityLocal(ent);
@@ -2446,8 +2471,8 @@ static bool Wow_CheatsEnabled(void) {
     return atoi(gi.CvarString("sv_cheats", "0")) != 0;
 }
 
-/* Cheat replies belong to the issuing client; stderr alone only reaches the server operator. */
-static void Wow_CheatPrintf(edict_t *ent, cstring_t fmt, ...) {
+/* Only the issuing client should receive replies to player commands. */
+static void Wow_CommandPrintf(edict_t *ent, cstring_t fmt, ...) {
     char text[1024];
     int32_t opcode = svc_console_print;
     va_list args;
@@ -2461,7 +2486,7 @@ static void Wow_CheatPrintf(edict_t *ent, cstring_t fmt, ...) {
 }
 
 static void Wow_CheatHelp(edict_t *ent) {
-    Wow_CheatPrintf(ent, "WoW: cheats: give all|health [amount]|mana [amount]|gold [amount]|xp [amount]; god; kill");
+    Wow_CommandPrintf(ent, "WoW: cheats: give all|health [amount]|mana [amount]|gold [amount]|xp [amount]; god; kill");
 }
 
 static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
@@ -2469,7 +2494,7 @@ static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     uint32_t amount;
 
     if (!Wow_CheatsEnabled()) {
-        Wow_CheatPrintf(ent, "WoW: cheats are disabled; set sv_cheats 1");
+        Wow_CommandPrintf(ent, "WoW: cheats are disabled; set sv_cheats 1");
         return;
     }
     if (!local || argc < 2) {
@@ -2491,35 +2516,35 @@ static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     } else if (!strcasecmp(argv[1], "xp")) {
         local->experience += MIN(amount, UINT32_MAX - local->experience);
     } else {
-        Wow_CheatPrintf(ent, "WoW: unsupported give target '%s'", argv[1]);
+        Wow_CommandPrintf(ent, "WoW: unsupported give target '%s'", argv[1]);
         Wow_CheatHelp(ent);
         return;
     }
     Wow_UpdatePlayerHud(ent);
     UI_WriteWowHud(ent);
-    Wow_CheatPrintf(ent, "WoW: give %s applied", argv[1]);
+    Wow_CommandPrintf(ent, "WoW: give %s applied", argv[1]);
 }
 
 static void Wow_CheatCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     wowEntityLocal_t *local = Wow_EntityLocal(ent);
 
     if (!Wow_CheatsEnabled()) {
-        Wow_CheatPrintf(ent, "WoW: cheats are disabled; set sv_cheats 1");
+        Wow_CommandPrintf(ent, "WoW: cheats are disabled; set sv_cheats 1");
         return;
     }
     if (!local) {
-        Wow_CheatPrintf(ent, "WoW: cheat '%s' requires a player entity", argv[0]);
+        Wow_CommandPrintf(ent, "WoW: cheat '%s' requires a player entity", argv[0]);
         return;
     }
     if (!strcasecmp(argv[0], "god")) {
         local->godmode = !local->godmode;
-        Wow_CheatPrintf(ent, "WoW: god %s", local->godmode ? "on" : "off");
+        Wow_CommandPrintf(ent, "WoW: god %s", local->godmode ? "on" : "off");
     } else if (!strcasecmp(argv[0], "kill")) {
         Wow_AIDie(ent, NULL);
-        Wow_CheatPrintf(ent, "WoW: player killed");
+        Wow_CommandPrintf(ent, "WoW: player killed");
     } else {
         (void)argc;
-        Wow_CheatPrintf(ent, "WoW: unsupported cheat command '%s'", argv[0]);
+        Wow_CommandPrintf(ent, "WoW: unsupported cheat command '%s'", argv[0]);
     }
 }
 
@@ -2706,15 +2731,48 @@ static void Wow_OpenLootTarget(edict_t *ent, edict_t *corpse) {
 
     /* Loot animation: plays once then Wow_UpdatePlayerHud resets to Stand. */
     if (player_local) {
+        player_local->currentmove = NULL;
         Wow_SetEntityAnimation(ent, "Loot");
         player_local->loot_anim_timer = 1200; /* ms; long enough for bend-down pose */
     }
     UI_WriteWowHud(ent);
 }
 
+/* Resolve and validate the new sequence before replacing an active gesture.
+ * In particular, a model may lack an animation listed in the global DBC. */
+static void Wow_EmoteCommand(edict_t *ent, cstring_t key) {
+    wowEntityLocal_t *local = Wow_EntityLocal(ent);
+    if (!strcasecmp(key, "stop")) {
+        if (local->currentmove == &wow_emote_once || local->currentmove == &wow_emote_loop) Wow_SetStandMove(ent);
+        return;
+    }
+    if (local->dead || !local->health || local->pain_time || local->cast_remaining || local->cast_release_time ||
+        local->attack_time || local->loot_anim_timer || local->bandage_ticks || Wow_PlayerIsMoving() ||
+        Wow_EntityAffectingCombat(ent)) return;
+    wowGround_t ground = CM_WowGround(ent->s.origin, 1.5f);
+    if (ground.water - ground.floor >= WOW_SWIM_DEPTH) return;
+    wowEmote_t emote;
+    if (!Wow_ResolveEmote(key, &emote)) {
+        Wow_CommandPrintf(ent, "Unknown or unsupported gesture '%s'", key);
+        return;
+    }
+    animation_t const *anim = G_GetAnimation(ent->s.model, emote.animation);
+    if (!anim || anim->interval[1] <= anim->interval[0]) {
+        Wow_LogMissingAnimation(ent, emote.animation, anim != NULL);
+        Wow_CommandPrintf(ent, "This character cannot perform '%s'", key);
+        return;
+    }
+    local->currentmove = emote.looping ? &wow_emote_loop : &wow_emote_once;
+    local->animation = anim;
+    ent->s.frame = anim->interval[0];
+}
+
 static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (((wowClient_t *)ent->client)->taxi_flying) return;
-    if (argc >= 1 && !strcasecmp(argv[0], "taxi")) {
+    if (argc && !strcasecmp(argv[0], "emote")) {
+        if (argc == 2) Wow_EmoteCommand(ent, argv[1]);
+        else Wow_CommandPrintf(ent, "Usage: cmd emote <name|id|stop>");
+    } else if (argc >= 1 && !strcasecmp(argv[0], "taxi")) {
         Wow_TaxiCommand(ent, argc, argv);
     } else if (argc >= 1 && !strcasecmp(argv[0], "give")) {
         Wow_GiveCommand(ent, argc, argv);

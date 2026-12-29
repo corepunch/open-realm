@@ -199,4 +199,22 @@ TEST(wow_combat, death_holds_terminal_frame) {
     T_ASSERT(tl->corpse_timer > 0);
 }
 
+
+/* The model loader flattens sequence intervals. Movement and DBC gestures
+ * must both select the correct interval in the generated M2 archive. */
+TEST(wow_combat, player_swim_and_gesture_sequences) {
+    edict_t *actor, *target;
+    combat_prepare(&actor, &target);
+    T_ASSERT(Wow_SetSwimMove(actor, false));
+    T_EQ(actor->s.frame, 3600);
+    T_ASSERT(Wow_SetSwimMove(actor, true));
+    T_EQ(actor->s.frame, 4100);
+    animation_t const *wave = G_GetAnimation(actor->s.model, "Animation67");
+    T_NOT_NULL(wave);
+    if (wave) {
+        T_EQ(wave->interval[0], 4700);
+        T_EQ(wave->interval[1], 5050);
+    }
+}
+
 #endif /* BZ_TESTS */

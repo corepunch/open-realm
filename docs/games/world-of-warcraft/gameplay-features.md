@@ -1,38 +1,24 @@
 # WoW Gameplay Features
 
-Reference for implemented and missing gameplay features, based on comparison with WoWee (data/WoWee) as the feature checklist.
+The `openwow` game module owns gameplay and sends UI state to the generic client. It runs with the engine's own game server. WoWee connects to servers such as AzerothCore and TrinityCore using a different protocol.
 
-WoWee is a C++ client that connects to AzerothCore/TrinityCore servers over the real WoW protocol.  
-Our engine is a standalone Q2-style server+client — all game logic lives in the server module.  
-Features here use the Q2 svc_layout / server-authored UI pattern, not WoWee's ImGui approach.
+## Current coverage
 
-## Implemented
-
-| Feature | Files | Notes |
-|---------|-------|-------|
-| Creature spawning | `m_creature.c` | Wolf/boar/kobold/murloc via DBC display lookup |
-| Melee combat (auto-attack) | `g_ai.c`, `g_wow.c` | Swing animation → damage point timing |
-| Ranged spells (Fireball, Frostbolt) | `g_wow.c` | Projectile entities + impact models |
-| Healing Touch | `g_wow.c` | Self-heal via spell cast system |
-| Pain / death animations | `g_ai.c` | M2-event-derived damage_point; Death/Dead sequences |
-| Corpse entities | `g_gameobject.c` | 5-minute despawn timer |
-| Quest system | `g_wow.c`, `g_ui.c` | Paginated journal, abandonment, kill tracking, and one-time XP and copper rewards |
-| Quest kill credit | `g_wow.c` | `Wow_QuestAwardKillCredit` dispatched on death |
-| Area triggers / dungeon loading | `g_wow.c` | `Wow_CheckAreaTriggers`; cross-map warp |
-| Spawn-point selection (per race/class) | `g_playercreateinfo.c` | Generated from `playercreateinfo.csv` |
-| Action bar (12 slots) | `g_wow.c`, `g_ui.c` | Class-specific bindings shared by icons, clicks, and hotkeys |
-| Backpack (16 slots) | `g_ui.c`, `g_wow.c` | Click backpack button to toggle; slots 0-5 also in HUD bar |
-| **Loot system** | `g_ai.c`, `g_wow.c`, `g_ui.c` | Rolled on death, copper auto-taken; item click-to-take |
-| **Damage flash overlay** | `g_ai.c`, `g_ui.c` | Yellow outgoing / red incoming; 1.5 s fade |
-| HUD: health/mana bars, player frame | `g_ui.c` | `PlayerFrame.xml` geometry; 119px textured bars at x=87, values, portrait/name/level; transient rest icon awaits server state |
-| HUD: cast bar and global cooldown | `g_ui.c` | Live cast countdown and radial sweep on bound action icons |
-| HUD: copper display | `g_ui.c` | Persisted on `wowEntityLocal_t.copper` |
-| Minimap | `g_ui.c` | FT_MINIMAP viewport |
-| [Current-area world map](world-map.md) | `g_wow.c`, `g_ui.c` | Toggle with M, switch to the continent view, and recenter on the current zone |
-| Player portrait (2D per-race/sex) | `g_ui.c` | TemporaryPortrait-{sex}-{race}.blp |
-| Character creation / selection | `games/world-of-warcraft/menu/` | Race, sex, class, appearance |
-| First-login cinematics | `g_wow.c`, WoW UI XML | M2 camera playback via DBC chain |
-| DBC loading (spells, items, areas) | `common/stb_dbc.h` | Shared schema-table decoder |
+| Area | Current scope | Detail |
+|------|---------------|--------|
+| Creatures and combat | Bounded imported spawn data, melee timing, several class spells, damage/death states, loot and corpse decay. | `game/g_ai.c`, `game/g_wow.c`, `game/m_creature.c`, `game/g_gameobject.c` |
+| Quests | Server-owned quest state, giver dialogs, paged journal, kill objectives, tracking and one-time XP/copper rewards. | [Quest UI and server data](quest-ui.md) |
+| Character setup and saves | Race/class/appearance creation, character IDs, and versioned per-character saves for inventory/bank, copper/XP, quest state, learned Fireball rank, taxi discovery, explored areas and class-valid action bindings. | [Character display](m2-and-character-display.md), [character progress](character-progress.md) |
+| Backpack and bank | Sixteen slots each with moves, splits, known-item stacking, consumables, bandages and validated whole-stack bank transfers. The item catalog is intentionally small. | [Backpack](backpack.md), [bank](bank.md) |
+| Spellbook and action bar | A short server-authored class spell list, casts through shared validation, twelve bindable slots, cooldown state and one learnable Fireball rank. | [Spellbook](spellbook.md) |
+| Merchants | Nearby imported service NPCs expose prototype shared stock, buy/sell, twelve-entry session buyback and personal bank access. | [Merchants](merchants.md), [bank](bank.md) |
+| Flight paths | DBC-backed directed routes through discovered nodes, fare validation and server-driven movement along route points. | [Flight paths](taxi.md) |
+| First Aid | Two portable bandage recipes and interruptible healing using the shared inventory transaction path. | [Crafting](crafting.md) |
+| World map and exploration | Current zone/continent views, zone list, landmarks, quest pins, player marker and character-owned subzone discovery. | [World map](world-map.md) |
+| Terrain movement and water | Server-side ground/WMO queries plus Classic MCLQ and MH2O water surfaces. The game switches from wading to swimming as depth increases. | [Terrain and world rendering](terrain-and-world-rendering.md) |
+| Gestures | Server commands select DBC-backed one-shot and looping gestures (`cmd emote wave`, `cmd emote dance`, `cmd emote stop`). | `game/g_emote.c`, `game/g_animation.c` |
+| HUD and in-game UI | The player frame shows portrait, name, level, values and 119-pixel health and mana bars at x=87. The cast bar and action icons show cast and cooldown timing. Copper, minimap, damage flash and feature windows are present. The rest icon still awaits server state. | `game/g_ui.c`, [message inbox and client windows](message-inbox-ui.md) |
+| Cinematics and menu | Character selection/creation and first-login camera playback use installed UI and model data. | `menu/`, `game/g_wow.c` |
 
 ## World Labels
 
@@ -64,39 +50,50 @@ the pooled name hidden until the creature is selected, so an unselected hover ca
 
 To add a new creature type: add a `wowLootEntry_t` row to `wow_loot_table[]` and ensure its display_id matches the `WOW_CREATURE_DISPLAY_*` constant in `g_wow_local.h`.
 
-## Missing / Not Yet Implemented
+## Remaining gaps
 
-Features WoWee has that we do not, ranked roughly by gameplay importance:
+| Area | Current limit |
+|------|---------------|
+| Items and stats | The backpack catalog and merchant stock cover a few prototype items. Equipment slots, a full item database, general item effects and a character stats panel are not implemented. See [backpack](backpack.md). |
+| Spell progression | The spellbook is a short list. There is no complete class progression, talent tree or level-based stat curve. Fireball Rank 2 is a bounded training milestone. See [spellbook](spellbook.md). |
+| Professions and trainers | First Aid recipes work, but training, skill requirements and crafting cast time are absent. There is no general trainer system. See [crafting](crafting.md). |
+| Service coverage | Merchant prices/catalog are shared prototype data, and imported service spawn positions currently cover map 0. Taxi travel excludes map-changing legs and has no mount presentation. See [merchants](merchants.md) and [flight paths](taxi.md). |
+| Map and liquid scope | Map selection uses installed Classic area bounds. Party markers and interactive map objects remain open. Water/ocean surfaces support swimming, while magma/slime and their effects are outside the current liquid path. See [world map](world-map.md) and [terrain rendering](terrain-and-world-rendering.md). |
+| Gestures and community | Gestures play model animations without chat or a named recipient. General chat, whispers, friends/ignore, guilds, parties, PvP queues and WoW-protocol login are not implemented. `openwow` does not connect to AzerothCore or TrinityCore. |
+| Progression and death | Quest XP and saves exist, but there is no full leveling/stat curve, combat XP progression, ghost state or graveyard respawn flow. |
 
-| Feature | WoWee files | Notes |
-|---------|------------|-------|
-| Item tooltips on hover | `ui/chat/item_tooltip_renderer.cpp` | Show item stats when cursor is on icon |
-| Player stats window (Str/Agi/etc.) | Character panel | DBC `Chr_Races`, `Chr_Classes`, stat formulas |
-| Spellbook window | `ui/spellbook_screen.cpp` | Show all known spells; clicking casts or drags to action bar |
-| Talent window | `ui/talent_screen.cpp` | `TalentTab.dbc`, point allocation |
-| Chat system | `ui/chat/` | Dozens of channel/command/tab sub-systems |
-| Social panel (friends/ignore) | `ui/social_panel.cpp`, `game/social_handler.cpp` | |
-| Minimap zones / POI | `rendering/world_map/layers/` | Zone text overlay, quest POI dots |
-| World map browsing and overlays | `rendering/world_map/world_map_facade.cpp` | Area selection, sub-zone boundaries, party markers |
-| Vendor interaction | `pipeline/wowee_npc_services.cpp` | Buy/sell items |
-| Trainer interaction | `pipeline/wowee_trainers.cpp` | Spend skill points |
-| Mounts | `pipeline/wowee_mounts.cpp`, `rendering/animation/mount_fsm.cpp` | Mount/dismount animation FSM |
-| Pets | `pipeline/wowee_pets.cpp` | Pet summon/feed/rename |
-| Experience and leveling | Implicit in combat | Quest XP accumulates during play. Level advancement and combat XP are pending |
-| Player level scaling (health, damage) | `pipeline/wowee_stat_curves.cpp` | Level-based stat curves |
-| Enemy level badges | Target frame | Level number + skull for ??-level |
-| Target health bar | Target frame | Show selected enemy's HP |
-| Buff/debuff display | `ui/combat_ui.cpp` | Aura icons above health bar |
-| Per-action cooldowns | `ui/combat_ui.cpp` | Spell-specific timers and action-icon overlays |
-| Floating damage numbers (3D) | `rendering/spell_visual_system.cpp` | Our current version is 2D overlay near frame |
-| Emotes | `pipeline/wowee_emotes.cpp` | `/dance`, `/wave`, etc. |
-| Swim / flight animations | `rendering/animation/locomotion_fsm.cpp` | |
-| Dynamic creature spawns from DB | `pipeline/wowee_spawns.cpp` | We use AzerothCore CSV snapshot |
-| Respawn after death | `g_wow.c` has `respawn` cmd | Needs death state, ghost form, graveyard TP |
-| PvP flags | `pipeline/wowee_pvp.cpp` | |
-| Group / party system | `game/social_handler.cpp` | |
+## WoWee history milestones
 
-## Adding a New Feature
+The local [WoWee snapshot](https://github.com/Kelsidavis/WoWee/commit/3d52d5a48884096faf5d9f37215d8229f3f7b7f8) at `data/WoWee` contains 5,546 commits. The early changes show the order in which the core features arrived in February 2026.
+
+- February 2–3 tied [movement to model animation](https://github.com/Kelsidavis/WoWee/commit/76a16a214e592a0766b6b15d3b2e34ca7f2f5d42) and refined [swimming and water rendering](https://github.com/Kelsidavis/WoWee/commit/d0dac0df0782b541b8c423fd612be02d30d101b9).
+- February 4–5 added [combat, groups, loot and vendors](https://github.com/Kelsidavis/WoWee/commit/c49bb58e478e6841b39f59e6c68636908c420d4a) and [experience from kills](https://github.com/Kelsidavis/WoWee/commit/78442f8aea8054d72e59e67ab363946edb8d0271).
+- February 7–8 introduced [DBC gestures](https://github.com/Kelsidavis/WoWee/commit/0ebf4d1e5ea51be9fc38dd1a0002fa53938fbe82), [flight paths](https://github.com/Kelsidavis/WoWee/commit/3c2a728ec4e0b6c952f8c4c52d722be78a61e3a0) and [trainer services](https://github.com/Kelsidavis/WoWee/commit/9a01261401c6091eb442a0cdeaebb655e6a6aff7).
+- February 16 added [banks and auctions](https://github.com/Kelsidavis/WoWee/commit/381d8963480df3560cf9e219734dbeb7b5bdd4e7).
+
+Later fixes identify behaviors to check when extending those systems.
+
+| Area | WoWee milestone | OpenWarcraft3 relevance |
+|------|-----------------|------------------------|
+| Quest state | [c06e27ba5](https://github.com/Kelsidavis/WoWee/commit/c06e27ba52f9679d0dc54d22c5f22288b1e9c811) routes objective facts through one source for log, tracker and map. | The game supplies the journal, tracker and map from the same quest state. |
+| Quest rewards | [dd7b42f2b](https://github.com/Kelsidavis/WoWee/commit/dd7b42f2b2106a55464e39c227dfe5e0a9ea6fd3) obtains quest XP from `QuestXP.dbc`. | Generated quest rows carry reward values. A full level curve remains open. |
+| Combat | [90e5ac127](https://github.com/Kelsidavis/WoWee/commit/90e5ac1278f31f0dc399a1ddcf4a25bb9cda5897) separates target-facing policy behind a debug setting. | The game times melee hits and validates targets independently of the facing animation. |
+| Spell use | [acf08f219](https://github.com/Kelsidavis/WoWee/commit/acf08f219d516ab233b3cdde3a9985c7886a00d4) measures action-bar range from the current player position. | The server checks range and state again when casting from an action slot. |
+| Inventory and crafting | [8a3c75a2a](https://github.com/Kelsidavis/WoWee/commit/8a3c75a2a0be75c1f93db52921056268091a5aa3) fixes reagent checks that missed items in bags. | First Aid checks stacks and applies reagent and output changes together. |
+| Merchant UI | [82054a84d](https://github.com/Kelsidavis/WoWee/commit/82054a84dbced28763e2654d5d6f2cfcce91c31a) corrects vendor sale handling to transfer the held stack. | A sale transfers a whole known stack after server validation. |
+| Flight paths | [3db3348ff](https://github.com/Kelsidavis/WoWee/commit/3db3348ffa3cd9473562c1524cd70a9f9454d20e) keeps a taxi route under one trip clock. | The game charges once per trip and advances along authored route points. |
+| World-map UI | [f8da1e32b](https://github.com/Kelsidavis/WoWee/commit/f8da1e32bd0b9de9e3851639cadc2a9c5fbc5c1d) brings the map and quest log into dedicated windows. | The game sends map windows and pins to the client. |
+| Movement state | [90374faa7](https://github.com/Kelsidavis/WoWee/commit/90374faa7bf3743409c8acb312efe3c2fc3a5d76) carries the `SWIMMING` movement bit in outgoing packets. | Players change speed, height and M2 sequence using existing snapshots. |
+| Swim collision | [21afac77e](https://github.com/Kelsidavis/WoWee/commit/21afac77e8ab935dafeec53660ed50317d685607) prevents terrain from being treated as an overhead water surface. | The game samples ground and liquid separately using the same liquid grid as the renderer. |
+| Liquid rendering | [63a006ddb](https://github.com/Kelsidavis/WoWee/commit/63a006ddb7c9d9bea22fca672e3ed96c9da3584c) adjusts shallow canal color and transparency. | The current renderer distinguishes ocean and inland water. It does not shade by depth. |
+| Emotes | [cfa233fa4](https://github.com/Kelsidavis/WoWee/commit/cfa233fa49187850092e90855b5d73f3ccd58708) fixes a DoEmote request that reached the server without starting the local gesture. | The server selects a model sequence and updates the active move for each gesture. |
+| Directed emotes | [b82436fc9](https://github.com/Kelsidavis/WoWee/commit/b82436fc92030771d346692508cad518ef2d7f76) adds an emote target recipient. | Gestures currently have no recipient. |
+| Private chat | [44d236145](https://github.com/Kelsidavis/WoWee/commit/44d236145e06ae42b9f4ad5f4cc6cdc49d6b3c78) addresses an outgoing whisper to its reader. | Private recipient selection and visibility rules remain open. |
+| Guild events | [69fa7b20f](https://github.com/Kelsidavis/WoWee/commit/69fa7b20ff451ce38cf1e12d5102858f8673bb9a) presents guild events as system messages using the game's wording. | The game has no guild event feed. |
+| Guild state | [27ea51332](https://github.com/Kelsidavis/WoWee/commit/27ea51332eb744f4973c60afe724b48854295b9e) notices guild membership changes during a session. | There is no persistent guild membership or live roster. |
+| Online entry | [7483fdf6f](https://github.com/Kelsidavis/WoWee/commit/7483fdf6fb5316b3e26ae092a3e10b5d9fb84d2b) adds a server choice to the login card. | The launcher selects local data and uses the engine’s own server. |
+
+## Adding a new feature
 
 1. Check WoWee's `src/` for the closest analog (game logic in `game/`, UI in `ui/`, data in `pipeline/`).
 2. Our game logic lives in `games/world-of-warcraft/game/`; server-authored UI in `g_ui.c`.

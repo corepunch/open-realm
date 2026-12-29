@@ -62,6 +62,7 @@ static const shader_desc_t sd_wow_terrain = {
         UNIFORM(wmoAmbient,     UT_FLOAT_VEC3, PRECISION_LOW),
         UNIFORM(wmoLightAdd,    UT_FLOAT_VEC3, PRECISION_LOW),
         UNIFORM(wmoBlendMode,   UT_INT,        PRECISION_LOW),
+        UNIFORM(liquidPhase,    UT_FLOAT,      PRECISION_HIGH),
         UNIFORM(alphaOrigin,    UT_FLOAT_VEC2, PRECISION_LOW),
         UNIFORM(alphaAtlasChunks, UT_FLOAT,    PRECISION_LOW),
         UNIFORM(fogEnable,      UT_BOOL,       PRECISION_LOW),
@@ -100,12 +101,21 @@ static const shader_desc_t sd_wow_terrain = {
         "  return atlasTexel / alphaAtlasSize;\n"
         "}\n"
         "vec4 frag() {\n"
-        "  vec2 alphaCoord = adtAlphaCoord(v_texcoord * 0.125);\n"
-        "  vec4 tex1 = texture(u_texture0, v_texcoord);\n"
         "  vec4 color;\n"
-        "  if (u_singleTexture) {\n"
-        "    color = tex1;\n"
+        "  if (u_singleTexture && u_wmoBlendMode == " BZ_WOW_STR(WOW_TERRAIN_LIQUID) ") {\n"
+        "    vec2 uv = vec2(dot(v_world.xy, vec2(0.13,0.31)), dot(v_world.xy, vec2(0.17,-0.23)));\n"
+        "    vec2 wave = abs(fract(uv + vec2(1.0,-2.0) * u_liquidPhase) - 0.5);\n"
+        "    float nearFade = 1.0 - smoothstep(20.0, 85.0, distance(v_world, u_fogCamera));\n"
+        "    float crest = nearFade * smoothstep(0.62, 1.0, wave.x + wave.y);\n"
+        "    color = vec4(v_color.rgb * v_lighting + vec3(0.12,0.16,0.18) * crest, v_color.a + 0.15 * (1.0-nearFade));\n"
+        "  } else if (u_singleTexture) {\n"
+        "    color = texture(u_texture0, v_texcoord);\n"
+        "    vec3 mocv = 2.0 * v_color.rgb;\n"
+        "    if (u_wmoIndoor) color.rgb = color.rgb * mocv + u_wmoAmbient + u_wmoLightAdd;\n"
+        "    else color.rgb *= v_lighting * max(mocv, vec3(0.5));\n"
         "  } else {\n"
+        "    vec2 alphaCoord = adtAlphaCoord(v_texcoord * 0.125);\n"
+        "    vec4 tex1 = texture(u_texture0, v_texcoord);\n"
         "    vec3 alphaBlend = texture(u_alphaTexture, alphaCoord).gba;\n"
         "    vec4 tex2 = texture(u_texture1, v_texcoord);\n"
         "    vec4 tex3 = texture(u_texture2, v_texcoord);\n"
@@ -117,12 +127,6 @@ static const shader_desc_t sd_wow_terrain = {
         "    } else {\n"
         "      color = mix(mix(mix(tex1, tex2, alphaBlend.r), tex3, alphaBlend.g), tex4, alphaBlend.b);\n"
         "    }\n"
-        "  }\n"
-        "  if (u_singleTexture) {\n"
-        "    vec3 mocv = 2.0 * v_color.rgb;\n"
-        "    if (u_wmoIndoor) color.rgb = color.rgb * mocv + u_wmoAmbient + u_wmoLightAdd;\n"
-        "    else color.rgb *= v_lighting * max(mocv, vec3(0.5));\n"
-        "  } else {\n"
         "    color.rgb *= v_color.rgb * v_lighting;\n"
         "  }\n"
         "  if (u_fogEnable) {\n"

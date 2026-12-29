@@ -227,6 +227,8 @@ wowQuestDetail_t const *Wow_QuestDetail(uint32_t quest_id);
 #define WOW_MOVE_LEFT 4
 #define WOW_MOVE_RIGHT 8
 #define WOW_WALK_SPEED 7.0f
+#define WOW_SWIM_SPEED 4.7f // units/second; water pace is slower than ground pace; controls horizontal swimming
+#define WOW_SWIM_DEPTH WOW_CAMERA_EYE_HEIGHT // keep the swimmer above the floor when eyes reach the surface
 #define WOW_MELEE_RANGE 5.0f
 #define WOW_CAMERA_MIN_PITCH 305.0f
 #define WOW_CAMERA_MAX_PITCH 355.0f
@@ -494,12 +496,17 @@ static inline void G_DbcFreeMem(void *p) { gi.MemFree(p); }
 /* Shared game I/O table (defined in g_wow.c) for stb_dbc.h's cache. */
 extern stbDbcIO_t const g_dbc_io;
 
+void G_M2AnimationName(uint16_t id, string_t out, uint32_t out_size);
 int          G_RegisterModel(cstring_t filename);
 animation_t const *G_GetAnimation(uint32_t modelindex, cstring_t animname);
 float        G_GetAttachmentZ(uint32_t modelindex, int aid);
 void         G_FreeModels(void);
 
 float Wow_Clamp(float value, float min_value, float max_value);
+/* Absolute terrain, reachable collision floor, and swimmable surface at one XY. */
+typedef struct { float terrain, floor, water; } wowGround_t;
+wowGround_t CM_WowGround(vec3_t pos, float step_up);
+void CM_WowClearTerrain(void);
 float Wow_TerrainHeight(float x, float y);
 float Wow_FloorHeight(float x, float y, float z);
 bool Wow_TerrainMoveWalkable(vec3_t const *from, vec3_t const *to, float terrain);
@@ -523,6 +530,7 @@ bool Wow_SetStandMove(edict_t *ent);
 bool Wow_SetRunMove(edict_t *ent);
 bool Wow_SetWalkMove(edict_t *ent);
 bool Wow_SetDirectionalMove(edict_t *ent, uint32_t flags);
+bool Wow_SetSwimMove(edict_t *ent, bool moving);
 bool Wow_SetCombatReadyAnimation(edict_t *ent);
 void Wow_AIRunFrame(edict_t *ent);
 void Wow_SpawnAmbientCreatures(vec2_t const *origin);

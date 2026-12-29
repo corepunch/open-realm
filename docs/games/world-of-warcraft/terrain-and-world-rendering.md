@@ -156,7 +156,7 @@ boundary remain visible because the test subtracts their sphere radius.
 
 Large buildings, city blocks, caves, and most dungeon shells are WMO geometry. A WMO is divided into groups (typically rooms or exterior sections), while `MOPT`/`MOPR` describe portals and group relationships. Treating a dungeon as one ordinary mesh throws away the format's principal visibility accelerator.
 
-Many instance maps use the WDT global-WMO form: `MPHD` marks the map accordingly and WDT-level `MWMO`/`MODF` chunks place the shell instead of per-tile ADTs doing so. `Wow_LoadWdtTiles` currently consumes only `MPHD` and `MAIN`, so global-WMO placement must be added before those dungeon shells can share the normal WMO rendering and collision paths. Do not invent terrain tiles for these maps.
+For global-WMO instance maps, `Wow_LoadWdtTiles` reads `MPHD` bit 0 and `MAIN`, then resolves WDT-level `MWMO`, `MWID` and `MODF` placements. Terrain liquids are scoped to ADT tiles. Any indoor water requires the separate WMO group `MLIQ` path.
 
 The current renderer already performs two useful reductions: per-group frustum/fog culling for sparse views and model-wide material batches for dense views. The next meaningful upgrade is conservative portal traversal when the camera is confidently inside an interior group:
 
@@ -453,49 +453,29 @@ without covering it.
 
 ## Water
 
-Classic WoW uses two liquid formats depending on client version.
+`common/wow_liquid.c` visits liquid layers once per ADT load in each consumer. The renderer and collision cache receive a borrowed surface with absolute Z values, a 9×9 grid and one bit per cell in an 8×8 mask. The map chunk index is `index_y * 16 + index_x`. Rows advance along world −X, columns along −Y. Both consumers split a quad from its top left vertex to its bottom right vertex. Interpolating the terrain's center vertex here would put the swimmer at a different height from the visible surface.
 
-### MCLQ (Vanilla / TBC)
+### Classic and TBC
 
-`MCLQ` is a sub-chunk inside each `MCNK` rather than a tile-level block. The MCNK
-header `liquid_offset` and `liquid_size` fields point to it; `MCNK.flags` bits 2–5
-identify the liquid type (river=2, ocean=4, magma=8, slime=16). The data layout is:
+`MCNK` flags 0x04 and 0x08 identify inland and ocean water. The offset at +0x60 counts from the MCNK tag and the span at +0x64 includes the MCLQ header. The [MCLQ payload](https://docs.rs/wow-adt/latest/wow_adt/chunks/mcnk/mclq/struct.MclqChunk.html) starts with two range floats and 81 eight-byte records. The last four bytes of each record contain an absolute float height. The 64 tile flags start at payload byte 656. A low nibble of 15 marks a dry cell. The high bit can indicate fatigue water and does not erase the surface. Trailing flow records have no effect on collision.
 
-- **Heights**: 9×9 float grid (81 floats) covering the chunk's XY footprint.
-- **Tile flags**: 8×8 byte grid; value `0x0F` marks a dry cell — skip it when building
-  geometry. Remaining cells emit one quad from four adjacent height samples.
-- **Flow data**: two `SWFlowv` entries (direction, position, velocity) at the end;
-  seldom populated in world terrain.
+### Wrath
 
-The `r_wowmap_adt.c` parser detects `MCLQ` and comments it as needing a liquid
-rendering pass. No geometry is built yet.
+Each of the 256 twelve-byte `MH2O` descriptors addresses a list of 24-byte instances relative to the payload. A listed layer replaces the legacy data for that chunk. Each instance has its own rectangle. Its optional existence mask is packed least-significant bit first at the **rectangle width**, so a 3×4 pond needs two bytes. A zero offset means the entire rectangle is present. Vertex data uses [LVF 0–3](https://docs.rs/wow-adt/latest/wow_adt/chunks/mh2o/instance/enum.LiquidVertexFormat.html). Depth-only or absent vertex data uses the instance level. Other layouts put the float height plane first. Water and ocean selection uses [LiquidType.dbc column 3](https://trinitycore.info/files/DBC/335/liquidtype), resolved from the layer's foreign key. Only maps with active MH2O instances read this table.
 
-### MH2O (WotLK+)
+### Rendering and movement
 
-`MH2O` lives at tile level (one block per ADT). A 256-entry header array (one entry per
-`MCNK`) points to `SMLiquidChunk` descriptors; each descriptor carries a `liquidType`
-DBC reference, a `LiquidVertexFormat` (LVF) code, min/max height shortcuts, and offsets
-into per-instance heightmap data and a bitmask of which cells exist. The variable-size
-sub-grid allows partial liquid coverage within a chunk — only cells where the exists
-bitmask bit is set emit geometry.
+- `Wow_LoadAdt` builds one static batch per wet tile. A full, level chunk takes six vertices in place of 384. `Wow_DrawAlphaSurfaces` culls tile bounds, then draws after actors, with depth testing, blending and fog enabled. It disables depth writes only for the liquid pass. Two scrolling wave patterns share an eight-second phase. Tile eviction releases the GPU buffers.
+- `CM_GetWaterHeightAtPoint` returns the highest visible layer above terrain, or ground height on dry land. The collision cache holds layers only for wet chunks. Tile eviction releases those layers. Map reset and shutdown also free the material table.
+- `CM_WowGround` samples the terrain and water together, then traces reachable WMO floors. The game keeps players walking on bridges and in shallows. At one eye height of depth, movement uses the water surface for the collision sweep and the camera target. Moving and stationary swimmers select M2 sequences 42 and 41. The same step code drives manual movement and melee pursuit. Taxi travel owns the player's position while in flight.
+- Run `make test-wow-wmo test-wow-game test-wow-engine` to cover disk layout, masks, mesh topology, height sampling, map replacement, motion and generated M2 sequence selection. The fixture suite does not require game archives.
 
-### Rendering plan
-
-Both formats share the same render requirements:
-
-1. Build a quad mesh from the height grid, skipping dry/absent cells.
-2. Submit as a separate **liquid pass** after all opaque geometry (terrain, WMO, M2).
-   Depth test ON, depth write OFF, alpha blending ON so transparent water shows
-   geometry beneath it.
-3. Animate UV coordinates each frame with a time-driven scroll to approximate wave
-   movement. A scrolling normal map can replace the flat-UV approximation later.
-
-Water is the largest currently unrendered terrain feature.
+The relevant WoWee history includes [swim collision](https://github.com/Kelsidavis/WoWee/commit/1951dbd9e6fed96e719a751d2c45d3d909fe7ba6), [Classic MCLQ](https://github.com/Kelsidavis/WoWee/commit/bf31da8c139aab20686dc3d5c35aa0abe34e5949), [shallow water](https://github.com/Kelsidavis/WoWee/commit/e778e21f6fc862259b66104ddde08dd8794da2be) and the [partial pond mask correction](https://github.com/Kelsidavis/WoWee/commit/5085493374b52227328303e6f5cf1a0543f5952a).
 
 ## Current Limits
 
 - Terrain rendering is the core focus.
-- **Water** (MCLQ / MH2O) is parsed but produces no geometry — largest unrendered feature.
+- Water support covers ADT surface swimming. Diving, breathing, fatigue, damaging liquids and WMO interior pools remain open.
 - **MCSH** alpha-map modulation is implemented; the fragment-shader final-color multiply (upload 64×64 R8 per chunk) is not yet done.
 - **Alpha chunk-edge feathering** is absent; hard seam lines may appear at chunk boundaries.
 - DBC-driven lighting, WMO portals, and some animation fidelity are incomplete.

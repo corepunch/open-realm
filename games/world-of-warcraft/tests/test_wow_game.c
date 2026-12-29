@@ -15,6 +15,8 @@
 #include "common/wow_coords.h"
 #include "client/menu.h"
 
+handle_t Wow_WaterTestReadFile(cstring_t path, uint32_t *size);
+
 
 typedef struct {
     char name[MAX_PATHLEN];
@@ -105,6 +107,10 @@ static animation_t test_animations[] = {
     { .name = "Stand",        .interval = { 0, 1000 } },
     { .name = "Walk",         .interval = { 0, 1000 } },
     { .name = "Run",          .interval = { 0, 1000 } },
+    { .name = "Animation67",  .interval = { 300, 550 } },
+    { .name = "Animation69",  .interval = { 600, 800 } },
+    { .name = "SwimIdle",     .interval = { 0, 1000 } },
+    { .name = "Swim",         .interval = { 0, 1000 } },
     { .name = "Ready1H",      .interval = { 0, 1000 } },
     { .name = "ReadyUnarmed", .interval = { 0, 1000 } },
     { .name = "Attack1H",     .interval = { 0, 1000 } },
@@ -294,6 +300,32 @@ static uint8_t *test_exploration_adt(uint32_t *size) {
 }
 
 static handle_t test_read_file(cstring_t filename, uint32_t *size) {
+    if (path_eq(filename, "World/Maps/WaterTest/WaterTest_32_32.adt") ||
+        path_eq(filename, "World/Maps/EmptyTest/EmptyTest_32_32.adt"))
+        return Wow_WaterTestReadFile(filename, size);
+    if (path_eq(filename, "DBFilesClient\\EmotesText.dbc")) {
+        cstring_t names[] = {"wave", "dance", "sit", "absent"};
+        uint8_t *data = alloc_dbc(4, 19, 32, size), *strings = data + 20 + 4 * 76;
+        uint32_t cursor = 1;
+        FOR_LOOP(i, 4) {
+            uint8_t *row = data + 20 + i * 76;
+            putfield(row, 0, i + 1);
+            putfield(row, 1, add_string(strings, &cursor, names[i]));
+            putfield(row, 2, (i + 1) * 100);
+        }
+        return data;
+    }
+    if (path_eq(filename, "DBFilesClient\\Emotes.dbc")) {
+        uint8_t *data = alloc_dbc(4, 7, 1, size);
+        uint32_t anim[] = {67, 69, 72, 89}, proc[] = {0, 2, 1, 0};
+        FOR_LOOP(i, 4) {
+            uint8_t *row = data + 20 + i * 28;
+            putfield(row, 0, (i + 1) * 100);
+            putfield(row, 2, anim[i]);
+            putfield(row, 4, proc[i]);
+        }
+        return data;
+    }
     if (test_subzone_terrain && path_eq(filename, "World/Maps/Azeroth/Azeroth_32_32.adt"))
         return test_exploration_adt(size);
     if (test_worldmap_fixture && (path_eq(filename, "Interface\\WorldMap\\TestZone\\Valley2.blp") ||
@@ -722,6 +754,9 @@ static struct game_export *init_game(void) {
     game->Init();
     return game;
 }
+
+/* Initialize game imports before standalone common-world tests call CM_LoadMapFormat. */
+void Wow_TestInitializeGame(void) { (void)init_game(); }
 
 /* Older quest-state tests exercise progression independently of NPC spawning.
  * Give those tests a nearby synthetic giver and use the same commands as play. */
@@ -2027,6 +2062,50 @@ TEST(wow_game, quest_dialog_shows_kill_progress_text) {
     if (game->Shutdown) game->Shutdown();
 }
 
+/* One-shot and continuous gestures share the actual command, model and movement scheduler. */
+TEST(wow_game, gestures_finish_loop_stop_and_yield_to_movement) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    cstring_t wave[] = {"emote", "wave"}, dance[] = {"emote", "dance"}, stop[] = {"emote", "stop"};
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "0", "0", "328", "8.5"});
+    game->RunFrame();
+    game->ClientCommand(player, 2, wave);
+    T_EQ(player->s.frame, 300);
+    game->RunFrame();
+    T_EQ(player->s.frame, 400);
+    game->ClientCommand(player, 2, (cstring_t[]){"emote", "absent"});
+    T_EQ(player->s.frame, 400);
+    game->RunFrame();
+    T_EQ(player->s.frame, 500);
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Stand");
+    game->ClientCommand(player, 2, dance);
+    FOR_LOOP(i, 5) game->RunFrame();
+    T_EQ(player->s.frame, 700);
+    game->ClientCommand(player, 2, stop);
+    T_STREQ(local->animation->name, "Stand");
+    game->ClientCommand(player, 2, dance);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "1", "0", "328", "8.5"});
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Run");
+    game->ClientCommand(player, 2, wave);
+    T_STREQ(local->animation->name, "Run");
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "0", "0", "328", "8.5"});
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Stand");
+    local->cast_remaining = 100;
+    game->ClientCommand(player, 2, dance);
+    T_STREQ(local->animation->name, "Stand");
+    local->cast_remaining = 0;
+    local->dead = true;
+    game->ClientCommand(player, 2, wave);
+    T_STREQ(local->animation->name, "Stand");
+    game->Shutdown();
+}
+
 /* Strafing turns the model to face the direction of travel; backpedal preserves facing. */
 TEST(wow_game, wow_directional_movement_animations) {
     struct game_export *game = init_game();
@@ -2055,6 +2134,73 @@ TEST(wow_game, wow_directional_movement_animations) {
     T_FEQ(player->s.angle, facing, 0.001f);
     if (game->Shutdown) game->Shutdown();
 }
+
+TEST(wow_game, dry_map_prefers_first_matching_safe_location) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    /* Two safe locations can share XY at different elevations. */
+    vec2_t point = world.info.players[0].startingPosition;
+    vec2_t other = world.info.players[1].startingPosition;
+    world.info.players[1].startingPosition = point;
+    T_FEQ(CM_GetHeightAtPoint(point.x, point.y), 78.0f, 0.001f);
+    T_FEQ(CM_GetWaterHeightAtPoint(point.x, point.y), 78.0f, 0.001f);
+    world.info.players[1].startingPosition = other;
+    if (game->Shutdown) game->Shutdown();
+}
+
+TEST(wow_game, player_swims_at_surface_then_returns_to_ground_locomotion) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    cstring_t forward[] = { "move", "1", "0", "328", "8.5" };
+    cstring_t idle[] = { "move", "0", "0", "328", "8.5" };
+    float const unit = 533.333313f / 128.0f;
+    float start_x;
+
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    T_ASSERT(CM_LoadMapFormat("World/Maps/WaterTest/WaterTest.wdt", test_loading_frame));
+    player->s.origin = (vec3_t){ 1.0f - 3.5f * unit, 1.0f - 2.3f * unit, 0.0f };
+    player->s.origin2 = (vec2_t){ player->s.origin.x, player->s.origin.y };
+    game->ClientCommand(player, 5, forward);
+    FOR_LOOP(i, 3) game->RunFrame(); /* Walk from dry terrain into the authored liquid cell. */
+    T_STREQ(local->animation->name, "Swim");
+    T_FEQ(player->s.origin.z + WOW_CAMERA_EYE_HEIGHT,
+          CM_GetWaterHeightAtPoint(player->s.origin.x, player->s.origin.y), 0.01f);
+
+    game->ClientCommand(player, 5, idle);
+    game->RunFrame();
+    T_STREQ(local->animation->name, "SwimIdle");
+
+    game->ClientCommand(player, 5, forward);
+    start_x = player->s.origin.x;
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Swim");
+    T_FEQ(player->s.origin.x - start_x, WOW_SWIM_SPEED * FRAMETIME / 1000.0f, 0.01f);
+    T_ASSERT(!((wowClient_t *)player->client)->taxi_flying);
+
+    bool left_water = false;
+    FOR_LOOP(i, 12) {
+        game->RunFrame();
+        if (!strcmp(local->animation->name, "Run")) { left_water = true; break; }
+    }
+    T_ASSERT(left_water);
+    T_FEQ(player->s.origin.z, CM_GetHeightAtPoint(player->s.origin.x, player->s.origin.y), 0.01f);
+
+    game->ClientCommand(player, 5, idle);
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Stand");
+
+    player->s.origin = (vec3_t){ 1.0f - 2.1f * unit, 1.0f - 2.1f * unit, player->s.origin.z };
+    player->s.origin2 = (vec2_t){ player->s.origin.x, player->s.origin.y };
+    T_ASSERT(CM_GetWaterHeightAtPoint(player->s.origin.x, player->s.origin.y) > 0.0f);
+    T_ASSERT(CM_GetWaterHeightAtPoint(player->s.origin.x, player->s.origin.y) < WOW_SWIM_DEPTH);
+    game->RunFrame();
+    T_STREQ(local->animation->name, "Stand");
+    T_FEQ(player->s.origin.z, 0.0f, 0.01f);
+    if (game->Shutdown) game->Shutdown();
+}
+
 
 TEST(wow_game, playercreate_map_comes_from_spawn_table) {
     struct game_export *game = init_game();

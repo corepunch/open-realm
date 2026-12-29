@@ -1,4 +1,5 @@
 #include "r_wowmap.h"
+#include "r_wowmap_liquid.h"
 
 void Wow_RegisterMap(cstring_t mapFileName) {
     PATHSTR path;
@@ -127,7 +128,7 @@ static void Wow_DrawTerrainAndWmos(wowDrawStats_t *stats) {
             continue;
         }
         stats->considered++;
-        if (!Wow_TerrainChunkInRange(chunk)) {
+        if (!Wow_TerrainInRange(&chunk->bounds)) {
             continue;
         }
         Wow_BindWorldTexture(chunk->textures[0] ? chunk->textures[0] : tr.texture[TEX_WHITE], 0, bound_textures, &texture_binds);
@@ -490,5 +491,34 @@ void Wow_DrawWorld(void) {
     }
 }
 
+/* The world pass left the terrain program in world space with the current
+ * camera and fog. Bind it once after actors, only if a wet tile is visible. */
 void Wow_DrawAlphaSurfaces(void) {
+    bool drawing = false;
+    if (!wow_world.liquids || !wow_terrain_shader.prog.progid || (wow_world.wdt_flags & 1) ||
+        (tr.viewDef.rdflags & (RDF_NOWORLDMODEL | RDF_USE_ENTITY_CAMERA)) || !R_CvarEnabled("r_terrain", "1"))
+        return;
+    for (wowLiquidChunk_t *liquid = wow_world.liquids; liquid; liquid = liquid->next) {
+        if (!Wow_TerrainInRange(&liquid->bounds)) continue;
+        if (!drawing) {
+            wow_terrain_shader.state.singleTexture = true;
+            wow_terrain_shader.state.wmoBlendMode = WOW_TERRAIN_LIQUID;
+            wow_terrain_shader.state.liquidPhase = Wow_LiquidPhase(tr.viewDef.time);
+            R_Call(glEnable, GL_DEPTH_TEST);
+            R_Call(glDepthFunc, GL_LEQUAL);
+            R_Call(glDisable, GL_CULL_FACE);
+            R_Call(glEnable, GL_BLEND);
+            R_Call(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            R_Call(glDepthMask, GL_FALSE);
+            R_ApplyShader(&wow_terrain_shader);
+            drawing = true;
+        }
+        R_DrawBuffer(liquid->buffer, liquid->num_vertices);
+    }
+    if (!drawing) return;
+    R_Call(glDepthMask, GL_TRUE);
+    R_Call(glDisable, GL_BLEND);
+    R_Call(glEnable, GL_CULL_FACE);
+    wow_terrain_shader.state.wmoBlendMode = 0;
+    wow_terrain_shader.state.singleTexture = false;
 }

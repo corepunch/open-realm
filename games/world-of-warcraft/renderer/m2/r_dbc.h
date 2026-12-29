@@ -1,7 +1,10 @@
 #ifndef WOW_R_DBC_H
 #define WOW_R_DBC_H
 
-#include "common/shared.h"
+#include "common/stb_dbc.h"
+
+/* Renderer filesystem and allocator for model and terrain DBC readers. */
+extern stbDbcIO_t const m2_dbc_io;
 
 #define M2_NUM_GEOSET_GROUPS 16
 #define M2_CHAR_TEX_PRIORITIES 7

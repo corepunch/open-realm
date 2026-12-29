@@ -261,6 +261,9 @@ exist but not read or unmapped.
 
 | DBC | Status | Consumer | Purpose |
 | --- | --- | --- | --- |
+| `EmotesText` | partial | `g_emote.c` | command name to emote ID |
+| `Emotes` | partial | `g_emote.c` | animation sequence and playback mode |
+| `LiquidType` | partial | `wow_liquid.c` | MH2O water and ocean classes |
 | `CreatureDisplayInfo` | read | `r_dbc.c`, `m_creature.c`, `g_gameobject.c` | creature → model / extra / sound / skin |
 | `CreatureDisplayInfoExtra` | read | `r_dbc.c` | character-like NPC appearance + 11 item display IDs |
 | `CreatureModelData` | read | `m_creature.c`, `g_gameobject.c` | model path, scale, collision width |
@@ -293,6 +296,12 @@ exist but not read or unmapped.
 | `SpellRange` | partial | — | spell min/max range (via `Spell.RangeIndex`) |
 | `CinematicSequences` | TODO | — | race intro sequence → cameras |
 | `CinematicCamera` | TODO | — | flyby camera model + origin + facing |
+
+## Character gestures
+
+The console accepts `cmd emote <name>`, `cmd emote <id>` and `cmd emote stop`. The game resolves a name case-insensitively through `EmotesText.dbc` column 1 and takes the action ID from column 2. A decimal action ID bypasses the text table. In [Emotes.dbc](https://trinitycore.info/files/DBC/335/emotes), column 0 is the ID, column 2 the animation ID and column 4 the special procedure. Procedure 0 plays once, 2 loops and 1 is a posture change outside this implementation. The two tables load lazily and are released on game shutdown.
+
+`G_M2AnimationName` supplies the sequence key for both the DBC request and model registration. The game checks that the current model has a nonempty interval before replacing its active move. The frame scheduler ends one-shot gestures at the actual interval boundary. Movement, combat and casting take priority. Water, flight and death also prevent new gestures. No gesture state goes into character saves or a new message. `make test-wow-game test-wow-engine` exercises the commands and generated M2 intervals. See [the reference implementation's DBC change](https://github.com/Kelsidavis/WoWee/commit/0ebf4d1e5ea51be9fc38dd1a0002fa53938fbe82) for historical context.
 
 ## Character And Creature Tables
 

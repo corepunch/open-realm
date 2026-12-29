@@ -5,6 +5,8 @@ static wowMove_t wow_move_stand = { "Stand", NULL, NULL };
 static wowMove_t wow_move_ready = { "Ready", NULL, NULL };
 static wowMove_t wow_move_walk = { "Walk", NULL, NULL };
 static wowMove_t wow_move_run = { "Run", NULL, NULL };
+static wowMove_t wow_move_swim = { "Swim", NULL, NULL };
+static wowMove_t wow_move_swim_idle = { "SwimIdle", NULL, NULL };
 static wowMove_t wow_move_back = { "WalkBackwards", NULL, NULL };
 static wowMove_t wow_move_attack = { "Attack", NULL, NULL };
 static wowMove_t wow_move_pain = { "Pain", NULL, NULL };
@@ -176,6 +178,13 @@ bool Wow_SetDirectionalMove(edict_t *ent, uint32_t flags) {
         return Wow_SetEntityMove(ent, &wow_move_back) || Wow_SetRunMove(ent);
     /* A/D are lateral movement; ShuffleLeft/Right are turn animations, not strafe animations. */
     return Wow_SetRunMove(ent);
+}
+
+/* Keep swimming locomotion separate from ground run/stand animation selection. */
+bool Wow_SetSwimMove(edict_t *ent, bool moving) {
+    wowMove_t *move = moving ? &wow_move_swim : &wow_move_swim_idle;
+    if (Wow_SetEntityMove(ent, move)) return true;
+    return moving ? Wow_SetRunMove(ent) : Wow_SetStandMove(ent);
 }
 
 bool Wow_SetCombatReadyAnimation(edict_t *ent) {
