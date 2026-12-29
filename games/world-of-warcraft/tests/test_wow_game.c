@@ -202,7 +202,9 @@ static handle_t make_world_safe_locs_dbc(uint32_t *size_out) {
         { 100, "Northshire", 123.25f, -456.5f, 78.0f },
         { 101, "Deathknell, Tirisfal", 1880.7385f, 1624.7355f, 94.4343f },
         { 102, "Coldridge Valley", -6240.32f, 331.033f, 382.758f },
-        { 103, "Valley of Trials", -600.0f, -4200.0f, 38.0f },
+        /* Set the graveyard on the flat 78-yard test floor. The separate Deathknell
+         * record above exercises the isolated ledge case. */
+        { 103, "Valley of Trials", -600.0f, -4200.0f, 78.0f },
     };
     uint32_t size;
     uint8_t *data = alloc_dbc(sizeof(safe_locs) / sizeof(safe_locs[0]), 6, 128, &size);
@@ -301,8 +303,33 @@ static uint8_t *test_exploration_adt(uint32_t *size) {
 
 #include "wow_test_weapon_dbc.h"
 
+static handle_t make_durability_costs_dbc(uint32_t *size) {
+    uint8_t *data = alloc_dbc(2, 30, 1, size);
+    FOR_LOOP(i, 2) {
+        uint8_t *row = data + 20 + i * 120;
+        putfield(row, 0, i ? 10 : 2);
+        putfield(row, 1, 2);  /* one-handed axes */
+        putfield(row, 8, 3);  /* one-handed swords */
+        putfield(row, 23, 5); /* cloth */
+        putfield(row, 26, 4); /* plate */
+        putfield(row, 28, 4); /* shields */
+    }
+    return data;
+}
+
+static handle_t make_durability_quality_dbc(uint32_t *size) {
+    uint8_t *data = alloc_dbc(2, 2, 1, size);
+    uint8_t *common = data + 20;
+    uint8_t *uncommon = common + 8;
+    putfield(common, 0, 2); putfield_float(common, 1, 1.5f);
+    putfield(uncommon, 0, 4); putfield_float(uncommon, 1, 2.0f);
+    return data;
+}
+
 static handle_t test_read_file(cstring_t filename, uint32_t *size) {
     if (path_eq(filename, "DBFilesClient\\ItemDisplayInfo.dbc")) return make_weapon_display_dbc(size);
+    if (path_eq(filename, "DBFilesClient\\DurabilityCosts.dbc")) return make_durability_costs_dbc(size);
+    if (path_eq(filename, "DBFilesClient\\DurabilityQuality.dbc")) return make_durability_quality_dbc(size);
     if (path_eq(filename, "World/Maps/WaterTest/WaterTest_32_32.adt") ||
         path_eq(filename, "World/Maps/EmptyTest/EmptyTest_32_32.adt"))
         return Wow_WaterTestReadFile(filename, size);
@@ -1453,7 +1480,7 @@ TEST(wow_game, wow_load_map_initializes_player_state) {
     T_NOT_NULL(player->client);
     T_NOT_NULL(local);
     T_NULL(local->think); /* the player is driven by client input, not a think fn */
-    T_EQ((int)local->health, 100);
+    T_EQ((int)local->health, 80); /* level 1 Orc Warrior */
     T_EQ((int)local->selected_action_slot, 255);
     assert_player_spawned(player);
     T_FEQ(player->client->ps.vieworigin.x, player->s.origin.x, 0.001f);
@@ -1461,8 +1488,8 @@ TEST(wow_game, wow_load_map_initializes_player_state) {
     T_FEQ(player->client->ps.vieworigin.z, player->s.origin.z + WOW_CAMERA_EYE_HEIGHT, 0.001f);
     T_EQ((int)player->client->ps.client_ui_state, CLIENT_UI_LOADING);
     T_STREQ(player->client->ps.name, "Thrall");
-    T_EQ((int)player->client->ps.stats[WOW_STAT_HEALTH], 100);
-    T_EQ((int)player->client->ps.stats[WOW_STAT_HEALTH_MAX], 100);
+    T_EQ((int)player->client->ps.stats[WOW_STAT_HEALTH], 80);
+    T_EQ((int)player->client->ps.stats[WOW_STAT_HEALTH_MAX], 80);
     T_EQ((int)player->client->ps.stats[WOW_STAT_POWER], 100);
     T_EQ((int)player->client->ps.stats[WOW_STAT_SELECTED_ACTION], 255);
     T_EQ((int)test_num_images, 2);
@@ -1643,7 +1670,7 @@ TEST(wow_game, wow_fireball_cast_interrupts_melee_and_launches) {
 
     for (int i = 0; i < 15; i++) game->RunFrame();
     T_EQ((int)local->cast_spell, (int)SPELL_NONE);
-    T_EQ((int)local->mana, 90);
+    T_EQ((int)local->mana, 155); /* level 1 Human Mage, minus Fireball */
     T_EQ((int)local->gcd_time, 0);
     T_ASSERT(local->cast_release_time > 0);
     T_NULL(local->enemy); /* Fireball is a one-shot ranged cast, not a melee engage. */
@@ -1687,7 +1714,7 @@ TEST(wow_game, wow_fireball_movement_cancels) {
     game->RunFrame();
 
     T_EQ((int)local->cast_spell, (int)SPELL_NONE);
-    T_EQ((int)local->mana, 100);
+    T_EQ((int)local->mana, 165);
     T_EQ((int)player->client->ps.stats[WOW_STAT_CAST_MAX], 0);
     FOR_LOOP(i, (uint32_t)globals.num_edicts) {
         T_ASSERT(!wow_edicts[i].inuse || Wow_EntityLocal(&wow_edicts[i])->think != Wow_RunProjectile);
@@ -2616,7 +2643,7 @@ TEST(wow_game, fire_blast_cooldown_blocks_only_that_spell_and_updates_icon) {
     test_ui_frame_count = 0;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
     T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 8000);
-    T_EQ(local->mana, 60);
+    T_EQ(local->mana, 125);
     bool found = false;
     FOR_LOOP(i, test_ui_frame_count) {
         testUiFrame_t const *frame = &test_ui_frames[i];
@@ -2632,9 +2659,9 @@ TEST(wow_game, fire_blast_cooldown_blocks_only_that_spell_and_updates_icon) {
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
     T_EQ(local->mana, mana);
     T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 6500);
-    local->health = 50;
+    local->health = 40;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "3" });
-    T_EQ(local->health, 52);
+    T_EQ(local->health, 42);
     FOR_LOOP(i, 6500 / FRAMETIME) game->RunFrame();
     T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 0);
     game->Shutdown();
@@ -2698,7 +2725,7 @@ TEST(wow_game, casts_reject_invalid_targets_and_cancel_when_target_moves_out_of_
     target->s.origin2.x = player->s.origin2.x + 50.0f;
     game->RunFrame();
     T_EQ(local->cast_spell, SPELL_NONE);
-    T_EQ(local->mana, 100);
+    T_EQ(local->mana, 165);
     game->Shutdown();
 }
 
@@ -3230,11 +3257,11 @@ TEST(wow_game, backpack_commands_validate_and_preserve_stacks) {
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     local->health = 50;
     game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "2"});
-    T_EQ(local->health, 85);
+    T_EQ(local->health, 80);
     T_EQ(client->inventory[2].count, 1);
     game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "-1"});
     game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "999999999999999999999999"});
-    T_EQ(local->health, 85);
+    T_EQ(local->health, 80);
     game->ClientCommand(player, 3, (cstring_t[]){"bag_split", "3", "6"});
     T_EQ(client->inventory[3].count, 3);
     T_EQ(client->inventory[6].count, 2);
@@ -3262,12 +3289,12 @@ TEST(wow_game, spellbook_bind_clear_and_shared_cooldown) {
     local->spell_cooldown[WOW_SPELL_FIRE_BLAST] = 5000;
     game->ClientCommand(player, 1, (cstring_t[]){"spellbook"});
     T_ASSERT(client->spellbook_open);
-    local->health = 50;
+    local->health = 40;
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "3"});
-    T_EQ(local->health, 52);
-    T_EQ(local->mana, 92);
+    T_EQ(local->health, 42);
+    T_EQ(local->mana, 157);
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "3"});
-    T_EQ(local->health, 52); /* GCD also applies to casts from the book. */
+    T_EQ(local->health, 42); /* GCD also applies to casts from the book. */
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_select", "4"});
     T_EQ(client->spellbook_selected, WOW_SPELL_FIRE_BLAST);
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "2", "4"});
@@ -3434,7 +3461,7 @@ TEST(wow_game, fireball_rank_training_and_cast) {
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "5"});
     T_EQ(local->cast_spell, WOW_SPELL_FIREBALL_RANK2);
     for (int i = 0; i < 20; ++i) game->RunFrame();
-    T_EQ(local->mana, 55);
+    T_EQ(local->mana, Wow_MaxMana(player) - 45);
     for (uint32_t i = 1; i < globals.num_edicts; ++i) {
         wowEntityLocal_t *p = Wow_EntityLocal(&wow_edicts[i]);
         if (wow_edicts[i].inuse && p && p->projectile_caster == player->s.number && p->projectile_target == creature->s.number) projectile = &wow_edicts[i];
@@ -3730,7 +3757,7 @@ TEST(wow_game, bandage_healing_interrupt_and_cooldown) {
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
     client->inventory[6] = (wowHudIcon_t){"bandage", "Linen Bandage", 3, 1251};
-    local->health = 100;
+    local->health = Wow_MaxHealth(player);
     game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "6"});
     T_EQ(client->inventory[6].count, 3);
     local->health = 20;
@@ -3879,6 +3906,62 @@ TEST(wow_game, service_npcs_refresh_on_travel_and_reject_reuse) {
     game->Shutdown();
 }
 
+TEST(wow_game, repair_service_quotes_repairs_bag_and_equipment_transactionally) {
+    struct game_export *game = init_game();
+    test_vendor_fixture = true;
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    for (uint32_t i = MAX_CLIENTS; i < WOW_MAX_EDICTS; i++) wow_edicts[i].inuse = false;
+    globals.num_edicts = MAX_CLIENTS;
+    vec2_t origin = { -9464.87f, 93.9896f };
+    edict_t *player = &wow_edicts[0], *vendor = NULL;
+    player->s.origin2 = origin;
+    Wow_SpawnVendors(&origin);
+    for (uint32_t i = MAX_CLIENTS; i < (uint32_t)globals.num_edicts; i++)
+        if (wow_edicts[i].inuse && Wow_EntityLocal(&wow_edicts[i])->creature_entry == 54) vendor = &wow_edicts[i];
+    T_NOT_NULL(vendor);
+    if (!vendor) { game->Shutdown(); return; }
+    wowClient_t *client = (wowClient_t *)player->client;
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    client->equipment.main = 25;
+    client->equipment.wear[WOW_EQUIP_MAIN] = 5;
+    client->inventory[0] = (wowHudIcon_t){ .icon = "item", .count = 1, .item_id = 37, .wear = 6 };
+    local->copper = 53;
+    T_ASSERT(Wow_MerchantOpen(player, vendor));
+    uint32_t quote = 0, revision = client->merchant_revision;
+    T_ASSERT(Wow_RepairQuote(player, &quote));
+    T_EQ(quote, 54);
+    T_ASSERT(!Wow_RepairEquipment(player, revision + 1));
+    T_ASSERT(!Wow_RepairEquipment(player, revision));
+    T_EQ(client->equipment.wear[WOW_EQUIP_MAIN], 5);
+    T_EQ(client->inventory[0].wear, 6);
+    player->s.origin2.x += 20;
+    T_ASSERT(!Wow_RepairQuote(player, &quote));
+    player->s.origin2 = origin;
+
+    Wow_EntityLocal(vendor)->creature_entry = 66; /* in-range vendor without repair flag */
+    client->merchant_entry = 66;
+    T_ASSERT(Wow_MerchantValid(player));
+    T_ASSERT(!Wow_RepairQuote(player, &quote));
+    Wow_EntityLocal(vendor)->creature_entry = 54;
+    client->merchant_entry = 54;
+    local->copper = 54;
+    char rev[16];
+    snprintf(rev, sizeof(rev), "%u", revision);
+    game->ClientCommand(player, 2, (cstring_t[]){"repair", rev});
+    T_EQ(local->copper, 0);
+    T_EQ(client->equipment.wear[WOW_EQUIP_MAIN], 0);
+    T_EQ(client->inventory[0].wear, 0);
+    T_ASSERT(client->merchant_revision != revision);
+
+    local->dead = true;
+    local->health = 0;
+    T_ASSERT(!Wow_RepairQuote(player, &quote));
+    Wow_DamageEquipment(player);
+    T_EQ(client->equipment.wear[WOW_EQUIP_MAIN], 2);
+    T_EQ(client->inventory[0].wear, 0);
+    game->Shutdown();
+}
+
 TEST(wow_game, character_save_roundtrip_and_corruption_is_atomic) {
     char path[512]; snprintf(path, sizeof(path), "%s", Test_TempPath("character-save.sav"));
     wowClient_t source = {0}, dest = {0};
@@ -3973,6 +4056,7 @@ TEST(wow_game, taxi_flightmaster_and_per_player_state) {
     T_ASSERT(first->taxi_flying);
     T_ASSERT(!second->taxi_flying);
     second->taxi_known[0] |= 1u << 2;
+    second->race_id = 2; second->character_class = WOW_CLASS_WARRIOR;
     second_local->copper = 30;
     game->ClientCommand(other, 2, (cstring_t[]){"taxi", "2"});
     T_ASSERT(second->taxi_flying);
@@ -3983,7 +4067,7 @@ TEST(wow_game, taxi_flightmaster_and_per_player_state) {
     T_ASSERT(first->taxi_flying);
     T_ASSERT(second->taxi_flying);
     Wow_ApplyDamage(player, npc, 25);
-    T_EQ(first_local->health, 100);
+    T_EQ(first_local->health, 80); /* flight keeps starting health intact */
     T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     T_ASSERT(!first->taxi_flying);
     T_ASSERT(!second->taxi_flying);
@@ -4290,6 +4374,9 @@ TEST(wow_game, contact_commands_and_character_progress_are_isolated_and_durable)
     wc->profession.skill = 47;
     wc->profession.flags |= WOW_PROFESSION_KNOWN_HEAVY_LINEN;
     T_ASSERT(Wow_CharacterSavePath(path, wc, local));
+    wc->equipment.wear[WOW_EQUIP_MAIN] = 21;
+    T_ASSERT(!Wow_CharacterSavePath(path, wc, local));
+    wc->equipment.wear[WOW_EQUIP_MAIN] = 0;
     wowClient_t restored = {0};
     wowEntityLocal_t progress = {0};
     T_EQ(Wow_CharacterLoadPath(path, &restored, &progress), 1);
@@ -4304,15 +4391,16 @@ TEST(wow_game, contact_commands_and_character_progress_are_isolated_and_durable)
     T_EQ(progress.experience, 27600);
     game->ClientCommand(player, 3, (cstring_t[]){"social", "remove", "mIrA"});
     T_EQ(wc->social.contacts.count, 0);
-    FILE *f = fopen(path, "r+b");
-    T_NOT_NULL(f);
-    uint32_t version = 1;
-    T_EQ(fseek(f, sizeof(uint32_t), SEEK_SET), 0);
-    T_EQ(fwrite(&version, sizeof(version), 1, f), 1);
-    fclose(f);
-    restored.profession.skill = 15;
-    T_EQ(Wow_CharacterLoadPath(path, &restored, &progress), -1);
-    T_EQ(restored.profession.skill, 15);
+    for (uint32_t version = 1; version <= 2; version++) {
+        FILE *f = fopen(path, "r+b");
+        T_NOT_NULL(f);
+        T_EQ(fseek(f, sizeof(uint32_t), SEEK_SET), 0);
+        T_EQ(fwrite(&version, sizeof(version), 1, f), 1);
+        fclose(f);
+        restored.profession.skill = 15;
+        T_EQ(Wow_CharacterLoadPath(path, &restored, &progress), -1);
+        T_EQ(restored.profession.skill, 15);
+    }
     remove(path);
     game->Shutdown();
 }
@@ -4333,5 +4421,270 @@ TEST(wow_game, warrior_melee_talents_use_only_purchased_ranks) {
     game->ClientCommand(player, 2, (cstring_t[]){"talent", "reset"});
     T_EQ(Wow_TalentMeleeDamage(player, wolf, 8, 0), 8);
     T_EQ(Wow_TalentMeleeDamage(wolf, player, 8, 0), 8);
+    game->Shutdown();
+}
+
+TEST(wow_game, character_stats_and_weapon_restrictions_follow_the_selected_class) {
+    struct game_export *game = init_game();
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    game->ClientBegin(player);
+    wowClient_t *wc = &wow_clients[0];
+    uint32_t hp = wc->client.ps.stats[WOW_STAT_HEALTH_MAX], mana = wc->client.ps.stats[WOW_STAT_POWER_MAX];
+    T_ASSERT(Wow_WeaponItem(37, &wc->inventory[6]));
+    T_ASSERT(!Wow_EquipFromInventory(player, 6, WOW_EQUIP_MAIN));
+    T_EQ(wc->inventory[6].item_id, 37);
+    wow_entity_locals[0].experience = 27600;
+    game->RunFrame();
+    T_ASSERT(wc->client.ps.stats[WOW_STAT_HEALTH_MAX] > hp);
+    T_ASSERT(wc->client.ps.stats[WOW_STAT_POWER_MAX] > mana);
+    test_ui_frame_count = 0;
+    game->ClientCommand(player, 1, (cstring_t[]){"character"});
+    bool stats = false, defense = false;
+    FOR_LOOP(i, test_ui_frame_count) {
+        stats |= strstr(test_ui_frames[i].text, "Strength") != NULL;
+        defense |= strstr(test_ui_frames[i].text, "Armor") != NULL;
+    }
+    T_ASSERT(stats && defense);
+    game->Shutdown();
+}
+
+TEST(wow_game, release_at_a_friendly_graveyard_and_reclaim_near_the_body) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    game->ClientBegin(player);
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    vec3_t body = player->s.origin;
+    test_ui_frame_count = 0;
+    Wow_ApplyDamage(player, NULL, 100000);
+    T_ASSERT(local->dead);
+    T_ASSERT(wow_test_button("release"));
+    T_EQ(wow_clients[0].equipment.wear[0], 2);
+    Wow_AIDie(player, NULL);
+    T_EQ(wow_clients[0].equipment.wear[0], 2);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "1", "0", "0", "8.5"});
+    game->RunFrame();
+    T_FEQ(player->s.origin.x, body.x, 0.001f);
+    game->ClientCommand(player, 1, (cstring_t[]){"release"});
+    T_ASSERT(wow_test_button("reclaim"));
+    edict_t *corpse = wow_clients[0].body;
+    T_NOT_NULL(corpse);
+    if (!corpse) { game->Shutdown(); return; }
+    T_ASSERT(corpse->s.flags & EF_NOT_SELECTABLE);
+    T_NULL(Wow_EntityLocal(corpse)->think);
+    game->ClientCommand(player, 1, (cstring_t[]){"release"});
+    T_ASSERT(wow_clients[0].body == corpse);
+    T_FEQ(player->s.origin.x, CM_WowGetSpawnPos(3)->x, 0.001f);
+    game->ClientCommand(player, 1, (cstring_t[]){"reclaim"});
+    T_ASSERT(local->dead && !local->health);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "1", "180", "0", "8.5"});
+    game->RunFrame();
+    T_ASSERT(player->s.origin.x != CM_WowGetSpawnPos(3)->x);
+    player->s.origin = body;
+    player->s.origin2 = (vec2_t){body.x, body.y};
+    game->ClientCommand(player, 1, (cstring_t[]){"reclaim"});
+    T_ASSERT(!local->dead);
+    T_EQ(local->health, player->client->ps.stats[WOW_STAT_HEALTH_MAX] / 2);
+    T_ASSERT(!(player->svflags & SVF_DEADMONSTER));
+    T_ASSERT(!corpse->inuse);
+    T_NULL(wow_clients[0].body);
+    game->Shutdown();
+}
+
+TEST(wow_game, weapon_shots_require_range_and_respect_delay) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0], *target = first_creature();
+    T_NOT_NULL(target);
+    if (!target) { game->Shutdown(); return; }
+    wowClient_t *wc = &wow_clients[0];
+    T_ASSERT(Wow_WeaponItem(2504, &wc->inventory[6]));
+    game->ClientCommand(player, 3, (cstring_t[]){"equip","6","ranged"});
+    T_EQ(wc->equipment.ranged, 2504);
+    wowEntityLocal_t *victim = Wow_EntityLocal(target);
+    victim->think = NULL;
+    victim->health = 100;
+    target->s.origin = player->s.origin;
+    target->s.origin2 = player->s.origin2;
+    wc->selected_entity = target->s.number;
+    game->ClientCommand(player, 1, (cstring_t[]){"shoot"});
+    T_EQ(victim->health, 100);
+    target->s.origin.x += 20;
+    game->ClientCommand(player, 1, (cstring_t[]){"shoot"});
+    T_EQ(player->s.model2, test_model_index("Item\\ObjectComponents\\Weapon\\test_bow.m2"));
+    T_EQ(player->s.image, test_image_index("Item\\ObjectComponents\\Weapon\\fixture_tint.blp"));
+    T_ASSERT(victim->health < 100);
+    uint32_t hp = victim->health;
+    game->ClientCommand(player, 1, (cstring_t[]){"shoot"});
+    T_EQ(victim->health, hp);
+    uint32_t delay = Wow_WeaponByEntry(2504)->delay;
+    for (uint32_t t = FRAMETIME; t < delay; t += FRAMETIME) game->RunFrame();
+    T_EQ(victim->health, hp);
+    game->RunFrame();
+    T_ASSERT(victim->health < hp);
+    target->s.origin.x = player->s.origin.x + 36;
+    game->RunFrame();
+    T_NULL(wc->ranged_target);
+    T_EQ(player->s.image, 0);
+    target->s.origin.x = player->s.origin.x + 20;
+    hp = victim->health;
+    game->ClientCommand(player, 1, (cstring_t[]){"shoot"});
+    T_EQ(victim->health, hp); /* changing range and resuming cannot skip the weapon clock */
+    game->ClientCommand(player, 1, (cstring_t[]){"stopattack"});
+    T_EQ(player->s.model2, test_model_index("Item\\ObjectComponents\\Weapon\\test_axe.m2"));
+    game->Shutdown();
+}
+
+TEST(wow_game, consumable_items_apply_effects_and_cooldowns) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *client = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+
+    local->health = 20;
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "2"});
+    T_EQ(client->inventory[2].count, 1);
+    T_EQ(local->health, 80);
+    T_EQ(local->consumable_cooldown_ms, WOW_POTION_COOLDOWN_MS);
+    local->health = 15;
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "2"});
+    T_EQ(client->inventory[2].count, 1);
+    T_EQ(local->health, 15);
+    Wow_ConsumableFrame(player, WOW_POTION_COOLDOWN_MS - FRAMETIME, false);
+    T_EQ(local->consumable_cooldown_ms, FRAMETIME);
+    game->RunFrame();
+    T_EQ(local->consumable_cooldown_ms, 0);
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "2"});
+    T_EQ(client->inventory[2].count, 0);
+    T_EQ(local->health, 80);
+
+    local->health = 20;
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "3"});
+    T_EQ(client->inventory[3].count, 4);
+    T_EQ(local->food_duration_ms, WOW_FOOD_RESTORE_MS);
+    game->RunFrame();
+    T_EQ(local->food_elapsed_ms, FRAMETIME);
+    Wow_ConsumableFrame(player, WOW_FOOD_RESTORE_MS - FRAMETIME, false);
+    T_EQ(local->health, MIN(20 + WOW_TOUGH_JERKY_HEALTH, Wow_MaxHealth(player)));
+    T_EQ(local->food_duration_ms, 0);
+    game->Shutdown();
+}
+
+TEST(wow_game, food_consumption_is_interrupted_without_more_restoration) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *client = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+
+    local->health = 20;
+    game->ClientCommand(player, 2, (cstring_t[]){"bag_use", "3"});
+    T_EQ(client->inventory[3].count, 4);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "1", "0", "328", "8.5"});
+    game->RunFrame();
+    T_EQ(local->food_duration_ms, 0);
+    T_EQ(local->health, 20);
+    game->Shutdown();
+}
+
+TEST(wow_game, merchant_armor_and_offhand_reach_the_snapshot_and_combat_clock) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0], *npc = Wow_Spawn();
+    wowClient_t *wc = &wow_clients[0];
+    T_NOT_NULL(npc);
+    if (!npc) { game->Shutdown(); return; }
+    Wow_EntityLocal(npc)->creature_entry = 233;
+    npc->s.origin2 = player->s.origin2;
+    T_ASSERT(Wow_MerchantOpen(player, npc));
+    uint32_t base = wc->armor;
+    T_ASSERT(Wow_MerchantBuy(player, 2));
+    T_EQ(wc->inventory[6].item_id, 193);
+    game->ClientCommand(player, 3, (cstring_t[]){"equip","6","chest"});
+    T_EQ(player->s.equipment, Wow_PackEquipment(2, 1, 1, 1));
+    T_EQ(wc->armor, base + 10);
+    T_ASSERT(Wow_MerchantBuy(player, 6));
+    game->ClientCommand(player, 3, (cstring_t[]){"equip","6","off"});
+    T_EQ(wc->armor, base + 22);
+    T_EQ(wc->block, 1);
+    T_NOT_NULL(wc->left_hand);
+    if (!wc->left_hand) { game->Shutdown(); return; }
+    T_EQ(wc->left_hand->s.model, test_model_index("Item\\ObjectComponents\\Shield\\shield.m2"));
+    T_EQ(wc->left_hand->s.image, test_image_index("Item\\ObjectComponents\\Shield\\fixture_tint.blp"));
+    T_ASSERT(Wow_MerchantBuy(player, 8));
+    game->ClientCommand(player, 3, (cstring_t[]){"equip","6","off"});
+    T_EQ(wc->equipment.off, 2210); /* Warrior below dual wield level */
+    wow_entity_locals[0].experience = 200000;
+    game->RunFrame();
+    game->ClientCommand(player, 3, (cstring_t[]){"equip","6","off"});
+    T_EQ(wc->block, 0);
+    T_EQ(wc->equipment.off, 2092);
+    T_EQ(wc->inventory[6].item_id, 2210);
+    entityState_t state = wc->left_hand->s;
+    game->CustomizeEntity(0, wc->left_hand, &state);
+    T_ASSERT(state.flags & EF_NAMED_ATTACHMENT);
+    T_EQ(state.hover_value, player->s.number + 1);
+    T_ASSERT(state.name);
+    T_EQ(state.model, test_model_index("Item\\ObjectComponents\\Weapon\\dagger.m2"));
+    T_EQ(state.image, test_image_index("Item\\ObjectComponents\\Weapon\\fixture_tint.blp"));
+    edict_t *target = first_creature();
+    T_NOT_NULL(target);
+    if (!target) { game->Shutdown(); return; }
+    wowEntityLocal_t *victim = Wow_EntityLocal(target);
+    victim->think = NULL;
+    victim->health = 1000;
+    target->s.origin = player->s.origin;
+    target->s.origin2 = player->s.origin2;
+    char number[16];
+    snprintf(number, sizeof(number), "%u", target->s.number);
+    game->ClientCommand(player, 2, (cstring_t[]){"attack", number});
+    game->RunFrame();
+    T_EQ(wc->offhand_ms, 1600);
+    T_ASSERT(victim->health < 1000);
+    T_ASSERT(wow_entity_locals[0].attack_damage_time > 0);
+    FOR_LOOP(i, 15) game->RunFrame();
+    uint32_t before = victim->health;
+    T_EQ(wc->offhand_ms, 100);
+    game->RunFrame();
+    T_ASSERT(victim->health < before);
+    T_ASSERT(wow_entity_locals[0].attack_backswing_time > 0);
+    game->ClientCommand(player, 1, (cstring_t[]){"stopattack"});
+    game->ClientCommand(player, 2, (cstring_t[]){"unequip", "off"});
+    T_NULL(wc->left_hand);
+    game->Shutdown();
+}
+
+TEST(wow_game, gear_bonuses_and_derived_stats_survive_logout_without_accumulating) {
+    struct game_export *game = init_game();
+    char const *info = "\\race\\Orc\\sex\\Male\\class\\1\\charid\\3000000000000001";
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", info);
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    wowClient_t *wc = &wow_clients[0];
+    edict_t *player = &wow_edicts[0];
+    wow_entity_locals[0].experience = 200000;
+    game->RunFrame();
+    uint16_t hp = wc->max_health, power = wc->attack_power, armor = wc->armor;
+    T_ASSERT(Wow_WeaponItem(1937, &wc->inventory[6]));
+    wc->inventory[6].wear = 7;
+    game->ClientCommand(player, 2, (cstring_t[]){"equip", "6"});
+    T_EQ(wc->attack_power, power + 6);
+    T_EQ(wc->armor, armor + 8);
+    T_EQ(wc->gear_bonus[0], 3);
+    T_EQ(wc->gear_bonus[1], 4);
+    game->Shutdown();
+    game = init_game();
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "%s", info);
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    T_EQ(wc->equipment.main, 1937);
+    T_EQ(wc->equipment.wear[0], 7);
+    T_EQ(wc->max_health, hp);
+    T_EQ(wc->attack_power, power + 6);
+    T_EQ(wc->armor, armor + 8);
+    game->ClientCommand(player, 1, (cstring_t[]){"unequip"});
+    T_EQ(wc->attack_power, power);
+    T_EQ(wc->armor, armor);
     game->Shutdown();
 }

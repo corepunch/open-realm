@@ -11,9 +11,9 @@
 #include <unistd.h>
 #endif
 
-enum { WOW_CHARACTER_VERSION = 2 };
+enum { WOW_CHARACTER_VERSION = 3 };
 
-/* Version 2 records fixed-width values and fixed-size item strings. Snapshot is
+/* Version 3 records fixed-width values and fixed-size item strings. Snapshot is
  * built from zero, checksummed, and validated before applying any live state. */
 typedef struct {
     uint32_t magic, version, size, checksum;
@@ -44,18 +44,19 @@ static bool Wow_SaveItemsValid(wowHudIcon_t const *items, uint32_t count) {
         wowHudIcon_t const *item = &items[i];
         if (!memchr(item->icon, 0, sizeof(item->icon)) || !memchr(item->name, 0, sizeof(item->name))) return false;
         if ((item->icon[0] == 0) != (item->count == 0)) return false;
+        if (item->wear && (item->count != 1 || item->wear > Wow_GearDurability(item->item_id))) return false;
     }
     return true;
 }
 
 /* A learned rank is class-specific. The current character owns its class
  * even after a transition has cleared the outgoing configstrings. */
-static bool Wow_SaveProgressValid(wowCharacterSave_t const *save) {
+static bool Wow_SaveProgressValid(wowCharacterSave_t const *save, uint32_t class_id) {
     wowProgressionState_t progress;
     Wow_ProgressionState(save->experience, &progress);
     if (!Wow_ProfessionStateValid(&save->profession) ||
         (save->profession.cap == 150 && progress.level < 10) ||
-        !Wow_EquipmentValid(&save->equipment, progress.level) ||
+        !Wow_EquipmentAllowed(&save->equipment, progress.level, class_id) ||
         !Wow_ContactsValid(&save->contacts)) return false;
     if (!save->talents.ranks[0] && !save->talents.ranks[1]) return !save->talent_class;
     return Wow_TalentsValid(&save->talents, save->talent_class, progress.level);
@@ -73,7 +74,8 @@ bool Wow_CharacterSavePath(char const *path, wowClient_t const *client, wowEntit
     save.talents = client->talents;
     if (save.talents.ranks[0] || save.talents.ranks[1]) save.talent_class = client->character_class;
     save.contacts = client->social.contacts;
-    if (!Wow_SaveProgressValid(&save)) return false;
+    if (!Wow_SaveProgressValid(&save, client->character_class) ||
+        !Wow_SaveItemsValid(save.inventory, WOW_UI_INVENTORY_SLOTS) || !Wow_SaveItemsValid(save.bank, 16)) return false;
     save.fireball_rank2 = client->fireball_rank2_learned;
     save.quest_count = client->quest_count;
     for (uint32_t i = 0; i < save.quest_count; i++) {
@@ -135,7 +137,7 @@ int Wow_CharacterLoadPath(char const *path, wowClient_t *client, wowEntityLocal_
     uint32_t class_id = gi.GetConfigstring ? Wow_GetPlayerClass() : WOW_CLASS_WARRIOR;
     if (save.checksum != Wow_SaveChecksum(&save, read_size) || save.fireball_rank2 > 1 || save.quest_count > SV_MAX_QUEST_LOG ||
         !Wow_SaveItemsValid(save.inventory, WOW_UI_INVENTORY_SLOTS) || !Wow_SaveItemsValid(save.bank, 16) ||
-        !Wow_SaveProgressValid(&save) || (save.talent_class && save.talent_class != class_id)) return -1;
+        !Wow_SaveProgressValid(&save, class_id) || (save.talent_class && save.talent_class != class_id)) return -1;
     for (uint32_t i = 0; i < save.quest_count; i++)
         if (!save.quest_id[i] || save.quest_status[i] < SV_QUEST_ACTIVE || save.quest_status[i] > SV_QUEST_COMPLETE || save.quest_tracked[i] > 1) return -1;
     memcpy(client->inventory, save.inventory, sizeof(save.inventory));

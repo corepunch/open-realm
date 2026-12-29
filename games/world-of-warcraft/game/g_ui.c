@@ -800,20 +800,26 @@ static void UI_WriteMerchantWindow(edict_t *ent) {
     uint32_t row = 0;
     if (!wc->merchant_target) return;
     if (!Wow_MerchantValid(ent)) { wc->merchant_target = wc->merchant_entry = 0; return; }
-    UI_WriteColorRect(x, y, PW(400), PH(420), MAKE(color32_t, 20, 16, 10, 240));
+    UI_WriteColorRect(x, y, PW(400), PH(501), MAKE(color32_t, 20, 16, 10, 240));
     UI_WriteTextFrame(x + PW(8), y + PH(6), PW(180), PH(16), "Merchant", COLOR32_WHITE, FONT_JUSTIFYLEFT);
     UI_WriteSimpleButton(x + PW(210), y + PH(3), PW(76), PH(18), "Quest", "merchant_quest");
     UI_WriteSimpleButton(x + PW(330), y + PH(3), PW(56), PH(18), "Close", "merchant_close");
     UI_WriteSimpleButton(x + PW(290), y + PH(3), PW(36), PH(18), wc->merchant_buyback_view ? "Sell" : "Back", "merchant_view");
+    uint32_t price;
+    if (Wow_RepairQuote(ent, &price) && price) {
+        snprintf(command, sizeof(command), "repair %u", wc->merchant_revision);
+        snprintf(text, sizeof(text), "Repair %u c", price);
+        UI_WriteSimpleButton(x + PW(80), y + PH(3), PW(122), PH(18), text, command);
+    }
     if (!wc->merchant_buyback_view) {
     UI_WriteTextFrame(x + PW(8), y + PH(30), PW(380), PH(16), "Buy (copper)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
     for (uint32_t i = 0; i < Wow_MerchantItemCount(); i++) {
         wowMerchantItem_t const *item = Wow_MerchantItem(i);
         snprintf(text, sizeof(text), "%s - %u copper", item->item.name, (unsigned)item->buy_price);
         snprintf(command, sizeof(command), "merchant_buy %u %u", (unsigned)i, (unsigned)wc->merchant_revision);
-        UI_WriteSimpleButton(x + PW(8), y + PH(50 + row++ * 22), PW(380), PH(20), text, command);
+        UI_WriteSimpleButton(x + PW(8 + (i % 2) * 194), y + PH(50 + (i / 2) * 22), PW(190), PH(20), text, command);
     }
-    UI_WriteTextFrame(x + PW(8), y + PH(106), PW(380), PH(16), "Sell stack (eligible items)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
+    UI_WriteTextFrame(x + PW(8), y + PH(170), PW(380), PH(16), "Sell stack (eligible items)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
     row = 0;
     for (uint32_t i = 0; i < WOW_UI_INVENTORY_SLOTS; i++) {
         wowHudIcon_t const *v = &wc->inventory[i];
@@ -823,7 +829,7 @@ static void UI_WriteMerchantWindow(edict_t *ent) {
             if (v->item_id != item->item.item_id) continue;
             snprintf(text, sizeof(text), "%s x%u - %llu copper", v->name, (unsigned)v->count, (unsigned long long)item->sell_price * v->count);
             snprintf(command, sizeof(command), "merchant_sell %u %u %u %u", (unsigned)i, (unsigned)wc->merchant_revision, (unsigned)v->item_id, (unsigned)v->count);
-            UI_WriteSimpleButton(x + PW(8), y + PH(126 + row++ * 17), PW(380), PH(16), text, command);
+            UI_WriteSimpleButton(x + PW(8), y + PH(190 + row++ * 18), PW(380), PH(16), text, command);
             break;
         }
     }
@@ -906,7 +912,12 @@ static void UI_WriteBackpackWindow(edict_t *ent) {
         char command[32];
         uint32_t slot = wc->backpack_selected - 1;
         wowWeapon_t const *weapon = Wow_WeaponByEntry(wc->inventory[slot].item_id);
-        if (weapon) {
+        wowArmor_t const *armor = Wow_ArmorByEntry(wc->inventory[slot].item_id);
+        if (armor) {
+            static cstring_t const names[] = {"chest", "legs", "hands", "feet", "off"};
+            snprintf(command, sizeof(command), "equip %u %s", slot, names[armor->slot]);
+            UI_WriteSimpleButton(x + PW(8), y + PH(207), PW(70), PH(20), "Equip", command);
+        } else if (weapon) {
             uint32_t type = weapon->inventory_type;
             cstring_t suffix = (type == 15 || type == 25 || type == 26) ? " ranged" : type == 22 ? " off" : "";
             snprintf(command, sizeof(command), "equip %u%s", slot, suffix);
@@ -942,7 +953,7 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
     else if (wc->talents_open) { title = "Talents"; toggle = "talents"; }
     else if (wc->social_open) { title = "Social"; toggle = "social"; }
     else return;
-    UI_WriteColorRect(x, y, PW(500), PH(198), MAKE(color32_t, 20, 16, 10, 245));
+    UI_WriteColorRect(x, y, PW(500), PH(wc->character_open ? 465 : 198), MAKE(color32_t, 20, 16, 10, 245));
     UI_WriteTextFrame(x + PW(12), y + PH(8), PW(300), PH(20), title, MAKE(color32_t, 255, 215, 120, 255), FONT_JUSTIFYLEFT);
     UI_WriteSimpleButton(x + PW(430), y + PH(5), PW(60), PH(22), "Close", toggle);
     if (wc->character_open) {
@@ -952,15 +963,49 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
         else snprintf(text, sizeof(text), "Level %u     Maximum level", xp.level);
         UI_WriteTextFrame(x + PW(12), y + PH(37), PW(350), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
         UI_WriteSimpleButton(x + PW(375), y + PH(33), PW(115), PH(24), "Backpack", "backpack");
-        uint32_t entries[] = {wc->equipment.main, wc->equipment.off, wc->equipment.ranged};
-        static cstring_t const labels[] = {"Main hand", "Off hand", "Ranged"};
-        static cstring_t const actions[] = {"unequip", "unequip off", "unequip ranged"};
+        static cstring_t const labels[] = {"Main hand", "Off hand", "Ranged", "Chest", "Legs", "Hands", "Feet"};
+        static cstring_t const actions[] = {"unequip", "unequip off", "unequip ranged",
+            "unequip chest", "unequip legs", "unequip hands", "unequip feet"};
+        FOR_LOOP(i, WOW_EQUIP_COUNT) {
+            uint32_t entry = Wow_GearEntry(&wc->equipment, i);
+            wowWeapon_t const *weapon = entry ? Wow_WeaponByEntry(entry) : NULL;
+            wowArmor_t const *armor = Wow_ArmorByEntry(entry);
+            uint16_t max = Wow_GearDurability(entry);
+            cstring_t name = weapon ? weapon->name : armor ? armor->name : "Empty";
+            snprintf(text, sizeof(text), "%s    %s", labels[i], name);
+            float top = y + PH(66 + i * 31);
+            UI_WriteTextFrame(x + PW(12), top, PW(275), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+            if (max) {
+                snprintf(text, sizeof(text), "%u / %u", max - wc->equipment.wear[i], max);
+                UI_WriteTextFrame(x + PW(285), top, PW(80), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYRIGHT);
+            }
+            if (entry) UI_WriteSimpleButton(x + PW(375), top, PW(115), PH(23), "Unequip", actions[i]);
+        }
+        wowBaseAttributes_t const *base = &wc->base_stats;
+        uint16_t const values[] = {base->strength, base->agility, base->stamina, base->intellect, base->spirit};
+        static cstring_t const stats[] = {"Strength", "Agility", "Stamina", "Intellect", "Spirit"};
+        FOR_LOOP(i, 5) {
+            snprintf(text, sizeof(text), "%s   %u %+d", stats[i], values[i], wc->gear_bonus[i]);
+            UI_WriteTextFrame(x + PW(12), y + PH(295 + i * 27), PW(195), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        }
+        snprintf(text, sizeof(text), "Health %u    Power %u", wc->max_health, wc->max_mana);
+        UI_WriteTextFrame(x + PW(210), y + PH(295), PW(275), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        snprintf(text, sizeof(text), "Armor %u    Block %u    AP %u", wc->armor, wc->block, wc->attack_power);
+        UI_WriteTextFrame(x + PW(210), y + PH(322), PW(275), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
         FOR_LOOP(i, 3) {
-            wowWeapon_t const *weapon = entries[i] ? Wow_WeaponByEntry(entries[i]) : NULL;
-            if (weapon) snprintf(text, sizeof(text), "%s   %s   %.0f-%.0f   %.2f s",
-                labels[i], weapon->name, weapon->damage_min, weapon->damage_max, weapon->delay / 1000.0);
-            else snprintf(text, sizeof(text), "%s   Empty", labels[i]);
-            UI_WriteServiceRow(x, y, i, text, "Unequip", weapon ? actions[i] : NULL);
+            wowWeapon_t const *w = Wow_WeaponByEntry(Wow_GearEntry(&wc->equipment, i));
+            if (!w) continue;
+            uint32_t bonus = i == WOW_EQUIP_RANGED ? 0 : wc->attack_power * w->delay / 14000u;
+            uint32_t scale = i == WOW_EQUIP_OFF ? 2 : 1;
+            if (Wow_GearBroken(&wc->equipment, i)) snprintf(text, sizeof(text), "%s broken", labels[i]);
+            else snprintf(text, sizeof(text), "%s %u-%u   %.2f s", labels[i],
+                          MAX(1u, ((uint32_t)w->damage_min + bonus) / scale),
+                          MAX(1u, ((uint32_t)w->damage_max + bonus) / scale), w->delay / 1000.0);
+            UI_WriteTextFrame(x + PW(210), y + PH(349 + i * 27), PW(275), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        }
+        if (wc->equipment.ranged) {
+            UI_WriteSimpleButton(x + PW(250), y + PH(433), PW(115), PH(23), "Shoot", "shoot");
+            UI_WriteSimpleButton(x + PW(375), y + PH(433), PW(115), PH(23), "Stop", "stopattack");
         }
     } else if (wc->talents_open) {
         uint32_t level = wc->client.ps.stats[WOW_STAT_LEVEL], class_id = Wow_GetPlayerClass();
@@ -1534,6 +1579,9 @@ void UI_WriteWowHud(edict_t *ent) {
     UI_WriteBackpackWindow(ent);
     UI_WriteSpellbook(ent);
     UI_WriteCharacterSheet(ent);
+    if (Wow_EntityLocal(ent)->dead)
+        UI_WriteSimpleButton(PX(422), PY(80), PW(180), PH(28), wc->body ? "Reclaim body" : "Release spirit",
+                             wc->body ? "reclaim" : "release");
     UI_WriteEnd();
     UI_WriteStart(LAYER_GAME_3);
     UI_WriteMerchantWindow(ent);

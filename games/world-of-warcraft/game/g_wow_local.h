@@ -10,6 +10,9 @@
 #include "g_exploration.h"
 #include "g_crafting.h"
 #include "g_equipment.h"
+#include "g_consumables.h"
+#include "g_attributes.h"
+#include "../common/wow_armor.h"
 #include "g_talents.h"
 #include "g_social.h"
 
@@ -31,6 +34,10 @@ typedef struct wowWeapon_s {
     float damage_max;
     uint32_t damage_type;
     uint32_t delay;
+    int32_t allowable_class;
+    uint16_t max_durability;
+    uint8_t quality;
+    int8_t bonuses[5]; /* strength, agility, stamina, intellect, spirit */
 } wowWeapon_t;
 
 
@@ -284,7 +291,22 @@ typedef struct {
     char name[64];
     uint32_t count;
     uint32_t item_id; /* stable item entry; zero for legacy/presentation icons */
+    uint16_t wear; /* points lost, follows the individual item */
 } wowHudIcon_t;
+
+uint32_t Wow_MaxHealth(edict_t const *player);
+uint32_t Wow_MaxMana(edict_t const *player);
+uint16_t Wow_StoreName(cstring_t name);
+uint32_t CM_WowSafeLocationID(uint32_t index);
+bool Wow_IsAttackTarget(edict_t const *caster, edict_t const *target);
+bool Wow_ReleaseSpirit(edict_t *player);
+bool Wow_ReclaimBody(edict_t *player);
+void Wow_PlayerDied(edict_t *player);
+void Wow_StopShooting(edict_t *player);
+bool Wow_Shoot(edict_t *player, edict_t *target);
+void Wow_WeaponFrame(edict_t *player, bool moving);
+uint32_t Wow_MeleeDamage(edict_t *attacker, edict_t *target, bool offhand);
+void Wow_RebuildStats(edict_t *player, bool refill);
 
 bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]);
 bool Wow_InventorySlotArg(cstring_t arg, uint32_t *slot);
@@ -306,6 +328,8 @@ typedef struct {
     float walk_speed;
     uint32_t health;
     uint32_t mana;
+    uint32_t consumable_cooldown_ms;
+    uint32_t food_duration_ms, food_elapsed_ms, food_health_total, food_mana_total;
     uint32_t attack_damage_point;
     uint32_t attack_backswing;
     uint32_t attack_time;
@@ -380,6 +404,15 @@ typedef struct {
     wowHudIcon_t inventory[WOW_UI_INVENTORY_SLOTS];
     bool inventory_initialized;
     wowWeaponSlots_t equipment;
+    uint8_t race_id;
+    wowBaseAttributes_t base_stats;
+    int16_t gear_bonus[5];
+    uint16_t max_health, max_mana, armor, block, attack_power;
+    uint16_t offhand_model, ranged_model, melee_model;
+    uint16_t hand_image[3];
+    uint32_t offhand_ms, shot_ms;
+    edict_t *ranged_target, *body, *left_hand;
+    uint64_t shot_serial;
     wowProfessionState_t profession;
     wowTalents_t talents;
     uint8_t character_class;

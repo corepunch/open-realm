@@ -536,3 +536,16 @@ TEST(wow_m2, fallback_portrait_handles_degenerate_geometry) {
     T_FEQ(target.z, 0.0f, 0.001f);
     T_ASSERT(eye.y < 0.0f && near_clip > 0.0f && far_clip > near_clip);
 }
+
+#include "renderer/m2/r_equipment.h"
+#include "common/wow_armor.h"
+
+TEST(wow_m2, worn_clothing_and_second_hand_use_authored_display_and_attachment_ids) {
+    T_EQ(M2_EquipmentSocket("HandLeft"), 2);
+    T_EQ(M2_EquipmentSocket("Shield"), 0);
+    T_EQ(M2_EquipmentSocket("unknown"), -1);
+    T_EQ(Wow_ClothingDisplay(WOW_CLOTH_CHEST, 2), 16579);
+    T_EQ(Wow_ClothingDisplay(WOW_CLOTH_HANDS, 2), 16581);
+    T_EQ(Wow_ClothingDisplay(WOW_CLOTH_FEET, 1), 0);
+    T_EQ(Wow_ClothingDisplay(WOW_CLOTH_LEGS, 255), 0);
+}

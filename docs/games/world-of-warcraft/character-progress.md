@@ -4,9 +4,9 @@ Character select assigns an opaque ID to each entry of `characters.xml` and pass
 
 ## Saves
 
-**Character saves require version 2.** The loader checks the exact structure size, version, checksum, character class for allocated talents, earned-point budget, weapon eligibility, First Aid rank and contact records before modifying the character. It rejects older or corrupt files and prevents the session from overwriting them. A missing file starts a new character. The binary format requires a compatible C structure layout and byte order.
+**Character saves require version 3.** The loader checks the exact structure size, version, checksum, character class for allocated talents, earned-point budget, equipment slots, class and level eligibility, item wear, First Aid rank and contact records before modifying the character. It rejects older or corrupt files and prevents the session from overwriting them. A missing file starts a new character. The binary format requires a compatible C structure layout and byte order.
 
-The snapshot includes the backpack and bank, copper, total XP, [equipped weapons](equipment.md), [talent ranks](talents.md), [First Aid](crafting.md), [contacts](social.md), learned Fireball rank, class-valid action bindings, quest history and kill credit, known taxi nodes and exploration. Empty action bindings stay empty. Position, active flight, open panels, current social status and combat timers are transient.
+The snapshot includes the backpack and bank, copper, total XP, [weapons, clothing, shields and wear](equipment.md), [talent ranks](talents.md), [First Aid](crafting.md), [contacts](social.md), learned Fireball rank, class-valid action bindings, quest history and kill credit, known taxi nodes and exploration. Empty action bindings stay empty. Position, active flight, open panels, current social status, [ghost and corpse state](spirit.md) and combat timers are transient.
 
 On map change, disconnect and shutdown the game writes a temporary file and atomically replaces the previous save. A failed write blocks switching characters. A transition of the same character preserves progress in memory. An aborted spawn cannot overwrite the incoming save before the game restores it.
 
@@ -16,6 +16,6 @@ The server keeps total XP in `uint32_t`. The Character panel shows level, XP ear
 
 `Wow_AIDie` is the single transition that grants credit. A living player must kill a hostile monster with an imported creature entry. The starter encounters pair their existing display overrides with template entries 299, 113, 6 and 735. The game keeps display IDs for art, loot and kill objectives. It reads the encounter level from the template minimum and uses the template's experience modifier. Shared display IDs alone cannot identify a creature's level.
 
-The [reference kill formula](https://github.com/Kelsidavis/WoWee/commit/78442f8aea8054d72e59e67ab363946edb8d0271) excludes trivial opponents. Base XP is 45 plus five times the creature level. Each level of difference adjusts the multiplier by 5 percentage points, clamped to 0.1–2.0, before the experience modifier. The combat feedback layer shows the gain for 1.5 seconds. A level change also refreshes the player frame.
+The [reference kill formula](https://github.com/Kelsidavis/WoWee/commit/78442f8aea8054d72e59e67ab363946edb8d0271) excludes trivial opponents. Base XP is 45 plus five times the creature level. Each level of difference adjusts the multiplier by 5 percentage points, clamped to 0.1–2.0, before the experience modifier. The combat feedback layer shows the gain for 1.5 seconds. A level change also rebuilds [character attributes](attributes.md), refills health and power for a living player and refreshes the player frame.
 
 Run `make test-wow-game test-wow-engine test-wow-menu` for spawn-to-kill, XP rollover, training, equipment, roster identity, persistence and rejection coverage.

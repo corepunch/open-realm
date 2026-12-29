@@ -129,18 +129,27 @@ def gen_weapons(output_dir):
     """Generate build/generated/g_weapons.c from weapons.csv."""
     rows = read_csv("weapons.csv")
     print(f"  weapons.csv: {len(rows)} rows")
+    if any(int(a[0]) >= int(b[0]) for a, b in zip(rows, rows[1:])):
+        raise ValueError("weapons.csv must have unique item IDs in ascending order")
 
     lines = ['#include "g_wow_local.h"', '#include <stdio.h>', '#include <stdlib.h>', '']
     lines.append(f'static const wowWeapon_t wow_weapons[] = {{')
     for r in rows:
         entry, name, subclass, displayid, inv_type, ilvl, rlvl, dmin, dmax, dtype, delay = r[:11]
+        quality, allowed, durability, *stats = r[11:]
+        assert len(stats) == 5
         lines.append(f'    {{ {entry}, "{escape_c(name)}", {subclass}, {displayid}, '
-                     f'{inv_type}, {ilvl}, {rlvl}, {float(dmin):.1f}f, {float(dmax):.1f}f, {dtype}, {delay} }},')
+                     f'{inv_type}, {ilvl}, {rlvl}, {float(dmin):.1f}f, {float(dmax):.1f}f, {dtype}, {delay}, '
+                     f'{allowed}, {durability}, {quality}, {{ {", ".join(stats)} }} }},')
     lines.append('};')
     lines.append('')
     lines.append('wowWeapon_t const * Wow_WeaponByEntry(uint32_t entry) {')
-    lines.append('    FOR_LOOP(i, sizeof(wow_weapons) / sizeof(wow_weapons[0]))')
-    lines.append('        if (wow_weapons[i].entry == entry) return &wow_weapons[i];')
+    lines.append('    uint32_t lo = 0, hi = sizeof(wow_weapons) / sizeof(wow_weapons[0]);')
+    lines.append('    while (lo < hi) {')
+    lines.append('        uint32_t mid = lo + (hi - lo) / 2;')
+    lines.append('        if (entry == wow_weapons[mid].entry) return &wow_weapons[mid];')
+    lines.append('        if (entry < wow_weapons[mid].entry) hi = mid; else lo = mid + 1;')
+    lines.append('    }')
     lines.append('    return NULL;')
     lines.append('}')
     lines.append('')
