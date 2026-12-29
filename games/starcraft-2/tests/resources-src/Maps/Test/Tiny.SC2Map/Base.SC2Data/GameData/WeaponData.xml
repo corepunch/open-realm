@@ -25,4 +25,9 @@
     <CWeaponLegacy id="BadValidatorWeapon" parent="CrucioShockCannon"><Effect value="BadValidator"/></CWeaponLegacy>
     <CWeaponLegacy id="PartialWeapon" parent="CrucioShockCannon"><Effect value="PartialBands"/></CWeaponLegacy>
     <CWeaponLegacy id="ZeroPeriodWeapon"><Period value="0"/><Effect value="##id##"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeBurstWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Hidden"/><Effect value="RuntimeBurst"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeMissileWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeLaunch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeOverrideWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeOverride"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeMissingWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeMissingLink"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCycleWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCycleA"/></CWeaponLegacy>
 </Catalog>

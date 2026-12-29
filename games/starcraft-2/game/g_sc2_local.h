@@ -53,6 +53,7 @@ struct edict_s {
     uint32_t areanum;
     link_t area;
     bool inuse;
+    uint32_t combat_identity;
     box2_t areabounds;
 
     // keep above in sync with server.h
@@ -121,6 +122,11 @@ void SC2_UpdateUnit(edict_t *unit);
 edict_t *SC2_SelectedUnit(edict_t const *client);
 
 void SC2_WeaponDamage(edict_t *unit, edict_t *target, sc2WeaponPresentation_t const *weapon);
+void SC2_WeaponFire(edict_t *unit, edict_t *target, cstring_t weapon_link);
+bool SC2_WeaponCanTarget(edict_t const *unit, edict_t const *target,
+                         sc2WeaponCombatView_t const *combat);
+void SC2_CombatTick(void);
+void SC2_CombatReset(void);
 bool SC2_ProductionIsBuilding(edict_t const *unit);
 bool SC2_ProductionTransformUnit(edict_t *unit,cstring_t new_type);
 void SC2_UnitRemove(void *unit);

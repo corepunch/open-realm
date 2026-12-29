@@ -182,9 +182,13 @@ typedef struct {
 } sc2CatalogDamage_t;
 typedef struct {
     char id[64], field[64], compare[16], which[32];
+    char filters[256];
     float value;
-    bool supported;
+    bool supported, filter_validator;
 } sc2CatalogValidator_t;
+typedef struct { sc2CombatEffect_t value; char parent[64]; uint32_t fields; bool invalid; } sc2CatalogCombat_t;
+typedef struct { char id[64],parent[64],class_name[32]; float max_speed,acceleration; uint8_t fields; } sc2CatalogMover_t;
+typedef struct sc2CombatViewCache { struct sc2CombatViewCache *next; char weapon_id[64]; uint32_t count; bool valid; sc2WeaponPresentation_t weapon; sc2CombatEffect_t effects[]; } sc2CombatViewCache_t;
 typedef struct { sc2TechResourceBehavior_t value; char parent[SC2_TECH_ID_LEN]; uint8_t source_root_index; } sc2CatalogResourceBehavior_t;
 typedef struct { sc2TechHarvestInfo_t value; char parent[SC2_TECH_ID_LEN]; uint32_t present_mask; uint8_t source_root_index; } sc2CatalogHarvest_t;
 typedef struct { sc2TechRequirement_t value; uint32_t node_name; } sc2CatalogRequirement_t;
@@ -205,6 +209,11 @@ typedef struct {
     sc2CatalogDamage_t damage[4096];
     sc2CatalogValidator_t validators[2048];
     uint32_t validators_count;
+    sc2CatalogCombat_t *combat_effects;
+    uint32_t combat_effects_count,combat_effects_capacity;
+    sc2CatalogMover_t movers[2048];
+    uint32_t movers_count;
+    sc2CombatViewCache_t *combat_views;
     sc2CatalogResourceBehavior_t *resource_behaviors;
     uint32_t resource_behaviors_count, resource_behaviors_capacity;
     sc2CatalogHarvest_t *harvest_abilities;
@@ -262,6 +271,8 @@ enum {
     SC2_WEAPON_FIELD_ICON = 1u << 1,
     SC2_WEAPON_FIELD_RANGE = 1u << 2,
     SC2_WEAPON_FIELD_PERIOD = 1u << 3,
+    SC2_WEAPON_FIELD_DISPLAY_EFFECT = 1u << 4,
+    SC2_WEAPON_FIELD_TARGET_FILTERS = 1u << 5,
 };
 enum { SC2_WEAPON_CLASS_NONE, SC2_WEAPON_CLASS_BASE, SC2_WEAPON_CLASS_LEGACY, SC2_WEAPON_CLASS_STRAFE };
 
@@ -314,6 +325,7 @@ static cstring_t const sc2_catalog_known_files[] = {
     "GameData\\ButtonData.xml",
     "GameData\\WeaponData.xml",
     "GameData\\EffectData.xml",
+    "GameData\\MoverData.xml",
     "GameData\\RequirementData.xml",
     "GameData\\RequirementNodeData.xml",
     "GameData\\UpgradeData.xml",
@@ -376,12 +388,14 @@ static bool sc2_file_exists(cstring_t path) {
 
 /* Conversation strings share the catalog lifetime, including replacement on the next map load. */
 static void sc2_free_catalog(sc2Catalog_t *catalog) {
+    while (catalog->combat_views) { sc2CombatViewCache_t *next=catalog->combat_views->next; free(catalog->combat_views); catalog->combat_views=next; }
     while (catalog->card_views) {
         sc2ResolvedCardView_t *next=catalog->card_views->next;
         free(catalog->card_views);
         catalog->card_views=next;
     }
     free(catalog->resource_behaviors);
+    free(catalog->combat_effects);
     free(catalog->harvest_abilities);
     free(catalog->requirements);
     free(catalog->requirement_nodes);
@@ -2197,6 +2211,8 @@ static sc2XmlField_t const sc2_button_fields[] = {
 };
 static sc2XmlField_t const sc2_weapon_fields[] = {
     SC2_STRUCT_XML_STRING_FIELD(sc2WeaponPresentation_t, "Effect", effect),
+    SC2_STRUCT_XML_STRING_FIELD(sc2WeaponPresentation_t, "DisplayEffect", display_effect),
+    SC2_STRUCT_XML_STRING_FIELD(sc2WeaponPresentation_t, "TargetFilters", target_filters),
     SC2_STRUCT_XML_STRING_FIELD(sc2WeaponPresentation_t, "Icon", icon),
     SC2_STRUCT_XML_FIELD(sc2WeaponPresentation_t, "Range", range, SC2_XML_FIELD_FLOAT),
     SC2_STRUCT_XML_FIELD(sc2WeaponPresentation_t, "Period", period, SC2_XML_FIELD_FLOAT),
@@ -2219,6 +2235,27 @@ static void sc2_parse_presentation_catalog_doc(sc2Catalog_t *catalog, xmlDoc *do
     for (xmlNode *node=root ? root->children : NULL; node; node=node->next) {
         char id[64], parent[64];
         cstring_t tag=(cstring_t)node->name;
+        if (sc2_contains_i(tag,"CMover")) {
+            if (!sc2_xml_attr(node,"id",id,sizeof(id))) {
+                char is_default[8];
+                if (!sc2_xml_attr(node,"default",is_default,sizeof(is_default)) || !atoi(is_default)) continue;
+                snprintf(id,sizeof(id),"$%s",tag);
+            }
+            sc2CatalogMover_t *mover=NULL;
+            FOR_LOOP(i,catalog->movers_count) if (!strcmp(catalog->movers[i].id,id)) { mover=&catalog->movers[i]; break; }
+            if (!mover) {
+                if (catalog->movers_count==SC2_ARRAY_LEN(catalog->movers)) { fprintf(stderr,"SC2 mover catalog full: %s\n",id); continue; }
+                mover=&catalog->movers[catalog->movers_count++]; snprintf(mover->id,sizeof(mover->id),"%s",id);
+            }
+            snprintf(mover->class_name,sizeof(mover->class_name),"%s",tag);
+            if (sc2_xml_attr(node,"parent",parent,sizeof(parent))) snprintf(mover->parent,sizeof(mover->parent),"%s",parent);
+            for (xmlNode *phase=node->children;phase;phase=phase->next) for (xmlNode *field=phase->children;field;field=field->next) {
+                char value[64];
+                if (sc2_streqi((cstring_t)field->name,"MaxSpeed") && sc2_xml_attr(field,"value",value,sizeof(value))) { mover->max_speed=strtof(value,NULL); mover->fields|=1; }
+                else if (sc2_streqi((cstring_t)field->name,"Acceleration") && sc2_xml_attr(field,"value",value,sizeof(value))) { mover->acceleration=strtof(value,NULL); mover->fields|=2; }
+            }
+            continue;
+        }
         bool button=sc2_streqi(tag,"CButton"), weapon=sc2_contains_i(tag,"CWeapon");
         uint8_t weapon_class=sc2_streqi(tag,"CWeapon") ? SC2_WEAPON_CLASS_BASE :
             sc2_streqi(tag,"CWeaponLegacy") ? SC2_WEAPON_CLASS_LEGACY :
@@ -2254,6 +2291,8 @@ static void sc2_parse_presentation_catalog_doc(sc2Catalog_t *catalog, xmlDoc *do
                 char value[8];
                 if (sc2_xml_attr(child,"value",value,sizeof(value))) {
                     if (sc2_streqi((cstring_t)child->name,"Effect")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_EFFECT;
+                    else if (sc2_streqi((cstring_t)child->name,"DisplayEffect")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_DISPLAY_EFFECT;
+                    else if (sc2_streqi((cstring_t)child->name,"TargetFilters")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_TARGET_FILTERS;
                     else if (sc2_streqi((cstring_t)child->name,"Icon")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_ICON;
                     else if (sc2_streqi((cstring_t)child->name,"Range")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_RANGE;
                     else if (sc2_streqi((cstring_t)child->name,"Period")) catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_PERIOD;
@@ -3426,6 +3465,8 @@ static bool sc2_resolve_weapon_r(cstring_t lookup_id,cstring_t token_id,sc2Weapo
     }
     uint8_t fields=sc2_persistent_catalog->weapon_fields[index];
     if (fields&SC2_WEAPON_FIELD_EFFECT) snprintf(out->effect,sizeof(out->effect),"%s",weapon->effect);
+    if (fields&SC2_WEAPON_FIELD_DISPLAY_EFFECT) snprintf(out->display_effect,sizeof(out->display_effect),"%s",weapon->display_effect);
+    if (fields&SC2_WEAPON_FIELD_TARGET_FILTERS) snprintf(out->target_filters,sizeof(out->target_filters),"%s",weapon->target_filters);
     if (fields&SC2_WEAPON_FIELD_ICON) snprintf(out->icon,sizeof(out->icon),"%s",weapon->icon);
     if (fields&SC2_WEAPON_FIELD_RANGE) out->range=weapon->range;
     if (fields&SC2_WEAPON_FIELD_PERIOD) out->period=weapon->period;
@@ -3435,7 +3476,7 @@ static bool sc2_resolve_weapon(cstring_t lookup_id,cstring_t token_id,sc2WeaponP
     char ancestors[SC2_MAX_CATALOG_PARENT_DEPTH][64]={{0}};
     return sc2_resolve_weapon_r(lookup_id,token_id,out,ancestors,0);
 }
-bool SC2_MapWeaponPresentation(cstring_t id, sc2WeaponPresentation_t *out) {
+static bool sc2_resolve_weapon_fields(cstring_t id,sc2WeaponPresentation_t *out) {
     if (!sc2_persistent_catalog || !id || !out) return false;
     *out=(sc2WeaponPresentation_t){0};
     snprintf(out->id,sizeof(out->id),"%s",id);
@@ -3458,17 +3499,120 @@ bool SC2_MapWeaponPresentation(cstring_t id, sc2WeaponPresentation_t *out) {
         goto invalid;
     }
     snprintf(out->effect,sizeof(out->effect),"%s",expanded_effect);
+    if (*out->display_effect) {
+        char expanded_display[sizeof(out->display_effect)];
+        if (!sc2_expand_weapon_effect(out->display_effect,id,expanded_display,sizeof(expanded_display))) {
+            fprintf(stderr,"SC2 weapon '%s': invalid DisplayEffect template '%s'\n",id,out->display_effect);
+            goto invalid;
+        }
+        snprintf(out->display_effect,sizeof(out->display_effect),"%s",expanded_display);
+    }
     if (!*out->effect || out->range<=0 || out->period<=0) return false;
-    if (!sc2_compile_effect(out->effect,out,NULL,0,0)) { out->effect_count=0; return false; }
+    if (*out->target_filters) {
+        sc2DamageEffect_t filter={0};
+        if (!sc2_damage_filter(out->target_filters,&filter)) {
+            fprintf(stderr,"SC2 weapon '%s': unsupported TargetFilters '%s'\n",id,out->target_filters);
+            goto invalid;
+        }
+        out->target_required=filter.required; out->target_excluded=filter.excluded;
+    }
+    return true;
+invalid:
+    *out=(sc2WeaponPresentation_t){0};
+    snprintf(out->id,sizeof(out->id),"%s",id);
+    return false;
+}
+bool SC2_MapWeaponPresentation(cstring_t id, sc2WeaponPresentation_t *out) {
+    if (!sc2_resolve_weapon_fields(id,out)) return false;
+    if (!sc2_compile_effect(out->effect,out,NULL,0,0)) {
+        /* Targeting fields remain useful for authored persistent and missile graphs;
+         * execution data is exposed separately by SC2_MapWeaponCombat. */
+        sc2WeaponCombatView_t combat={0};
+        out->effect_count=0;
+        if (!SC2_MapWeaponCombat(id,&combat) || !combat.effect_count) return false;
+        if (*out->display_effect) {
+            sc2WeaponPresentation_t shown={0};
+            if (sc2_compile_effect(out->display_effect,&shown,NULL,0,0)) {
+                out->effect_count=shown.effect_count; memcpy(out->effects,shown.effects,sizeof(out->effects));
+                FOR_LOOP(i,out->effect_count) {
+                    out->damage=MAX(out->damage,out->effects[i].amount);
+                    FOR_LOOP(a,out->effects[i].area_count) out->splash=MAX(out->splash,out->effects[i].areas[a].radius);
+                }
+                return true;
+            }
+        }
+        sc2CombatEffect_t const *display=NULL,*only_damage=NULL;
+        uint32_t damage_count=0;
+        FOR_LOOP(i,combat.effect_count) if (combat.effects[i].kind==SC2_COMBAT_DAMAGE) {
+            only_damage=&combat.effects[i]; damage_count++;
+            if (*out->display_effect && !strcmp(combat.effects[i].id,out->display_effect)) display=&combat.effects[i];
+        }
+        if (!display && damage_count==1) display=only_damage;
+        if (display) {
+            out->effects[0]=display->damage; out->effect_count=1; out->damage=display->damage.amount;
+            FOR_LOOP(i,display->damage.area_count) out->splash=MAX(out->splash,display->damage.areas[i].radius);
+        }
+        return true;
+    }
     for (int i=0;i<out->effect_count;i++) {
         out->damage=MAX(out->damage,out->effects[i].amount);
         for (int a=0;a<out->effects[i].area_count;a++) out->splash=MAX(out->splash,out->effects[i].areas[a].radius);
     }
     return out->effect_count>0;
-invalid:
-    *out=(sc2WeaponPresentation_t){0};
-    snprintf(out->id,sizeof(out->id),"%s",id);
-    return false;
+}
+
+static bool sc2_combat_collect(cstring_t id,sc2CombatEffect_t *effects,uint32_t *count,cstring_t *ancestors,uint32_t depth) {
+    if (!id || !*id || depth>=SC2_MAX_CATALOG_PARENT_DEPTH) return false;
+    for (uint32_t i=0;i<depth;i++) if (!strcmp(ancestors[i],id)) return false;
+    for (uint32_t i=0;i<*count;i++) if (!strcmp(effects[i].id,id)) return true;
+    if (*count>=SC2_COMBAT_GRAPH_NODES) return false;
+    ancestors[depth]=id;
+    sc2CombatEffect_t *effect=&effects[(*count)++];
+    if (!sc2_resolve_runtime_effect(id,effect)) return false;
+    for (uint32_t i=0;i<effect->link_count;i++) {
+        uint8_t role=effect->links[i].role;
+        if (role==SC2_COMBAT_LINK_CHILD || role==SC2_COMBAT_LINK_INITIAL || role==SC2_COMBAT_LINK_PERIODIC ||
+            role==SC2_COMBAT_LINK_LAUNCH || role==SC2_COMBAT_LINK_IMPACT)
+            if (!sc2_combat_collect(effect->links[i].id,effects,count,ancestors,depth+1)) return false;
+    }
+    return true;
+}
+static sc2CombatViewCache_t *sc2_cache_combat_view(cstring_t id,sc2WeaponPresentation_t const *weapon,
+                                                    sc2CombatEffect_t const *effects,uint32_t count,bool valid) {
+    sc2CombatViewCache_t *view=malloc(sizeof(*view)+(size_t)count*sizeof(view->effects[0]));
+    if (!view) return NULL;
+    memset(view,0,sizeof(*view)); snprintf(view->weapon_id,sizeof(view->weapon_id),"%s",id);
+    view->count=count; view->valid=valid;
+    if (weapon) view->weapon=*weapon;
+    if (count && effects) memcpy(view->effects,effects,(size_t)count*sizeof(effects[0]));
+    view->next=sc2_persistent_catalog->combat_views; sc2_persistent_catalog->combat_views=view;
+    return view;
+}
+bool SC2_MapWeaponCombat(cstring_t id,sc2WeaponCombatView_t *out) {
+    if (!out) return false;
+    *out=(sc2WeaponCombatView_t){0};
+    if (!sc2_persistent_catalog || !id || !*id) return false;
+    sc2CombatViewCache_t *cached=sc2_persistent_catalog->combat_views;
+    while (cached) { if (!strcmp(cached->weapon_id,id)) { out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count; return cached->valid; } cached=cached->next; }
+    if (!sc2_resolve_weapon_fields(id,&out->weapon)) {
+        fprintf(stderr,"SC2 weapon '%s': unresolved effective weapon fields\n",id);
+        (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false);
+        return false;
+    }
+    sc2CombatEffect_t *effects=calloc(SC2_COMBAT_GRAPH_NODES,sizeof(*effects));
+    if (!effects) return false;
+    cstring_t ancestors[SC2_MAX_CATALOG_PARENT_DEPTH]={0};
+    uint32_t count=0;
+    bool collected=sc2_combat_collect(out->weapon.effect,effects,&count,ancestors,0);
+    if (!collected) {
+        fprintf(stderr,"SC2 weapon '%s': unresolved combat effect graph rooted at '%s'\n",id,out->weapon.effect);
+        free(effects); (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false); return false;
+    }
+    sc2CombatViewCache_t *view=sc2_cache_combat_view(id,&out->weapon,effects,count,true);
+    free(effects);
+    if (!view) return false;
+    out->effects=view->effects; out->effect_count=count;
+    return true;
 }
 
 static bool sc2_catalog_sound_path_r(sc2Catalog_t const *catalog, sc2CatalogSound_t const *sound,

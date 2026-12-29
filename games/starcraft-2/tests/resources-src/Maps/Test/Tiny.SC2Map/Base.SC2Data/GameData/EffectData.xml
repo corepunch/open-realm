@@ -28,4 +28,19 @@
     <CEffectSet id="CycleSet"><EffectArray value="CycleSet"/></CEffectSet>
     <CEffectDamage id="BadValidator" parent="TestBlast"><ValidatorArray index="0" value="MissingValidator"/></CEffectDamage>
     <CEffectDamage id="PartialBands" parent="TestBlast"><AreaArray index="0" Fraction="0.6"/><AreaArray index="1" Radius="1.0"/></CEffectDamage>
+    <CEffectDamage id="RuntimeHit"><Amount value="11"/></CEffectDamage>
+    <CValidatorUnitFilters id="RuntimeNotHidden"><SearchFilters value="-;Hidden"/></CValidatorUnitFilters>
+    <CEffectDamage id="RuntimeFilteredHit"><ValidatorArray value="RuntimeNotHidden"/><Amount value="4"/></CEffectDamage>
+    <CEffectCreatePersistent id="RuntimeBurst">
+        <InitialEffect value="RuntimeHit"/><PeriodCount value="2"/>
+        <PeriodicEffectArray index="0" value="RuntimeFilteredHit"/>
+        <PeriodicPeriodArray index="0" value="0"/><PeriodicPeriodArray index="1" value="0.28"/>
+        <Flags index="Channeled" value="1"/>
+    </CEffectCreatePersistent>
+    <CEffectLaunchMissile id="RuntimeLaunch"><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectCreatePersistent id="RuntimeTemplate"><PeriodCount value="3"/><PeriodicEffectArray index="0" value="RuntimeHit"/><PeriodicPeriodArray index="0" value="0.1"/></CEffectCreatePersistent>
+    <CEffectCreatePersistent id="RuntimeOverride" parent="RuntimeTemplate"><PeriodCount value="4"/><PeriodicPeriodArray index="0" value="0.25"/></CEffectCreatePersistent>
+    <CEffectSet id="RuntimeMissingLink"><EffectArray value="MissingRuntimeEffect"/></CEffectSet>
+    <CEffectSet id="RuntimeCycleA" parent="RuntimeCycleB"/>
+    <CEffectSet id="RuntimeCycleB" parent="RuntimeCycleA"/>
 </Catalog>

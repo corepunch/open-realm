@@ -1340,6 +1340,47 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_STREQ(wp.effect, "");
     T_ASSERT(!SC2_MapWeaponPresentation("BadEffectToken", &wp));
     T_STREQ(wp.effect, ""); T_FEQ(wp.range, 0, 0.001f);
+    sc2WeaponCombatView_t combat;
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeBurstWeapon",&combat));
+    T_ASSERT(combat.weapon.target_required!=0); T_ASSERT(combat.weapon.target_excluded!=0);
+    T_EQ(combat.effect_count,3);
+    sc2CombatEffect_t const *burst=NULL,*filtered=NULL;
+    FOR_LOOP(i,combat.effect_count) {
+        if (!strcmp(combat.effects[i].id,"RuntimeBurst")) burst=&combat.effects[i];
+        if (!strcmp(combat.effects[i].id,"RuntimeFilteredHit")) filtered=&combat.effects[i];
+    }
+    T_ASSERT(burst!=NULL); T_EQ(burst->kind,SC2_COMBAT_PERSISTENT); T_EQ(burst->period_count,2); T_ASSERT(burst->channeled);
+    T_ASSERT(filtered!=NULL);
+    if (!burst || !filtered) { SC2_MapShutdown(); return; }
+    T_FEQ(burst->periods[0],0,0.001f); T_FEQ(burst->periods[1],0.28f,0.001f);
+    bool saw_initial=false,saw_periodic=false;
+    FOR_LOOP(i,burst->link_count) {
+        if (burst->links[i].role==SC2_COMBAT_LINK_INITIAL) saw_initial=!strcmp(burst->links[i].id,"RuntimeHit");
+        if (burst->links[i].role==SC2_COMBAT_LINK_PERIODIC) { saw_periodic=!strcmp(burst->links[i].id,"RuntimeFilteredHit"); T_FEQ(burst->links[i].time,0,0.001f); }
+    }
+    T_ASSERT(saw_initial); T_ASSERT(saw_periodic); T_ASSERT(filtered->primary_excluded!=0);
+    sc2CombatEffect_t const *burst_view=combat.effects;
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeBurstWeapon",&combat));
+    T_ASSERT(combat.effects==burst_view); T_FEQ(combat.weapon.period,1,0.001f);
+    T_ASSERT(combat.weapon.target_required!=0); T_ASSERT(combat.weapon.target_excluded!=0);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileWeapon",&combat));
+    bool saw_missile=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeLaunch")) {
+        saw_missile=true; T_EQ(combat.effects[i].kind,SC2_COMBAT_LAUNCH_MISSILE); T_FEQ(combat.effects[i].speed,17,0.001f);
+        T_STREQ(combat.effects[i].ammo_unit,"RuntimeAmmo");
+    }
+    T_ASSERT(saw_missile);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeOverrideWeapon",&combat));
+    bool saw_override=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeOverride")) {
+        saw_override=true; T_EQ(combat.effects[i].period_count,4); T_EQ(combat.effects[i].periods_count,1);
+        T_EQ(combat.effects[i].link_count,1); T_STREQ(combat.effects[i].links[0].id,"RuntimeHit");
+        T_FEQ(combat.effects[i].links[0].time,0.25f,0.001f);
+    }
+    T_ASSERT(saw_override);
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeMissingWeapon",&combat));
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeMissingWeapon",&combat));
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeCycleWeapon",&combat));
     sc2UnitWeapon_t weapons[SC2_UNIT_WEAPONS];
     T_EQ(SC2_MapUnitWeapons("SiegeTankSieged",weapons,SC2_UNIT_WEAPONS),1);
     T_STREQ(weapons[0].link,"CrucioShockCannon"); T_STREQ(weapons[0].turret,"SiegeTankSieged");

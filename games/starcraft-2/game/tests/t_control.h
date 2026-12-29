@@ -707,6 +707,19 @@ TEST(sc2_control, unit_create_group_native_abi) {
     sc2_level=saved_level; globals=saved_globals; gi=saved; game_test_media=saved_media;
 }
 
+static void sc2_test_wait_for_projectile(edict_t *source,edict_t *target,cstring_t link) {
+    sc2WeaponCombatView_t combat;
+    T_ASSERT(SC2_MapWeaponCombat(link,&combat));
+    float speed=0.0f;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_LAUNCH_MISSILE)
+        speed=MAX(speed,combat.effects[i].speed);
+    if (speed>0.0f) {
+        uint32_t travel=(uint32_t)ceilf(Vector2_distance(&source->s.origin2,&target->s.origin2)/speed*1000.0f)+1u;
+        sc2_test_time+=travel;
+        SC2_RunFrame();
+    }
+}
+
 TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     struct game_import saved=gi;
     uint32_t saved_n=globals.num_edicts,saved_max=globals.max_clients;
@@ -740,6 +753,7 @@ TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     edict_t client={.client=&client_state};
     T_ASSERT(SC2_CommandTarget(&client,2));
     SC2_RunFrame();
+    sc2_test_wait_for_projectile(tank,target,tank->unit.weapons[0].link);
     float expected[]={140,140,170,185,200,140,200,200,200,0};
     for (int i=0;i<10;i++) T_FEQ(sc2_edicts[i+2].unit.vitals[0].value,expected[i],0.001f);
     T_FEQ(tank->s.angle,0,0.001f);
@@ -747,15 +761,18 @@ TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     sc2_test_time+=100; SC2_RunFrame();
     T_FEQ(target->unit.vitals[0].value,140,0.001f);
     sc2_test_time=3100; SC2_RunFrame();
+    sc2_test_wait_for_projectile(tank,target,tank->unit.weapons[0].link);
     T_FEQ(target->unit.vitals[0].value,80,0.001f);
     /* Complementary radius validator chooses directed damage for large targets. */
     target->unit.radius=1.25f;
     for (int i=2;i<11;i++) sc2_edicts[i].unit.vitals[0].value=200;
     sc2_test_time=6100; SC2_RunFrame();
+    sc2_test_wait_for_projectile(tank,target,tank->unit.weapons[0].link);
     T_FEQ(target->unit.vitals[0].value,140,0.001f);
     T_FEQ(sc2_edicts[3].unit.vitals[0].value,200,0.001f);
     target->unit.radius=0.25f; target->unit.vitals[0].value=1; sc2_edicts[3].unit.vitals[0].value=1;
     sc2_test_time=9100; SC2_RunFrame();
+    sc2_test_wait_for_projectile(tank,target,tank->unit.weapons[0].link);
     T_FEQ(tank->unit.kills,2,0.001f);
     T_ASSERT(target->svflags&SVF_DEADMONSTER); T_ASSERT(sc2_edicts[3].svflags&SVF_DEADMONSTER);
     /* A different amount, inherited set, changed bands and a removed outer band. */
