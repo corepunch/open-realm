@@ -115,7 +115,7 @@ $(eval $(call unity_lib_schema,$(GAME_SC2_TEST_LIB),$(SC2_GAME_HEADERS) $(GAME_B
 $(eval $(call app_schema,$(SC2_TEST_BINARY),$(SHARED_LIB) $(SHEET_LIB) $(GAME_SC2_TEST_LIB) $(RENDERER_SC2_LIB) $(MENU_SC2_LIB) $(APP_SRCS) $(CLIENT_HEADERS) $(SC2_TEST_DIR)/test_sc2_picking.c,opensc2-tests,$(SC2_IMPL_CFLAGS) -DBZ_TESTS,-lsheet -lshared -lgame-sc2-test -lrenderer-sc2 -lmenu-sc2 $(LIBS) -lz,$(SC2_TEST_DIR)/test_sc2_picking.c))
 .PHONY: test-sc2-engine
 test-sc2-engine: $(SC2_TEST_BINARY) test-sc2-assets | $(TEST_JUNIT_DIR)
-	TEST_JUNIT="$(TEST_JUNIT_DIR)/test-sc2-engine.xml" TEST_JUNIT_SUITE="test-sc2-engine" $(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_control.*'
+	$(if $(CI),TEST_SLOW_MS="$${TEST_SLOW_MS:-0}") TEST_JUNIT="$(TEST_JUNIT_DIR)/test-sc2-engine.xml" TEST_JUNIT_SUITE="test-sc2-engine" $(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_control.*'
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_economy.*'
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_production.*'
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_harvest.*'
