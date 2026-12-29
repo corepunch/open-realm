@@ -758,6 +758,7 @@ static void SC2_InitClients(void) {
 }
 
 static void SC2_Init(void) {
+    SC2_MagazineReset();
     SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
@@ -778,6 +779,7 @@ static void SC2_Init(void) {
 }
 
 static void SC2_Shutdown(void) {
+    SC2_MagazineReset();
     SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
@@ -790,6 +792,7 @@ static void SC2_Shutdown(void) {
 static void SC2_SpawnEntities(void);
 
 static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
+    SC2_MagazineReset();
     SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
@@ -1268,6 +1271,7 @@ struct game_export *GetGameAPI(struct game_import *import) {
 #include "tests/t_unit_actions.h"
 #include "tests/t_retail_weapons.h"
 #include "tests/t_retail_effects.h"
+#include "tests/t_retail_charges.h"
 #include "tests/t_retail_magazines.h"
 #include "tests/t_retail_economy_actions.h"
 #include "tests/t_retail_hud_card.h"

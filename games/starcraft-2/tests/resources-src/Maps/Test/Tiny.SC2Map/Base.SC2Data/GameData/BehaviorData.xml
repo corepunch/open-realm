@@ -19,5 +19,13 @@
     <CBehaviorBuff id="RuntimeAttackBehavior"><Period value="0.5"/><Duration value="4"/><PeriodicEffect value="RuntimeHit"/><FinalEffect value="RuntimeFilteredHit"/><InfoFlags index="Hidden" value="1"/><ValidatorArray value="RuntimeBehaviorValidator"/><RequirementArray value="RuntimeBehaviorRequirement"/><Modification><WeaponEnableArray value="RuntimeSwitchWeapon"/><WeaponDisableArray value="RuntimeDisabledWeapon"/></Modification></CBehaviorBuff>
     <CBehaviorBuff id="RuntimeProjectileExpiry"><Duration value="0.2"/><ExpireEffect value="RuntimeSelfKill"/></CBehaviorBuff>
     <CBehaviorBuff id="RuntimePassiveBehavior"><Modification><StateFlags index="Passive" value="1"/><StateFlags index="Benign" value="0"/></Modification></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeStackBase"><MaxStackCount value="2"/></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeStackedBehavior" parent="RuntimeStackBase"><MaxStackCount value="3"/></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeSuppressEnergyBehavior"><Modification><StateFlags index="SuppressEnergy" value="1"/></Modification></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeCloakDrain"><Modification><StateFlags index="Cloak" value="1"/><VitalRegenArray index="Energy" value="-1.25"/></Modification></CBehaviorBuff>
     <CBehaviorBuff id="RuntimeSelfFilteredBehavior"><ValidatorArray value="RuntimeRequirePassiveValidator"/><Modification><StateFlags index="Passive" value="1"/></Modification></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimePhasedBehavior"><ValidatorArray value="RuntimeBehaviorValidator"/><ApplyValidatorArray value="RuntimeRequirementValidator"/><RemoveValidatorArray value="RuntimeHasPassive"/><FinalEffect value="RuntimeSelfKill"/></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeRemoveFinalBehavior"><FinalEffect value="RuntimeSelfKill"/></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeDisableGate"><Period value="0.1"/><PeriodicEffect value="RuntimeHit"/><DisableValidatorArray value="RuntimeLifeBelowThird"/></CBehaviorBuff>
+    <CBehaviorBuff id="RuntimeDisableObservedGate"><Period value="0.1"/><PeriodicEffect value="RuntimeFinalLeaf"/><DisableValidatorArray value="RuntimeLifeBelowThird"/></CBehaviorBuff>
 </Catalog>

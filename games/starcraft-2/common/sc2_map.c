@@ -61,6 +61,7 @@ typedef struct {
 typedef struct {
     char id[64];
     char actor[64];
+    char select_alias[64];
     char footprint[64];
     char mover[64];
     uint8_t string_mask;
@@ -92,6 +93,7 @@ enum {
     SC2_UNIT_STRING_ACTOR = 1u << 0,
     SC2_UNIT_STRING_FOOTPRINT = 1u << 1,
     SC2_UNIT_STRING_MOVER = 1u << 2,
+    SC2_UNIT_STRING_SELECT_ALIAS = 1u << 3,
 };
 
 /* One AbilArray/WeaponArray/BehaviorArray element. index<0 appends to the inherited array. */
@@ -171,41 +173,44 @@ typedef struct sc2ResolvedCardView {
 } sc2ResolvedCardView_t;
 enum { SC2_EFFECT_DAMAGE=1, SC2_EFFECT_SET };
 enum { SC2_EF_AMOUNT=1, SC2_EF_FILTER=2, SC2_EF_OFFSET=4, SC2_EF_EXCLUDE=8, SC2_EF_EXCLUDE_OUTER=16,
-       SC2_EF_KILL=32, SC2_EF_NO_KILL_CREDIT=64 };
+       SC2_EF_KILL=32, SC2_EF_NO_KILL_CREDIT=64, SC2_EF_ARMOR_REDUCTION=128 };
 typedef struct {
     char id[64], parent[64];
     char children[SC2_DAMAGE_EFFECTS][64], validators[SC2_DAMAGE_VALIDATORS][64];
     sc2DamageEffect_t damage;
     char filters[256];
     uint32_t fields, area_mask, child_mask, validator_mask;
+    uint16_t attribute_bonus_mask, attribute_bonus_removed_mask;
     uint8_t kind, area_fields[SC2_DAMAGE_AREAS];
     bool invalid;
 } sc2CatalogDamage_t;
 typedef struct {
-    char id[64], class_name[48], field[64], compare[16], which[32];
+    char id[64], class_name[48], field[64], compare[16], type[32], which[32], other_which[32];
     char parent[64], filters[256], unit_type[32], reference[64], location[32], other_location[32], other_effect[64], children[SC2_DAMAGE_EFFECTS][64];
     float value;
     uint16_t fields;
     uint8_t child_count;
-    bool supported, filter_validator, find;
+    bool supported, filter_validator, find, find_present, negate;
 } sc2CatalogValidator_t;
-typedef struct { sc2CombatEffect_t value; char parent[64],invalid_field[32]; uint32_t fields,periods_mask,offsets_mask,create_flags_mask,mover_present_mask,mover_removed_mask; uint8_t modify_flags_mask,modify_fields,weapon_filter_slot_mask; bool invalid,effect_failure_present,validate_weapon_present,validators_present,marker_present,vital_present,spawn_effect_present,spawn_unit_present,spawn_range_present,spawn_count_present,transfer_launch_present,transfer_impact_present,order_ability_present,order_target_present,order_unit_present; } sc2CatalogCombat_t;
+typedef struct { sc2CombatEffect_t value; char parent[64],invalid_field[32]; uint32_t fields,periods_mask,offsets_mask,create_flags_mask,mover_present_mask,mover_removed_mask; uint8_t modify_flags_mask,modify_fields,weapon_filter_slot_mask; bool invalid,effect_failure_present,validate_weapon_present,validators_present,marker_present,vital_present,spawn_effect_present,spawn_unit_present,spawn_range_present,spawn_count_present,destroy_effect_present,destroy_count_present,destroy_owner_present,destroy_location_present,transfer_launch_present,transfer_impact_present,order_ability_present,order_target_present,order_unit_present,persist_until_destroyed_present; } sc2CatalogCombat_t;
 typedef struct { char id[64],parent[64],class_name[32]; float max_speed,acceleration,flight_time,gravity; uint8_t fields,driver; } sc2CatalogMover_t;
-typedef struct sc2CombatViewCache { struct sc2CombatViewCache *next; char weapon_id[64],context_weapon_id[64]; uint32_t count; bool valid,is_effect_graph; sc2WeaponPresentation_t weapon; sc2CombatEffect_t effects[]; } sc2CombatViewCache_t;
+typedef struct sc2CombatViewCache { struct sc2CombatViewCache *next; char weapon_id[64],context_weapon_id[64]; uint32_t count; bool valid,is_effect_graph,weapon_context_used; sc2WeaponPresentation_t weapon; sc2CombatEffect_t effects[]; } sc2CombatViewCache_t;
 typedef struct { sc2TechResourceBehavior_t value; char parent[SC2_TECH_ID_LEN]; uint8_t source_root_index; } sc2CatalogResourceBehavior_t;
 typedef struct { sc2TechHarvestInfo_t value; char parent[SC2_TECH_ID_LEN]; uint32_t present_mask; uint8_t source_root_index; } sc2CatalogHarvest_t;
 typedef struct { sc2TechRequirement_t value; uint32_t node_name; } sc2CatalogRequirement_t;
 typedef struct { sc2TechReqNode_t value; uint32_t name,child_names[8]; uint8_t child_count,child_mask; bool child_overflow; } sc2CatalogReqNode_t;
 typedef struct { char id[SC2_TECH_ID_LEN],parent[SC2_TECH_ID_LEN]; uint32_t max_level,value_mask; uint8_t source_root_index; } sc2CatalogUpgrade_t;
-typedef struct { char id[SC2_TECH_ID_LEN],parent[SC2_TECH_ID_LEN],class_name[SC2_TECH_SLOT_LEN],morph_unit_id[SC2_TECH_ID_LEN],activity[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN]; uint32_t fields,queue_capacity; uint8_t source_root_index,requirement_count; bool peon_maintained,peon_hide,peon_kill_finish,kill_on_cancel,kill_on_finish,external,requirement_overflow,toggle,toggle_present; float refund_minerals,refund_vespene; } sc2CatalogAbility_t;
+typedef struct { char id[SC2_TECH_ID_LEN],parent[SC2_TECH_ID_LEN],class_name[SC2_TECH_SLOT_LEN],morph_unit_id[SC2_TECH_ID_LEN],activity[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN]; uint32_t fields,queue_capacity; uint8_t source_root_index,requirement_count; bool peon_maintained,peon_hide,peon_kill_finish,kill_on_cancel,kill_on_finish,external,requirement_overflow,toggle,toggle_present,energy_cost_present; float refund_minerals,refund_vespene,energy_cost; } sc2CatalogAbility_t;
 typedef struct { uint32_t ability_index; char behavior[SC2_TECH_ID_LEN]; } sc2CatalogAbilityBehavior_t;
 typedef struct { uint32_t ability_index; char slot[SC2_TECH_SLOT_LEN],button_id[SC2_TECH_ID_LEN],button_state[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN],outputs[4][SC2_TECH_ID_LEN],upgrade_id[SC2_TECH_ID_LEN],manage[32],death_effect[64],release_effect[64],charge_ability[64]; uint8_t requirement_count,output_count,source_root_index,magazine_flags,charge_location; uint32_t fields,quantity_mask; uint16_t count_start,count_max; float mineral_cost,vespene_cost,duration; uint32_t quantity[4]; bool removed,requirement_overflow,output_overflow,external,auto_build,auto_build_on,leash_retarget; } sc2CatalogAbilityInfo_t;
 typedef struct { uint32_t ability_index; char slot[SC2_TECH_SLOT_LEN],button_id[SC2_TECH_ID_LEN],button_state[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN]; uint8_t requirement_count,source_root_index; uint32_t fields; bool removed,requirement_overflow; } sc2CatalogAbilityCommand_t;
-typedef struct { char id[64],parent[64],periodic_effect[64],initial_effect[64],final_effect[64],expire_effect[64],validators[8][64],requirements[8][64],weapon_enable[SC2_COMBAT_BEHAVIOR_WEAPONS][64],weapon_disable[SC2_COMBAT_BEHAVIOR_WEAPONS][64]; float period,duration; uint16_t fields; uint8_t validator_count,requirement_count,weapon_enable_count,weapon_disable_count,state_flags,state_flags_mask; bool hidden; } sc2CatalogBehavior_t;
+typedef struct { char id[64],parent[64],class_name[32],periodic_effect[64],initial_effect[64],final_effect[64],expire_effect[64],validators[8][64],requirements[8][64],weapon_enable[SC2_COMBAT_BEHAVIOR_WEAPONS][64],weapon_disable[SC2_COMBAT_BEHAVIOR_WEAPONS][64]; float period,duration,energy_rate; uint16_t max_stack_count; uint32_t fields; uint8_t validator_count,validator_phase[8],requirement_count,weapon_enable_count,weapon_disable_count,state_flags,state_flags_mask; bool hidden,energy_rate_present,validator_overflow,max_stack_count_invalid; } sc2CatalogBehavior_t;
 typedef struct sc2BehaviorRuntimeCache { struct sc2BehaviorRuntimeCache *next; sc2UnitBehaviorRuntime_t value; } sc2BehaviorRuntimeCache_t;
 typedef struct { char class_name[SC2_TECH_SLOT_LEN],slot[SC2_TECH_SLOT_LEN]; uint32_t command_index; } sc2CatalogAbilitySlot_t;
 typedef struct {
     uint32_t cards_count, buttons_count, weapons_count, damage_count;
+    float damage_minimum;
+    bool damage_minimum_present, damage_minimum_invalid;
     sc2CatalogCard_t cards[16384];
     sc2ResolvedCardView_t *card_views;
     sc2ButtonFace_t buttons[2048];
@@ -287,6 +292,7 @@ enum {
     SC2_WEAPON_FIELD_MINIMUM_RANGE = 1u << 6,
     SC2_WEAPON_FIELD_ACQUIRE_FILTERS = 1u << 7,
     SC2_WEAPON_FIELD_OPTIONS = 1u << 8,
+    SC2_WEAPON_FIELD_MARKER = 1u << 9,
 };
 enum { SC2_WEAPON_CLASS_NONE, SC2_WEAPON_CLASS_BASE, SC2_WEAPON_CLASS_LEGACY, SC2_WEAPON_CLASS_STRAFE };
 
@@ -356,6 +362,7 @@ enum { SC2_SOURCE_ROOT_MAP=12, SC2_SOURCE_ROOT_UNKNOWN=13 };
 static xmlDoc *sc2_read_catalog_xml(cstring_t root,cstring_t filename);
 static cstring_t const *sc2_active_catalog_roots=sc2_liberty_catalog_roots;
 static char sc2_active_catalog_profile[16]="liberty";
+static bool sc2_active_catalog_roots_available;
 static bool sc2_select_catalog_profile(void) {
     cstring_t requested=sc2_host.cvar_string ? sc2_host.cvar_string("sc2_catalog_profile","liberty") : "liberty";
     if (!requested || !*requested) requested="liberty";
@@ -365,6 +372,9 @@ static bool sc2_select_catalog_profile(void) {
     }
     cstring_t const *candidate=!strcmp(requested,"swarm") ? sc2_swarm_catalog_roots : !strcmp(requested,"void") ? sc2_void_catalog_roots : sc2_liberty_catalog_roots;
     uint32_t first_extra=!strcmp(requested,"swarm") ? 3 : !strcmp(requested,"void") ? 3 : UINT32_MAX;
+    xmlDoc *core_probe=sc2_read_catalog_xml(candidate[0],"GameData\\WeaponData.xml");
+    sc2_active_catalog_roots_available=core_probe!=NULL;
+    xmlFreeDoc(core_probe);
     if (first_extra!=UINT32_MAX) for (uint32_t i=first_extra;candidate[i];i++) {
         xmlDoc *doc=sc2_read_catalog_xml(candidate[i],"GameData\\WeaponData.xml");
         if (!doc) { fprintf(stderr,"SC2 catalog profile '%s': missing data root '%s'\n",requested,candidate[i]); return false; }
@@ -379,6 +389,7 @@ static cstring_t const *sc2_catalog_roots(void) {
 }
 
 static cstring_t const sc2_catalog_known_files[] = {
+    "GameData\\GameData.xml",
     "GameData\\AbilData.xml",
     "GameData\\BehaviorData.xml",
     "GameData\\ButtonData.xml",
@@ -1616,6 +1627,8 @@ static sc2CatalogUnit_t *sc2_catalog_add_unit(sc2Catalog_t *catalog,
                 snprintf(catalog->units[i].mover, sizeof(catalog->units[i].mover), "%s", src->mover);
             else if (mover && *mover)
                 snprintf(catalog->units[i].mover, sizeof(catalog->units[i].mover), "%s", mover);
+            if (src->string_mask & SC2_UNIT_STRING_SELECT_ALIAS)
+                snprintf(catalog->units[i].select_alias, sizeof(catalog->units[i].select_alias), "%s", src->select_alias);
             catalog->units[i].string_mask |= src->string_mask;
             if (*src->name) snprintf(catalog->units[i].name,sizeof(catalog->units[i].name),"%s",src->name);
             if (src->has_armor) { catalog->units[i].armor=src->armor; catalog->units[i].has_armor=true; }
@@ -2060,6 +2073,7 @@ static sc2XmlField_t const sc2_catalog_actor_fields[] = {
 
 static sc2XmlField_t const sc2_catalog_unit_fields[] = {
     SC2_STRUCT_XML_STRING_FIELD(sc2CatalogUnit_t, "Name", name),
+    SC2_STRUCT_XML_STRING_FIELD(sc2CatalogUnit_t, "SelectAlias", select_alias),
     SC2_STRUCT_XML_FIELD(sc2CatalogUnit_t, "LifeArmor", armor, SC2_XML_FIELD_FLOAT),
     SC2_STRUCT_XML_FIELD(sc2CatalogUnit_t, "ShieldArmor", shield_armor, SC2_XML_FIELD_FLOAT),
     SC2_STRUCT_XML_STRING_FIELD(sc2CatalogUnit_t, "Actor", actor),
@@ -2372,6 +2386,25 @@ static void sc2_parse_presentation_catalog_doc(sc2Catalog_t *catalog, xmlDoc *do
             if (button) sc2_parse_xml_child_field(row,sc2_button_fields,SC2_ARRAY_LEN(sc2_button_fields),child,"value");
             else if (weapon) {
                 char value[8];
+                if (sc2_streqi((cstring_t)child->name,"Marker")) {
+                    sc2WeaponPresentation_t *weapon_row=(sc2WeaponPresentation_t *)row;
+                    weapon_row->marker_present=true;
+                    catalog->weapon_fields[weapon_index]|=SC2_WEAPON_FIELD_MARKER;
+                    weapon_row->marker_link_present=sc2_xml_attr(child,"Link",weapon_row->marker_link,sizeof(weapon_row->marker_link));
+                    for (xmlNode *flag=child->children;flag;flag=flag->next) {
+                        char index[32], enabled[8];
+                        uint32_t bit=0;
+                        if (!sc2_streqi((cstring_t)flag->name,"MatchFlags")) continue;
+                        if (!sc2_xml_attr(flag,"index",index,sizeof(index)) || !sc2_xml_attr(flag,"value",enabled,sizeof(enabled))) { weapon_row->marker_invalid=true; continue; }
+                        if (!strcmp(index,"Link")) bit=SC2_COMBAT_MARKER_MATCH_LINK;
+                        else if (!strcmp(index,"Id")) bit=SC2_COMBAT_MARKER_MATCH_ID;
+                        if (!bit) { weapon_row->marker_invalid=true; continue; }
+                        weapon_row->marker_match_mask|=bit;
+                        if (atoi(enabled)) weapon_row->marker_match_flags|=bit;
+                        else weapon_row->marker_match_flags&=~bit;
+                    }
+                    continue;
+                }
                 bool has_value=sc2_xml_attr(child,"value",value,sizeof(value));
                 if (!has_value && sc2_streqi((cstring_t)child->name,"Effect") && sc2_xml_has_attr(child,"value")) {
                     ((sc2WeaponPresentation_t *)row)->effect[0]='\0';
@@ -2563,6 +2596,7 @@ static void sc2_parse_unit_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                     unit.string_mask |= SC2_UNIT_STRING_MOVER;
                 }
             } else if (sc2_parse_xml_child_field(&unit, sc2_catalog_unit_fields, SC2_ARRAY_LEN(sc2_catalog_unit_fields), child, "value")) {
+                if (sc2_streqi((char const *)child->name, "SelectAlias")) unit.string_mask|=SC2_UNIT_STRING_SELECT_ALIAS;
                 if (sc2_streqi((char const *)child->name, "LifeArmor")) unit.has_armor=true;
                 if (sc2_streqi((char const *)child->name, "ShieldArmor")) unit.has_shield_armor=true;
                 if (sc2_streqi((char const *)child->name, "Radius")) has_radius = unit.radius > 0.0f;
@@ -2812,7 +2846,18 @@ static sc2XmlField_t const sc2_tech_requirement_node_fields[] = {
 
 enum { SC2_CB_PERIOD=1u<<0, SC2_CB_DURATION=1u<<1, SC2_CB_PERIODIC=1u<<2,
        SC2_CB_INITIAL=1u<<3, SC2_CB_FINAL=1u<<4, SC2_CB_EXPIRE=1u<<5, SC2_CB_HIDDEN=1u<<6,
-       SC2_CB_VALIDATORS=1u<<7, SC2_CB_ENABLE=1u<<8, SC2_CB_DISABLE=1u<<9, SC2_CB_REQUIREMENTS=1u<<10, SC2_CB_STATE_FLAGS=1u<<11 };
+       SC2_CB_VALIDATORS=1u<<7, SC2_CB_ENABLE=1u<<8, SC2_CB_DISABLE=1u<<9, SC2_CB_REQUIREMENTS=1u<<10, SC2_CB_STATE_FLAGS=1u<<11, SC2_CB_ENERGY_RATE=1u<<12, SC2_CB_APPLY_VALIDATORS=1u<<13, SC2_CB_REMOVE_VALIDATORS=1u<<14, SC2_CB_MAX_STACK_COUNT=1u<<15, SC2_CB_DISABLE_VALIDATORS=1u<<16 };
+static void sc2_behavior_clear_validator_phase(sc2CatalogBehavior_t *behavior,uint8_t phase) {
+    uint32_t write=0;
+    FOR_LOOP(i,behavior->validator_count) if (behavior->validator_phase[i]!=phase) {
+        if (write!=i) {
+            snprintf(behavior->validators[write],sizeof(behavior->validators[write]),"%s",behavior->validators[i]);
+            behavior->validator_phase[write]=behavior->validator_phase[i];
+        }
+        write++;
+    }
+    behavior->validator_count=(uint8_t)write;
+}
 static sc2CatalogBehavior_t *sc2_catalog_behavior_get(sc2Catalog_t *catalog,cstring_t id) {
     FOR_LOOP(i,catalog->behaviors_count) if (!strcmp(catalog->behaviors[i].id,id)) return &catalog->behaviors[i];
     if (catalog->behaviors_count==catalog->behaviors_capacity) {
@@ -2833,22 +2878,41 @@ static void sc2_parse_behavior_catalog_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
         if (!sc2_xml_attr(node,"id",id,sizeof(id))) continue;
         sc2CatalogBehavior_t *behavior=sc2_catalog_behavior_get(catalog,id);
         if (!behavior) continue;
+        snprintf(behavior->class_name,sizeof(behavior->class_name),"%s",(cstring_t)node->name);
         sc2_xml_attr(node,"parent",behavior->parent,sizeof(behavior->parent));
-        uint16_t local_fields=0;
+        uint32_t local_fields=0;
         for (xmlNode *child=node->children;child;child=child->next) {
             cstring_t name=(cstring_t)child->name;
             if (sc2_streqi(name,"Period") && sc2_xml_attr(child,"value",value,sizeof(value))) { behavior->period=strtof(value,NULL); behavior->fields|=SC2_CB_PERIOD; }
             else if (sc2_streqi(name,"Duration") && sc2_xml_attr(child,"value",value,sizeof(value))) { behavior->duration=strtof(value,NULL); behavior->fields|=SC2_CB_DURATION; }
+            else if (sc2_streqi(name,"MaxStackCount") && sc2_xml_attr(child,"value",value,sizeof(value))) {
+                char *end=NULL; unsigned long count=strtoul(value,&end,10);
+                if (end==value || *end || count>UINT16_MAX) behavior->max_stack_count_invalid=true;
+                else behavior->max_stack_count=(uint16_t)count;
+                behavior->fields|=SC2_CB_MAX_STACK_COUNT;
+            }
             else if (sc2_streqi(name,"PeriodicEffect") && sc2_xml_attr(child,"value",behavior->periodic_effect,sizeof(behavior->periodic_effect))) behavior->fields|=SC2_CB_PERIODIC;
             else if (sc2_streqi(name,"InitialEffect") && sc2_xml_attr(child,"value",behavior->initial_effect,sizeof(behavior->initial_effect))) behavior->fields|=SC2_CB_INITIAL;
             else if (sc2_streqi(name,"FinalEffect") && sc2_xml_attr(child,"value",behavior->final_effect,sizeof(behavior->final_effect))) behavior->fields|=SC2_CB_FINAL;
             else if (sc2_streqi(name,"ExpireEffect") && sc2_xml_attr(child,"value",behavior->expire_effect,sizeof(behavior->expire_effect))) behavior->fields|=SC2_CB_EXPIRE;
             else if (sc2_streqi(name,"InfoFlags") && sc2_xml_attr(child,"index",value,sizeof(value)) && !strcmp(value,"Hidden") && sc2_xml_attr(child,"value",value,sizeof(value))) { behavior->hidden=atoi(value)!=0; behavior->fields|=SC2_CB_HIDDEN; }
-            else if ((sc2_streqi(name,"ValidatorArray") || sc2_streqi(name,"ApplyValidatorArray") || sc2_streqi(name,"RemoveValidatorArray")) &&
+            else if ((sc2_streqi(name,"ValidatorArray") || sc2_streqi(name,"ApplyValidatorArray") || sc2_streqi(name,"RemoveValidatorArray") || sc2_streqi(name,"DisableValidatorArray")) &&
                     (sc2_xml_attr(child,"value",value,sizeof(value)) || sc2_xml_attr(child,"Link",value,sizeof(value)))) {
-                if (!(local_fields&SC2_CB_VALIDATORS)) behavior->validator_count=0;
-                if (behavior->validator_count<SC2_ARRAY_LEN(behavior->validators)) snprintf(behavior->validators[behavior->validator_count++],64,"%s",value);
-                behavior->fields|=SC2_CB_VALIDATORS; local_fields|=SC2_CB_VALIDATORS;
+                uint8_t phase=SC2_BEHAVIOR_VALIDATOR_ACTIVE;
+                uint32_t phase_field=SC2_CB_VALIDATORS;
+                if (sc2_streqi(name,"ApplyValidatorArray")) { phase=SC2_BEHAVIOR_VALIDATOR_APPLY; phase_field=SC2_CB_APPLY_VALIDATORS; }
+                else if (sc2_streqi(name,"RemoveValidatorArray")) { phase=SC2_BEHAVIOR_VALIDATOR_REMOVE; phase_field=SC2_CB_REMOVE_VALIDATORS; }
+                else if (sc2_streqi(name,"DisableValidatorArray")) { phase=SC2_BEHAVIOR_VALIDATOR_DISABLE; phase_field=SC2_CB_DISABLE_VALIDATORS; }
+                if (!(local_fields&phase_field)) sc2_behavior_clear_validator_phase(behavior,phase);
+                if (behavior->validator_count<SC2_ARRAY_LEN(behavior->validators)) {
+                    uint32_t at=behavior->validator_count++;
+                    snprintf(behavior->validators[at],sizeof(behavior->validators[at]),"%s",value);
+                    behavior->validator_phase[at]=phase;
+                } else {
+                    behavior->validator_overflow=true;
+                    fprintf(stderr,"SC2 behavior '%s': validator phase capacity exceeded\n",id);
+                }
+                behavior->fields|=phase_field; local_fields|=phase_field;
             } else if ((sc2_streqi(name,"RequirementArray") || sc2_streqi(name,"Requirements")) && sc2_xml_attr(child,"value",value,sizeof(value))) {
                 if (!(local_fields&SC2_CB_REQUIREMENTS)) behavior->requirement_count=0;
                 if (behavior->requirement_count<SC2_ARRAY_LEN(behavior->requirements)) snprintf(behavior->requirements[behavior->requirement_count++],64,"%s",value);
@@ -2867,11 +2931,17 @@ static void sc2_parse_behavior_catalog_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                     } else if (sc2_streqi((cstring_t)mod->name,"StateFlags")) {
                         char flag[64];
                         if (!sc2_xml_attr(mod,"index",flag,sizeof(flag))) continue;
-                        uint8_t bit=!strcmp(flag,"Benign") ? SC2_BEHAVIOR_STATE_BENIGN : !strcmp(flag,"Passive") ? SC2_BEHAVIOR_STATE_PASSIVE : 0;
+                        uint8_t bit=!strcmp(flag,"Benign") ? SC2_BEHAVIOR_STATE_BENIGN : !strcmp(flag,"Passive") ? SC2_BEHAVIOR_STATE_PASSIVE :
+                            !strcmp(flag,"Cloak") ? SC2_BEHAVIOR_STATE_CLOAK : !strcmp(flag,"SuppressEnergy") ? SC2_BEHAVIOR_STATE_SUPPRESS_ENERGY : 0;
                         if (!bit) continue;
                         behavior->state_flags_mask|=bit;
                         if (atoi(value)) behavior->state_flags|=bit; else behavior->state_flags&=(uint8_t)~bit;
                         behavior->fields|=SC2_CB_STATE_FLAGS;
+                    } else if (sc2_streqi((cstring_t)mod->name,"VitalRegenArray")) {
+                        char vital[32];
+                        if (!sc2_xml_attr(mod,"index",vital,sizeof(vital)) || strcmp(vital,"Energy")) continue;
+                        behavior->energy_rate=strtof(value,NULL); behavior->energy_rate_present=true;
+                        behavior->fields|=SC2_CB_ENERGY_RATE;
                     }
                 }
             }
@@ -2880,6 +2950,21 @@ static void sc2_parse_behavior_catalog_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
 }
 
 static void sc2_parse_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
+    xmlNode *root=xmlDocGetRootElement(doc);
+    for (xmlNode *node=root ? root->children : NULL;node;node=node->next) {
+        char is_default[8];
+        if (node->type!=XML_ELEMENT_NODE || !sc2_streqi((cstring_t)node->name,"CGame")) continue;
+        if (!sc2_xml_attr(node,"default",is_default,sizeof(is_default)) || !atoi(is_default)) continue;
+        for (xmlNode *field=node->children;field;field=field->next) if (sc2_streqi((cstring_t)field->name,"DamageMinimum")) {
+            char text[64],*end=NULL;
+            if (!sc2_xml_attr(field,"value",text,sizeof(text))) { catalog->damage_minimum_invalid=true; continue; }
+            float value=strtof(text,&end);
+            catalog->damage_minimum_present=true;
+            catalog->damage_minimum_invalid=end==text || *end || !isfinite(value) || value<0;
+            if (!catalog->damage_minimum_invalid) catalog->damage_minimum=value;
+            else fprintf(stderr,"SC2 CGame default: invalid DamageMinimum '%s'\n",text);
+        }
+    }
     sc2_parse_behavior_catalog_doc(catalog,doc);
     sc2_parse_resource_behavior_doc(catalog,doc);
     sc2_parse_harvest_ability_doc(catalog,doc);
@@ -2971,7 +3056,8 @@ static void sc2_parse_catalogs(sc2Catalog_t *catalog, sc2MapSource_t *source) {
     cstring_t const *roots=sc2_catalog_roots();
     if (!roots) return;
     for (uint32_t i = 0; roots[i]; i++) sc2_parse_catalog_layer(catalog, NULL, roots[i]);
-    sc2_parse_catalog_layer(catalog, NULL, "");
+    /* Loose GameData-only installs keep the legacy global reader; named profiles never absorb a different mounted archive. */
+    if (!sc2_active_catalog_roots_available) sc2_parse_catalog_layer(catalog, NULL, "");
     sc2_parse_catalog_layer(catalog, source, NULL);
     if (!sc2_finalize_requirement_catalog(catalog)) fprintf(stderr,"SC2 requirement catalog finalization failed\n");
 }
@@ -3273,12 +3359,30 @@ static sc2CatalogBehavior_t const *sc2_catalog_behavior(cstring_t id) {
     FOR_LOOP(i,sc2_persistent_catalog->behaviors_count) if (!strcmp(sc2_persistent_catalog->behaviors[i].id,id)) return &sc2_persistent_catalog->behaviors[i];
     return NULL;
 }
+static void sc2_runtime_clear_validator_phase(sc2UnitBehaviorRuntime_t *out,uint8_t phase) {
+    uint32_t write=0;
+    FOR_LOOP(i,out->validator_count) if (out->validator_phase[i]!=phase) {
+        if (write!=i) {
+            snprintf(out->validators[write],sizeof(out->validators[write]),"%s",out->validators[i]);
+            out->validator_phase[write]=out->validator_phase[i];
+        }
+        write++;
+    }
+    out->validator_count=(uint8_t)write;
+}
 static bool sc2_resolve_behavior_runtime(cstring_t id,sc2UnitBehaviorRuntime_t *out,uint32_t depth) {
     if (depth>=SC2_MAX_CATALOG_PARENT_DEPTH) return false;
     sc2CatalogBehavior_t const *behavior=sc2_catalog_behavior(id);
     if (!behavior) return false;
     if (*behavior->parent) {
         if (!sc2_resolve_behavior_runtime(behavior->parent,out,depth+1)) return false;
+    }
+    if (behavior->max_stack_count_invalid) return false;
+    if (!out->max_stack_count_present && !strcmp(behavior->class_name,"CBehaviorBuff")) {
+        out->max_stack_count=1; out->max_stack_count_present=true;
+    }
+    if (behavior->fields&SC2_CB_MAX_STACK_COUNT) {
+        out->max_stack_count=behavior->max_stack_count; out->max_stack_count_present=true;
     }
     if (behavior->fields&SC2_CB_PERIOD) out->period=behavior->period;
     if (behavior->fields&SC2_CB_DURATION) out->duration=behavior->duration;
@@ -3288,13 +3392,23 @@ static bool sc2_resolve_behavior_runtime(cstring_t id,sc2UnitBehaviorRuntime_t *
     if (behavior->fields&SC2_CB_EXPIRE) snprintf(out->expire_effect,sizeof(out->expire_effect),"%s",behavior->expire_effect);
     if (behavior->fields&SC2_CB_HIDDEN) out->hidden=behavior->hidden;
     if (behavior->fields&SC2_CB_STATE_FLAGS) out->state_flags=(uint8_t)((out->state_flags&~behavior->state_flags_mask)|(behavior->state_flags&behavior->state_flags_mask));
-    if (behavior->fields&SC2_CB_VALIDATORS) { out->validator_count=MIN(behavior->validator_count,SC2_ARRAY_LEN(out->validators)); memcpy(out->validators,behavior->validators,sizeof(out->validators)); }
+    if (behavior->fields&SC2_CB_ENERGY_RATE) { out->energy_rate=behavior->energy_rate; out->energy_rate_present=behavior->energy_rate_present; }
+    if (behavior->validator_overflow) return false;
+    const uint32_t phase_fields[4]={SC2_CB_VALIDATORS,SC2_CB_APPLY_VALIDATORS,SC2_CB_REMOVE_VALIDATORS,SC2_CB_DISABLE_VALIDATORS};
+    for (uint8_t phase=0;phase<4;phase++) if (behavior->fields&phase_fields[phase]) {
+        sc2_runtime_clear_validator_phase(out,phase);
+        FOR_LOOP(i,behavior->validator_count) if (behavior->validator_phase[i]==phase) {
+            if (out->validator_count>=SC2_ARRAY_LEN(out->validators)) return false;
+            uint32_t at=out->validator_count++;
+            snprintf(out->validators[at],sizeof(out->validators[at]),"%s",behavior->validators[i]);
+            out->validator_phase[at]=phase;
+        }
+    }
     if (behavior->fields&SC2_CB_REQUIREMENTS) { out->requirement_count=MIN(behavior->requirement_count,SC2_ARRAY_LEN(out->requirements)); memcpy(out->requirements,behavior->requirements,sizeof(out->requirements)); }
     if (behavior->fields&SC2_CB_ENABLE) { out->weapon_enable_count=MIN(behavior->weapon_enable_count,SC2_COMBAT_BEHAVIOR_WEAPONS); memcpy(out->weapon_enable,behavior->weapon_enable,sizeof(out->weapon_enable)); }
     if (behavior->fields&SC2_CB_DISABLE) { out->weapon_disable_count=MIN(behavior->weapon_disable_count,SC2_COMBAT_BEHAVIOR_WEAPONS); memcpy(out->weapon_disable,behavior->weapon_disable,sizeof(out->weapon_disable)); }
-    if (behavior->fields&SC2_CB_VALIDATORS) {
-        out->validators_supported=true;
-        out->predicate_count=0;
+    if (behavior->fields&(SC2_CB_VALIDATORS|SC2_CB_APPLY_VALIDATORS|SC2_CB_REMOVE_VALIDATORS|SC2_CB_DISABLE_VALIDATORS)) {
+        out->validators_supported=true; out->predicate_count=0;
         FOR_LOOP(i,out->validator_count) {
             uint8_t predicate=0;
             if (!sc2_compile_predicate_graph(out->validators[i],out->predicates,&out->predicate_count,&predicate)) out->validators_supported=false;
@@ -3554,6 +3668,21 @@ bool SC2_MapResolveUnit(cstring_t unit_type, sc2MapObject_t *object) {
     return true;
 }
 
+static bool sc2_resolve_unit_select_alias(sc2CatalogUnit_t const *unit,string_t alias,uint32_t depth) {
+    if (!unit || depth>=SC2_MAX_CATALOG_PARENT_DEPTH) return false;
+    if (*unit->parent && !sc2_resolve_unit_select_alias(sc2_catalog_unit(sc2_persistent_catalog,unit->parent),alias,depth+1)) return false;
+    if (unit->string_mask&SC2_UNIT_STRING_SELECT_ALIAS) snprintf(alias,64,"%s",unit->select_alias);
+    return true;
+}
+bool SC2_MapUnitTypeAliasMatches(cstring_t unit_type,cstring_t alias) {
+    if (!sc2_persistent_catalog || !unit_type || !*unit_type || !alias || !*alias) return false;
+    sc2CatalogUnit_t const *unit=sc2_catalog_unit(sc2_persistent_catalog,unit_type);
+    if (!unit) return false;
+    if (!strcasecmp(unit_type,alias)) return true;
+    char selected_alias[64]={0};
+    return sc2_resolve_unit_select_alias(unit,selected_alias,0) && *selected_alias && !strcasecmp(selected_alias,alias);
+}
+
 cstring_t SC2_MapResolveUnitModel(cstring_t unit_type) {
     static sc2MapObject_t object;
     return SC2_MapResolveUnit(unit_type, &object) ? object.model : "";
@@ -3690,6 +3819,39 @@ static void sc2_resolve_unit_ui(sc2CatalogUnit_t const *unit, sc2UnitPresentatio
     if (unit->has_armor) out->armor=unit->armor;
     if (unit->has_shield_armor) out->shield_armor=unit->shield_armor;
 }
+static bool sc2_resolve_unit_defense_r(sc2CatalogUnit_t const *unit,float *armor,float *shield_armor,
+                                       char ancestors[][64],uint32_t depth) {
+    if (!unit || depth>=SC2_MAX_CATALOG_PARENT_DEPTH) return false;
+    for (uint32_t i=0;i<depth;i++) if (!strcmp(ancestors[i],unit->id)) return false;
+    snprintf(ancestors[depth],64,"%s",unit->id);
+    if (*unit->parent && !sc2_resolve_unit_defense_r(sc2_catalog_unit(sc2_persistent_catalog,unit->parent),
+        armor,shield_armor,ancestors,depth+1)) return false;
+    if (unit->has_armor) *armor=unit->armor;
+    if (unit->has_shield_armor) *shield_armor=unit->shield_armor;
+    return true;
+}
+bool SC2_MapUnitDefense(cstring_t type,float *armor,float *shield_armor) {
+    if (armor) *armor=0;
+    if (shield_armor) *shield_armor=0;
+    if (!sc2_persistent_catalog || !type || !armor || !shield_armor) return false;
+    sc2CatalogUnit_t const *unit=sc2_catalog_unit(sc2_persistent_catalog,type);
+    if (!unit) return false;
+    char ancestors[SC2_MAX_CATALOG_PARENT_DEPTH][64]={{0}};
+    if (!sc2_resolve_unit_defense_r(sc2_catalog_unit(sc2_persistent_catalog,"$CUnit"),armor,shield_armor,ancestors,0) ||
+        !sc2_resolve_unit_defense_r(unit,armor,shield_armor,ancestors,0)) {
+        *armor=0; *shield_armor=0;
+        return false;
+    }
+    return true;
+}
+bool SC2_MapDamageMinimum(float *out) {
+    if (!out) return false;
+    *out=0.5f;
+    if (!sc2_persistent_catalog) return true;
+    if (sc2_persistent_catalog->damage_minimum_invalid) return false;
+    if (sc2_persistent_catalog->damage_minimum_present) *out=sc2_persistent_catalog->damage_minimum;
+    return true;
+}
 #include "sc2_tech_catalog_api.h"
 
 static void sc2_resolve_actor_ui(cstring_t id, sc2UnitPresentation_t *out, char *portrait, uint32_t depth) {
@@ -3801,6 +3963,16 @@ static bool sc2_resolve_weapon_r(cstring_t lookup_id,cstring_t token_id,sc2Weapo
     if (fields&SC2_WEAPON_FIELD_MINIMUM_RANGE) out->minimum_range=weapon->minimum_range;
     if (fields&SC2_WEAPON_FIELD_PERIOD) out->period=weapon->period;
     if (fields&SC2_WEAPON_FIELD_ACQUIRE_FILTERS) snprintf(out->acquire_filters,sizeof(out->acquire_filters),"%s",weapon->acquire_filters);
+    if (fields&SC2_WEAPON_FIELD_MARKER) {
+        out->marker_present=weapon->marker_present;
+        if (weapon->marker_link_present) {
+            out->marker_link_present=true;
+            snprintf(out->marker_link,sizeof(out->marker_link),"%s",weapon->marker_link);
+        }
+        out->marker_invalid|=weapon->marker_invalid;
+        out->marker_match_flags=(out->marker_match_flags&~weapon->marker_match_mask)|weapon->marker_match_flags;
+        out->marker_match_mask|=weapon->marker_match_mask;
+    }
     if (fields&SC2_WEAPON_FIELD_OPTIONS) {
         if (weapon->options_mask&1) out->disabled=weapon->disabled;
         if (weapon->options_mask&2) out->continuous_scan=weapon->continuous_scan;
@@ -3830,6 +4002,10 @@ static bool sc2_resolve_weapon_fields(cstring_t id,sc2WeaponPresentation_t *out)
     }
     if (sc2_weapon_index(base)>=0 && !sc2_resolve_weapon(base,id,out)) goto invalid;
     if (!sc2_resolve_weapon(id,id,out)) goto invalid;
+    if (out->marker_invalid) {
+        fprintf(stderr,"SC2 weapon '%s': unsupported Marker.MatchFlags entry\n",id);
+        goto invalid;
+    }
     char expanded_effect[sizeof(out->effect)];
     if (!sc2_expand_weapon_effect(out->effect,id,expanded_effect,sizeof(expanded_effect))) {
         fprintf(stderr,"SC2 weapon '%s': invalid final Effect template '%s'\n",id,out->effect);
@@ -3973,13 +4149,18 @@ static sc2CombatViewCache_t *sc2_cache_combat_view(cstring_t id,sc2WeaponPresent
     return view;
 }
 static bool sc2_combat_bind_weapon_filters(cstring_t graph_id,sc2CombatEffect_t *effects,uint32_t count,
-                                           sc2WeaponPresentation_t const *weapon) {
+                                           sc2WeaponPresentation_t const *weapon,bool *context_used) {
+    if (context_used) *context_used=false;
+    /* Weapon field resolution already validated authored filter tokens. */
+    bool has_valid_target_filters=weapon && (weapon->target_required || weapon->target_excluded);
     FOR_LOOP(i,count) if (effects[i].effect_predicate_weapon_filters) {
         sc2CombatEffect_t *effect=&effects[i];
         bool matches=false,saw_missing=false;
         if (effect->effect_predicate_search_filters) {
-            matches=effect->kind==SC2_COMBAT_ENUM_AREA && effect->search_filters_present && *weapon->target_filters &&
+            matches=has_valid_target_filters && effect->kind==SC2_COMBAT_ENUM_AREA && effect->search_filters_present && *weapon->target_filters &&
                 effect->search_required==weapon->target_required && effect->search_excluded==weapon->target_excluded;
+        } else if (effect->kind==SC2_COMBAT_MODIFY_UNIT) {
+            matches=has_valid_target_filters;
         } else {
             bool supported_class=(effect->kind==SC2_COMBAT_LAUNCH_MISSILE && effect->validate_weapon) ||
                 effect->kind==SC2_COMBAT_APPLY_BEHAVIOR || effect->kind==SC2_COMBAT_REMOVE_BEHAVIOR;
@@ -3992,6 +4173,8 @@ static bool sc2_combat_bind_weapon_filters(cstring_t graph_id,sc2CombatEffect_t 
                 size_t id_length=strlen(effect->id),link_length=strlen(effect->links[j].id);
                 if (link_length!=id_length+13 || strncmp(effect->links[j].id,effect->id,id_length) ||
                     strcmp(effect->links[j].id+id_length,"TargetFilters")) matches=false;
+            } else if (effect->kind==SC2_COMBAT_MODIFY_UNIT) {
+                if (!sc2_effect_target_filter_alias(effect->id,effect->links[j].id)) matches=false;
             } else {
                 uint32_t slot=effect->links[j].index;
                 if (slot>=8 || !(effect->weapon_filter_slot_mask&(1u<<slot))) matches=false;
@@ -4007,6 +4190,7 @@ static bool sc2_combat_bind_weapon_filters(cstring_t graph_id,sc2CombatEffect_t 
             effect->primary_required|=weapon->target_required;
             effect->primary_excluded|=weapon->target_excluded;
         }
+        if (context_used) *context_used=true;
         effect->effect_predicate_weapon_filters=false;
         effect->effect_predicate_search_filters=false;
     }
@@ -4020,7 +4204,7 @@ bool SC2_MapWeaponCombat(cstring_t id,sc2WeaponCombatView_t *out) {
     *out=(sc2WeaponCombatView_t){0};
     if (!sc2_persistent_catalog || !id || !*id) return false;
     sc2CombatViewCache_t *cached=sc2_persistent_catalog->combat_views;
-    while (cached) { if (!cached->is_effect_graph && !strcmp(cached->weapon_id,id)) { out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count; return cached->valid; } cached=cached->next; }
+    while (cached) { if (!cached->is_effect_graph && !strcmp(cached->weapon_id,id)) { out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count; out->weapon_context_used=cached->weapon_context_used; return cached->valid; } cached=cached->next; }
     if (!sc2_resolve_weapon_fields(id,&out->weapon)) {
         fprintf(stderr,"SC2 weapon '%s': unresolved effective weapon fields\n",id);
         (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false);
@@ -4034,8 +4218,9 @@ bool SC2_MapWeaponCombat(cstring_t id,sc2WeaponCombatView_t *out) {
     if (!effects) return false;
     cstring_t ancestors[SC2_COMBAT_GRAPH_NODES]={0};
     uint32_t count=0;
+    bool weapon_context_used=false;
     bool collected=sc2_combat_collect(out->weapon.effect,effects,&count,ancestors,0);
-    if (collected && !sc2_combat_bind_weapon_filters(id,effects,count,&out->weapon)) collected=false;
+    if (collected && !sc2_combat_bind_weapon_filters(id,effects,count,&out->weapon,&weapon_context_used)) collected=false;
     if (!collected) {
         fprintf(stderr,"SC2 weapon '%s': unresolved combat effect graph rooted at '%s'\n",id,out->weapon.effect);
         free(effects); (void)sc2_cache_combat_view(id,&out->weapon,NULL,0,false); return false;
@@ -4043,6 +4228,7 @@ bool SC2_MapWeaponCombat(cstring_t id,sc2WeaponCombatView_t *out) {
     sc2CombatViewCache_t *view=sc2_cache_combat_view(id,&out->weapon,effects,count,true);
     free(effects);
     if (!view) return false;
+    view->weapon_context_used=weapon_context_used; out->weapon_context_used=weapon_context_used;
     out->effects=view->effects; out->effect_count=count;
     return true;
 }
@@ -4063,6 +4249,17 @@ bool SC2_MapAbilityBehavior(cstring_t id,sc2AbilityBehavior_t *out) {
     if (index==UINT32_MAX) return false;
     sc2CatalogAbility_t const *ability=&sc2_persistent_catalog->abilities[index];
     if (!strstr(ability->class_name,"CAbilBehavior")) return false;
+    sc2CatalogAbility_t effective={0};
+    sc2_resolve_ability_defaults(ability,&effective,0);
+    if (effective.fields&SC2_ABIL_ENERGY_COST) {
+        out->energy_cost=effective.energy_cost;
+        out->energy_cost_present=effective.energy_cost_present;
+    }
+    sc2CatalogAbilityCommand_t on_command={0},off_command={0}; bool on_found=false,off_found=false;
+    sc2_resolve_ability_command(ability,"On",&on_command,&on_found,0);
+    sc2_resolve_ability_command(ability,"Off",&off_command,&off_found,0);
+    if (on_found) { out->on_requirement_count=MIN(on_command.requirement_count,SC2_ARRAY_LEN(out->on_requirements)); memcpy(out->on_requirements,on_command.requirements,sizeof(out->on_requirements)); }
+    if (off_found) { out->off_requirement_count=MIN(off_command.requirement_count,SC2_ARRAY_LEN(out->off_requirements)); memcpy(out->off_requirements,off_command.requirements,sizeof(out->off_requirements)); }
     char chain[SC2_MAX_CATALOG_PARENT_DEPTH][SC2_TECH_ID_LEN]; uint32_t count=0;
     for (uint32_t depth=0;ability && depth<SC2_MAX_CATALOG_PARENT_DEPTH;depth++) {
         snprintf(chain[count++],sizeof(chain[0]),"%s",ability->id);
@@ -4122,7 +4319,8 @@ bool SC2_MapCombatEffectGraphForWeapon(cstring_t root_id,cstring_t weapon_id,sc2
     for (sc2CombatViewCache_t *cached=sc2_persistent_catalog->combat_views;cached;cached=cached->next)
         if (cached->is_effect_graph && !strcmp(cached->weapon_id,root_id) &&
             !strcmp(cached->context_weapon_id,weapon_id)) {
-            out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count; return cached->valid;
+            out->weapon=cached->weapon; out->effects=cached->effects; out->effect_count=cached->count;
+            out->weapon_context_used=cached->weapon_context_used; return cached->valid;
         }
     if (!sc2_resolve_weapon_fields(weapon_id,&out->weapon)) {
         fprintf(stderr,"SC2 combat graph '%s': missing weapon filter context '%s'\n",root_id,weapon_id);
@@ -4131,13 +4329,15 @@ bool SC2_MapCombatEffectGraphForWeapon(cstring_t root_id,cstring_t weapon_id,sc2
     sc2CombatEffect_t *nodes=calloc(SC2_COMBAT_GRAPH_NODES,sizeof(*nodes));
     if (!nodes) return false;
     cstring_t ancestors[SC2_COMBAT_GRAPH_NODES]={0}; uint32_t node_count=0;
+    bool weapon_context_used=false;
     bool valid=sc2_combat_collect(root_id,nodes,&node_count,ancestors,0) &&
-        sc2_combat_bind_weapon_filters(root_id,nodes,node_count,&out->weapon);
+        sc2_combat_bind_weapon_filters(root_id,nodes,node_count,&out->weapon,&weapon_context_used);
     sc2CombatViewCache_t *view=sc2_cache_combat_view(root_id,&out->weapon,nodes,valid?node_count:0,valid);
     free(nodes);
     if (!view) return false;
     view->is_effect_graph=true;
     snprintf(view->context_weapon_id,sizeof(view->context_weapon_id),"%s",weapon_id);
+    view->weapon_context_used=weapon_context_used; out->weapon_context_used=weapon_context_used;
     out->effects=view->effects; out->effect_count=view->count;
     return valid;
 }

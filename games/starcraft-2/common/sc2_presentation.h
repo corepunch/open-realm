@@ -28,12 +28,15 @@ typedef struct {
 
 typedef struct {
     char id[64], parent[64], effect[64], display_effect[64], target_filters[256], icon[256];
+    char marker_link[64];
     float range, minimum_range, period, damage, splash;
     uint64_t target_required, target_excluded;
     char acquire_filters[256];
     uint64_t acquire_required, acquire_excluded;
     bool disabled, continuous_scan, require_enabled_attack_ability;
     bool effect_authored;
+    bool marker_present, marker_link_present, marker_invalid;
+    uint32_t marker_match_flags, marker_match_mask;
     uint8_t options_mask;
     sc2DamageEffect_t effects[SC2_DAMAGE_EFFECTS];
     uint8_t effect_count;
@@ -43,7 +46,7 @@ enum { SC2_COMBAT_DAMAGE=1, SC2_COMBAT_SET, SC2_COMBAT_PERSISTENT,
        SC2_COMBAT_LAUNCH_MISSILE, SC2_COMBAT_SWITCH, SC2_COMBAT_ENUM_AREA,
        SC2_COMBAT_USE_MAGAZINE, SC2_COMBAT_APPLY_BEHAVIOR, SC2_COMBAT_REMOVE_BEHAVIOR,
        SC2_COMBAT_RELEASE_MAGAZINE, SC2_COMBAT_MODIFY_UNIT, SC2_COMBAT_CREATE_UNIT,
-       SC2_COMBAT_TRANSFER_BEHAVIOR, SC2_COMBAT_ISSUE_ORDER,
+       SC2_COMBAT_TRANSFER_BEHAVIOR, SC2_COMBAT_ISSUE_ORDER, SC2_COMBAT_DESTROY_PERSISTENT,
        SC2_COMBAT_UNSUPPORTED, SC2_COMBAT_KIND_COUNT };
 enum { SC2_COMBAT_LINK_CHILD=1, SC2_COMBAT_LINK_INITIAL, SC2_COMBAT_LINK_PERIODIC,
        SC2_COMBAT_LINK_LAUNCH, SC2_COMBAT_LINK_IMPACT, SC2_COMBAT_LINK_SWITCH_CASE,
@@ -56,20 +59,27 @@ enum { SC2_COMBAT_PREDICATE_NONE, SC2_COMBAT_PREDICATE_FILTERS,
        SC2_COMBAT_PREDICATE_BEHAVIOR_COUNT, SC2_COMBAT_PREDICATE_PLAYER_REQUIREMENT,
        SC2_COMBAT_PREDICATE_MARKER_COUNT, SC2_COMBAT_PREDICATE_LOCATION_RANGE,
        SC2_COMBAT_PREDICATE_CLIFF_LEVEL, SC2_COMBAT_PREDICATE_VITAL,
-       SC2_COMBAT_PREDICATE_COMBINE, SC2_COMBAT_PREDICATE_MISSILE_ACTIVE };
+       SC2_COMBAT_PREDICATE_COMBINE, SC2_COMBAT_PREDICATE_MISSILE_ACTIVE,
+       SC2_COMBAT_PREDICATE_BEHAVIOR_STATE, SC2_COMBAT_PREDICATE_WEAPON_RANGE };
 enum { SC2_COMBAT_SCOPE_SOURCE=1, SC2_COMBAT_SCOPE_TARGET=2 };
 enum { SC2_COMBAT_MODIFY_HIDE=1u, SC2_COMBAT_MODIFY_NULLIFY_MISSILE=2u };
-enum { SC2_COMBAT_MARKER_MATCH_LINK=1u };
+enum { SC2_COMBAT_MARKER_MATCH_LINK=1u, SC2_COMBAT_MARKER_MATCH_ID=2u };
 enum { SC2_COMBAT_CREATE_BIRTH=1u, SC2_COMBAT_CREATE_DROPOFF=2u, SC2_COMBAT_CREATE_OFFSET_BY_RADIUS=4u,
        SC2_COMBAT_CREATE_PLACEMENT=8u, SC2_COMBAT_CREATE_PROVIDE_FOOD=16u, SC2_COMBAT_CREATE_TECH_COMPLETE=32u,
        SC2_COMBAT_CREATE_USE_FOOD=64u, SC2_COMBAT_CREATE_NORMALIZE_SPAWN_OFFSET=128u,
        SC2_COMBAT_CREATE_SET_FACING=256u };
 enum { SC2_COMBAT_PREDICATE_AND=1, SC2_COMBAT_PREDICATE_OR=2, SC2_COMBAT_PREDICATE_NOT=3 };
+enum { SC2_COMBAT_VITAL_VALUE_DEFAULT, SC2_COMBAT_VITAL_VALUE_FRACTION };
+enum { SC2_COMBAT_UNIT_TYPE_EXACT, SC2_COMBAT_UNIT_TYPE_SELECT_ALIAS };
 enum { SC2_COMBAT_SEARCH_OFFSET_BY_UNIT_RADIUS=1u, SC2_COMBAT_SEARCH_EXTEND_BY_UNIT_RADIUS=2u,
        SC2_COMBAT_SEARCH_CALL_FOR_HELP=4u, SC2_COMBAT_SEARCH_EXCLUDE_CENTER=8u,
        SC2_COMBAT_SEARCH_EXCLUDE_OUTER_TARGET=16u, SC2_COMBAT_SEARCH_OFFSET_AREA_BY_ANGLE=32u };
 enum { SC2_COMBAT_MOVER_NONE, SC2_COMBAT_MOVER_GUIDED, SC2_COMBAT_MOVER_BALLISTIC };
-enum { SC2_BEHAVIOR_STATE_BENIGN=1u, SC2_BEHAVIOR_STATE_PASSIVE=2u };
+enum { SC2_BEHAVIOR_STATE_BENIGN=1u, SC2_BEHAVIOR_STATE_PASSIVE=2u,
+       SC2_BEHAVIOR_STATE_CLOAK=4u, SC2_BEHAVIOR_STATE_SUPPRESS_ENERGY=8u };
+/* Validator order is preserved; phases retain their separate authored arrays. */
+enum { SC2_BEHAVIOR_VALIDATOR_ACTIVE=0, SC2_BEHAVIOR_VALIDATOR_APPLY=1,
+       SC2_BEHAVIOR_VALIDATOR_REMOVE=2, SC2_BEHAVIOR_VALIDATOR_DISABLE=3 };
 enum { SC2_MAGAZINE_LOCATION_NONE, SC2_MAGAZINE_LOCATION_UNIT, SC2_MAGAZINE_LOCATION_POINT };
 enum { SC2_COMBAT_LOCATION_NONE, SC2_COMBAT_LOCATION_SOURCE_UNIT, SC2_COMBAT_LOCATION_CASTER_UNIT,
        SC2_COMBAT_LOCATION_SOURCE_UNIT_OR_POINT, SC2_COMBAT_LOCATION_CASTER_UNIT_OR_POINT,
@@ -77,9 +87,9 @@ enum { SC2_COMBAT_LOCATION_NONE, SC2_COMBAT_LOCATION_SOURCE_UNIT, SC2_COMBAT_LOC
        SC2_COMBAT_LOCATION_TARGET_UNIT, SC2_COMBAT_LOCATION_TARGET_UNIT_OR_POINT,
        SC2_COMBAT_LOCATION_CASTER_POINT, SC2_COMBAT_LOCATION_ORIGIN_POINT };
 enum { SC2_COMBAT_TIME_SCALE_GLOBAL=1, SC2_COMBAT_TIME_SCALE_CASTER=2 };
-typedef struct { char id[64], validator[64]; float time, radius, arc; uint32_t max_count; uint8_t role, index, flags; int16_t predicate_index; } sc2CombatEffectLink_t;
+typedef struct { char id[64], validator[64]; float time, radius, arc; uint32_t max_count; uint8_t role, index, flags, property_mask; int16_t predicate_index; } sc2CombatEffectLink_t;
 typedef struct {
-    uint8_t kind, compare, scope;
+    uint8_t kind, compare, scope, other_scope, unit_type_mode, location, vital_value_type;
     float value, value2;
     char unit_type[32];
     char reference[64];
@@ -87,7 +97,7 @@ typedef struct {
     uint64_t required, excluded;
     uint8_t other_location;
     uint8_t child_count, child_mask, combine_op;
-    bool find;
+    bool find, find_present, negate;
 } sc2CombatPredicate_t;
 typedef struct {
     char link[64];
@@ -99,9 +109,10 @@ typedef struct {
     char id[64];
     uint8_t kind;
     bool channeled;
+    bool persist_until_destroyed, persist_until_destroyed_present;
     uint8_t link_count;
     uint32_t period_count;
-    uint8_t periods_count;
+    uint8_t periods_count, periodic_offset_count;
     float duration, speed, flight_time, gravity, initial_delay, expire_delay;
     uint8_t mover_driver;
     uint8_t launch_location, impact_location, target_location, min_count_error;
@@ -126,8 +137,12 @@ typedef struct {
     char ability_id[64];
     uint8_t transfer_launch_scope, transfer_impact_scope, order_unit_scope, order_target_location;
     char spawn_unit[64];
+    char destroy_effect[64];
     float spawn_range;
     uint32_t spawn_count;
+    uint32_t destroy_count;
+    uint8_t destroy_owner_scope, destroy_location;
+    bool destroy_count_present;
     uint32_t create_flags;
     uint32_t modify_flags, marker_match_flags;
     char marker_link[64], vital[16];
@@ -151,6 +166,7 @@ typedef struct {
     sc2WeaponPresentation_t weapon;
     sc2CombatEffect_t const *effects; /* cache-owned; valid until SC2_MapLoad */
     uint32_t effect_count;
+    bool weapon_context_used;
 } sc2WeaponCombatView_t;
 
 typedef struct {
@@ -168,18 +184,24 @@ typedef struct {
     char link[64], periodic_effect[64], initial_effect[64], final_effect[64], expire_effect[64];
     char validators[8][64], requirements[8][64], weapon_enable[SC2_COMBAT_BEHAVIOR_WEAPONS][64], weapon_disable[SC2_COMBAT_BEHAVIOR_WEAPONS][64];
     sc2CombatPredicate_t predicates[8];
-    uint8_t validator_count, predicate_count, validator_predicate_index[8], requirement_count, weapon_enable_count, weapon_disable_count;
+    uint8_t validator_count, validator_phase[8], predicate_count, validator_predicate_index[8], requirement_count, weapon_enable_count, weapon_disable_count;
     uint8_t state_flags;
-    float period, duration;
-    bool hidden, validators_supported;
+    float period, duration, energy_rate; /* energy_rate is authored additive energy per second */
+    uint16_t max_stack_count;
+    bool hidden, validators_supported, energy_rate_present, max_stack_count_present;
 } sc2UnitBehaviorRuntime_t;
 typedef struct {
     char behaviors[8][64];
-    uint8_t behavior_count;
-    bool toggle, toggle_present;
+    char on_requirements[8][64], off_requirements[8][64];
+    uint8_t behavior_count, on_requirement_count, off_requirement_count;
+    float energy_cost;
+    bool toggle, toggle_present, energy_cost_present;
 } sc2AbilityBehavior_t;
 
 bool SC2_MapUnitPresentation(cstring_t type, sc2UnitPresentation_t *out);
+/* Lightweight combat defense lookup; resolve once during unit construction and cache. */
+bool SC2_MapUnitDefense(cstring_t type, float *armor, float *shield_armor);
+bool SC2_MapDamageMinimum(float *out);
 /* card_id is empty for the default card, or the CardId used by a SubmenuCardId button. */
 sc2TechLookupStatus_t SC2_MapUnitCard(cstring_t type, cstring_t card_id,
                                       sc2CardButton_t slots[SC2_COMMAND_SLOTS]);

@@ -24,7 +24,7 @@ typedef struct { char link[SC2_LINK_LEN]; float cooldown, charge_used, charge_re
 typedef struct {
     sc2Vital_t vitals[3]; /* life, energy, shields */
     float normal[24], custom[64];
-    float speed, height, radius, supplies_used, supplies_made, kills, resources;
+    float speed, height, radius, armor, shield_armor, supplies_used, supplies_made, kills, resources;
     uint32_t states, map_id;
     uint64_t target_flags; /* CUnit attributes/flags/planes, ETargetFilter bits */
     uint32_t ai_options; /* c_unitAIOption* bits; stored for the AI, which does not read them yet */

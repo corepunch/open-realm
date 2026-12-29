@@ -24,13 +24,24 @@ burrowed combat/movement variants are still outside this prototype.
 
 ## Shield and hull damage
 
-`SC2_WeaponDamage` consumes resolved shield vitals and `ShieldArmor` before hull
+`SC2_DamageApply` consumes resolved shield vitals and `ShieldArmor` before hull
 health. Incoming damage is reduced by shield armor while shields remain; excess
 then spills to life and is reduced by life armor. With no shields, life armor
 applies directly. Each stage retains the engine’s 0.5 minimum damage floor,
 and actual applied damage is what the Galaxy damaged event reports. Shield and
 life changes publish their respective property events; death and kill credit
 remain tied to hull life reaching zero. Invulnerable targets receive no change.
+`CGame.DamageMinimum` is read from the selected catalog profile and map
+overlays. A catalog with no such field retains the `.5` fixture default.
+
+Damage leaves apply authored `AttributeBonus` values before area fractions, then
+subtract `CUnit Armor × CEffectDamage ArmorReduction` from life damage. A missing
+ArmorReduction resolves to zero at the catalog boundary. An authored zero is
+retained, and a parent value is inherited. For example, `DU_WEAP` explicitly
+authors one, while unparented leaves such as `BurndownDamage` do not gain that
+reduction. Damage and shield application share this per-victim path. See the
+[SC2 damage field reference](https://sc2mapster.wiki.gg/wiki/Data/Effects/Damage)
+for the editor field definitions.
 
 The Liberty catalog authors shield vitals as `ShieldsStart` and `ShieldsMax`;
 the resolver accepts those names and the existing singular aliases. `ShieldArmor`
@@ -80,24 +91,47 @@ Effect token expands to the concrete weapon id after inheritance, allowing a
 child Effect to replace it. Unknown weapon ids, missing parents, cycles, and
 malformed tokens fail without retaining partial fallback data.
 
-An accepted Attack order does not prove a weapon effect ran. The game resolves
-bounded reachable `CEffectSet`, `CEffectDamage`, `CEffectCreatePersistent`, and
-`CEffectLaunchMissile` graphs from the catalog. Persistent initial links run on
-fire. Periodic arrays and `PeriodCount` schedule repeated links on the
-deterministic game clock. Channeled repeats cancel when the source dies, stops,
-moves, or changes target. The configured expiry delay is not enforced, and a
-frame catches up at most 64 overdue ticks. Missile launch links run on fire and
-impact links run after distance divided by authored speed. A resolved ammo
-mover's maximum speed supplies the speed when the effect omits it. Missing
-impact links or a missing positive speed/mover leave the graph unresolved. This
-does not render, home, or collide a projectile, or simulate full actor behavior.
+An accepted Attack order does not prove a weapon effect ran. The map-owned
+combat catalog resolves reachable effect nodes into a cached immutable span.
+Weapon-bound resolution carries the originating weapon context for authored
+filter templates. Behavior-owned roots resolve without a weapon context. Links
+retain their authored role, array index and timing. TransferBehavior launch
+frames and IssueOrder target frames validate their scoped execution frame and
+stay out of executable child traversal. An unknown node, unsupported predicate,
+invalid reference, inheritance cycle or
+capacity overflow leaves the graph unresolved with a diagnostic.
 
-This is not a general SC2 effect interpreter. Unsupported effect kinds and
-validator families, attribute bonuses, cliff/fog visibility rules and full
-actor/turret behavior remain unimplemented. Turret yaw is instantaneous. Pitch,
-multiple independent turrets and authored yaw-rate/idle policies are not
-simulated. Other morph and burrow command-card abilities still need
-ability-specific execution.
+Persistent nodes retain initial, periodic, final and expiry links separately.
+`PeriodCount` is independent of the number of authored interval values, and
+periodic offsets retain their indexed positions. `PersistUntilDestroyed` is
+inherited with presence-aware overrides, so explicit false clears an inherited
+true. The deterministic frame scheduler runs initial and periodic links,
+tracks the effect execution context for nested references, and handles authored
+expiry and destroy links. Channeled repeats cancel when their source dies,
+stops, moves or changes target. A frame catches up at most 64 overdue ticks.
+Behavior rows preserve apply, ongoing and remove validator phases. Their
+their catalog defaults and explicit values remain distinguishable. Buff stack
+limits inherit from `CBehaviorBuff` (default one) and an explicit child value
+overrides that limit.
+`DisableValidatorArray` is retained as a separate phase: a false validator
+temporarily disables the behavior’s effects without removing the behavior,
+while a false `RemoveValidatorArray` validator removes it. See the
+[Data Editor validator guide](https://s2editor-guides.readthedocs.io/New_Tutorials/04_Data_Editor/071_Validators/).
+
+Missile launch links run on fire and impact links run after distance divided by
+authored speed. A resolved ammo mover's maximum speed supplies speed when the
+effect omits it. Ammo-unit lifetime can govern launch-only effects that have no
+impact link. Missing required impact behavior or a missing positive speed and
+mover leaves a graph unresolved. Projectiles use game-owned entities and
+scheduled impacts. Full actor behavior, homing, collision and rendering are
+outside this implementation.
+
+This remains a bounded SC2 effect interpreter with incomplete game.dll parity.
+Unsupported effect kinds and validator families fail closed. Upgrade-driven damage bonuses,
+fog visibility and full actor/turret behavior remain outside the implementation.
+Turret yaw is instantaneous. Pitch, multiple independent turrets and authored
+yaw-rate/idle policies are not simulated. Other morph and burrow command-card
+abilities still need ability-specific execution.
 
 ## Verification
 
@@ -142,19 +176,39 @@ can add validators to multiplayer effects such as `CrucioShockCannon`. When the
 runtime does not support one of those validators, the affected slot remains an
 explicit unresolved result instead of borrowing the multiplayer effect graph.
 
-Against the supplied retail 5.0.17.98310 export, the latest full Liberty run
-enumerates 170 weapon slots across Terran 92, Protoss 29, and Zerg 49, from 416
-candidate unit and structure types. The run observes damage on 137 slots. The
-other 33 are reported by row in `combat/weapons.tsv`: 10 authored-disabled
-slots, 7 dispatch rejections, 6 slots without a compatible target, 4 missing
-weapon definitions, 3 incomplete effect graphs, and 3 accepted attacks without
-damage. The seven dispatch rejections also have independent evidence that the
-unit has no enabled attack command. The companion `combat/gate-activation.tsv`
-contains 10 positive rows: six upgrade or buff activations, three Civilian
-native activations, and one Baneling On/Off command. Six activation hits also
-appear in the main weapon report. The report checker compares every slot
-against the original 54-key baseline and requires all 54 keys to remain
-represented. It does not treat the other rows as successful attacks.
+Profiles are explicit. Liberty loads Core, Liberty, LibertyMulti, LibertyStory
+and Liberty campaign layers (5 roots). Swarm multiplayer loads Core, Liberty,
+LibertyMulti, Swarm and SwarmMulti (5 roots). Void multiplayer adds Swarm,
+SwarmMulti, Void, VoidMulti and BalanceMulti to the shared first three roots
+(8 total). Story layers are not part of the expansion multiplayer profiles.
+The unscoped mounted `GameData` layer is used only when no explicit Core profile
+root is available. Map-local catalog overlays load after the selected profile.
+
+The latest recorded Liberty 5.0.17.98310 acceptance snapshot enumerates 170
+weapon slots across Terran 92, Protoss 29 and Zerg 49, from 416 candidate unit
+and structure types. It observes damage on 141 slots. The remaining 29 are
+reported by row in `combat/weapons.tsv`: 10 authored-disabled slots, 7 dispatch
+rejections, 4 slots without a compatible target, 4 missing exact weapon
+definitions, 1 incomplete graph and 3 accepted attacks without damage. The
+incomplete graph is the Liberty `ThermalLances` path. Its referenced
+`ThermalLancesCliffLevel` validator is absent from the supplied catalog, so the
+graph remains unresolved. Four rows have no exact weapon definition in the
+selected layers. The companion
+`combat/gate-activation.tsv` records 10 activation probes for upgrade/buff,
+Civilian native and Baneling toggle paths. Seven dispatch rejections have
+independent evidence that the unit has no enabled attack command. The report
+checker retains all 54 keys from the original baseline and does not count
+unresolved, disabled or no-damage rows as successful attacks.
+
+Separate multiplayer-profile probes over the supplied expansion archives report
+82 configured Swarm slots with 66 damage observations and 102 configured Void
+slots with 76 observations. These denominators use the 5-root Swarm and 8-root
+Void production profiles above. They are separate from the Liberty 170-slot
+roster. Their LurkerMP
+tests use authored cliff/range validators and record 20 primary plus 20 lateral
+secondary damage with zero ally damage. The Void Colossus probe records 30
+primary plus 30 secondary damage with zero ally damage. These results cover
+those focused paths. Other expansion weapon graphs may remain unresolved.
 
 Delayed graphs advance in 100 ms scheduler ticks until damage or a 30 second
 bound. Each slot is issued through the production attack order and frame

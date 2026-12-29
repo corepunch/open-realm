@@ -9,11 +9,22 @@ typedef struct {
     uint32_t next_build;
     bool initialized, external_initialized;
 } sc2MagazineRuntime_t;
+typedef struct {
+    uint32_t owner_identity, row_span;
+    char owner_type[64];
+    sc2MagazineRuntime_t rows[1];
+} sc2MagazineOwnerRuntime_t;
 
-static sc2MagazineRuntime_t sc2_magazines[SC2_MAX_EDICTS][SC2_MAGAZINE_CAP];
+static sc2MagazineOwnerRuntime_t *sc2_magazines[SC2_MAX_EDICTS];
 static uint16_t sc2_magazine_owners[SC2_MAX_EDICTS];
 static uint32_t sc2_magazine_owner_count;
 static bool sc2_magazine_requirement_allows(edict_t const *owner,sc2UnitMagazine_t const *row);
+
+static void sc2_magazine_state_free(uint32_t number) {
+    if (number>=SC2_MAX_EDICTS || !sc2_magazines[number]) return;
+    if (gi.MemFree) gi.MemFree(sc2_magazines[number]);
+    sc2_magazines[number]=NULL;
+}
 
 static uint32_t sc2_magazine_edict_number(edict_t const *unit) {
     if (!unit || !globals.edicts) return SC2_MAX_EDICTS;
@@ -25,6 +36,15 @@ static uint32_t sc2_magazine_edict_number(edict_t const *unit) {
     if (offset>=span || offset%sizeof(*unit)) return SC2_MAX_EDICTS;
     uint32_t const number=(uint32_t)(offset/sizeof(*unit));
     return &globals.edicts[number]==unit ? number : SC2_MAX_EDICTS;
+}
+
+static sc2MagazineRuntime_t *sc2_magazine_runtime(edict_t const *unit,uint32_t magazine_index) {
+    uint32_t number=sc2_magazine_edict_number(unit);
+    if (number>=SC2_MAX_EDICTS || magazine_index>=SC2_MAGAZINE_CAP || !sc2_magazines[number]) return NULL;
+    sc2MagazineOwnerRuntime_t *owner=sc2_magazines[number];
+    if (!unit->inuse || !unit->unit.initialized || owner->owner_identity!=unit->combat_identity ||
+        strcmp(owner->owner_type,unit->unit.type) || magazine_index>=owner->row_span) return NULL;
+    return &owner->rows[magazine_index];
 }
 
 static uint32_t sc2_magazine_rows(edict_t const *unit,sc2UnitMagazine_t rows[SC2_MAGAZINE_CAP]) {
@@ -40,14 +60,30 @@ static uint32_t sc2_magazine_rows(edict_t const *unit,sc2UnitMagazine_t rows[SC2
 
 void SC2_MagazineForget(edict_t *unit) {
     uint32_t number=sc2_magazine_edict_number(unit);
-    if (number>=SC2_MAX_EDICTS) return;
-    memset(sc2_magazines[number],0,sizeof(sc2_magazines[number]));
+    if (number>=SC2_MAX_EDICTS || !sc2_magazines[number]) return;
+    uint32_t const owner_identity=sc2_magazines[number]->owner_identity;
+    for (uint32_t i=MAX(1u,globals.max_clients);i<globals.num_edicts;i++) {
+        edict_t *child=&globals.edicts[i];
+        if (child->inuse && child->attached_to==number && child->attached_owner_identity==owner_identity) {
+            child->attached_to=0;
+            child->attached_owner_identity=0;
+        }
+    }
+    sc2_magazine_state_free(number);
     for (uint32_t i=0;i<sc2_magazine_owner_count;i++) if (sc2_magazine_owners[i]==number) {
         memmove(&sc2_magazine_owners[i],&sc2_magazine_owners[i+1],
                 (sc2_magazine_owner_count-i-1)*sizeof(sc2_magazine_owners[0]));
         sc2_magazine_owner_count--;
         break;
     }
+}
+
+void SC2_MagazineReset(void) {
+    for (uint32_t number=0;number<SC2_MAX_EDICTS;number++) if (sc2_magazines[number]) {
+        if (globals.edicts) SC2_MagazineForget(&globals.edicts[number]);
+        else sc2_magazine_state_free(number);
+    }
+    sc2_magazine_owner_count=0;
 }
 
 void SC2_MagazineInit(edict_t *unit) {
@@ -57,13 +93,32 @@ void SC2_MagazineInit(edict_t *unit) {
     sc2UnitMagazine_t rows[SC2_MAGAZINE_CAP];
     uint32_t count=sc2_magazine_rows(unit,rows);
     if (!count) return;
+    uint32_t row_span=0;
+    for (uint32_t i=0;i<count;i++) if (rows[i].index<SC2_MAGAZINE_CAP)
+        row_span=MAX(row_span,(uint32_t)rows[i].index+1u);
+    if (!row_span) return;
+    if (!gi.MemAlloc || !gi.MemFree) {
+        fprintf(stderr,"SC2 magazine: allocator unavailable while initializing '%s'\n",unit->unit.type);
+        return;
+    }
+    int const allocation_size=(int)(sizeof(sc2MagazineOwnerRuntime_t)+
+        (row_span-1u)*sizeof(sc2MagazineRuntime_t));
+    sc2_magazines[number]=gi.MemAlloc(allocation_size);
+    if (!sc2_magazines[number]) {
+        fprintf(stderr,"SC2 magazine: allocation failed while initializing '%s'\n",unit->unit.type);
+        return;
+    }
+    memset(sc2_magazines[number],0,(size_t)allocation_size);
+    sc2_magazines[number]->owner_identity=unit->combat_identity;
+    sc2_magazines[number]->row_span=row_span;
+    snprintf(sc2_magazines[number]->owner_type,sizeof(sc2_magazines[number]->owner_type),"%s",unit->unit.type);
     for (uint32_t i=0;i<count;i++) {
         sc2UnitMagazine_t const *row=&rows[i];
         if (row->index>=SC2_MAGAZINE_CAP) {
             fprintf(stderr,"SC2 magazine: unit '%s' has invalid magazine index %u\n",unit->unit.type,row->index);
             continue;
         }
-        sc2MagazineRuntime_t *state=&sc2_magazines[number][row->index];
+        sc2MagazineRuntime_t *state=&sc2_magazines[number]->rows[row->index];
         state->initialized=true;
         state->loaded=row->count_start;
         state->max_count=MAX(row->count_max,row->count_start);
@@ -93,7 +148,8 @@ static uint32_t sc2_magazine_child_count(edict_t const *owner,cstring_t ammo_uni
     for (uint32_t i=MAX(1u,globals.max_clients);i<globals.num_edicts;i++) {
         edict_t const *child=&globals.edicts[i];
         if (child->inuse && child->unit.initialized && SC2_UnitAlive(&child->unit) &&
-            child->attached_to==owner->s.number && !strcmp(child->unit.type,ammo_unit)) count++;
+            child->attached_to==owner->s.number && child->attached_owner_identity==owner->combat_identity &&
+            !strcmp(child->unit.type,ammo_unit)) count++;
     }
     return count;
 }
@@ -102,7 +158,8 @@ static edict_t *sc2_magazine_child(edict_t const *owner,cstring_t ammo_unit,uint
     for (uint32_t i=MAX(1u,globals.max_clients);i<globals.num_edicts;i++) {
         edict_t *child=&globals.edicts[i];
         if (!child->inuse || !child->unit.initialized || !SC2_UnitAlive(&child->unit) ||
-            child->attached_to!=owner->s.number || strcmp(child->unit.type,ammo_unit)) continue;
+            child->attached_to!=owner->s.number || child->attached_owner_identity!=owner->combat_identity ||
+            strcmp(child->unit.type,ammo_unit)) continue;
         if (!ordinal--) return child;
     }
     return NULL;
@@ -114,6 +171,7 @@ static edict_t *sc2_magazine_spawn(edict_t *owner,cstring_t ammo_unit,uint32_t o
         owner->s.origin.x+cosf(angle)*0.4f,owner->s.origin.y+sinf(angle)*0.4f,angle);
     if (!child) return NULL;
     child->attached_to=owner->s.number;
+    child->attached_owner_identity=owner->combat_identity;
     return child;
 }
 
@@ -126,8 +184,10 @@ static void sc2_magazine_tick_owner(edict_t *owner,uint32_t now) {
     for (uint32_t i=0;i<count;i++) {
         sc2UnitMagazine_t const *row=&rows[i];
         if (row->index>=SC2_MAGAZINE_CAP) continue;
-        sc2MagazineRuntime_t *state=&sc2_magazines[number][row->index];
-        if (!state->initialized) { SC2_MagazineInit(owner); state=&sc2_magazines[number][row->index]; }
+        if (!sc2_magazines[number]) SC2_MagazineInit(owner);
+        if (!sc2_magazines[number]) continue;
+        sc2MagazineRuntime_t *state=sc2_magazine_runtime(owner,row->index);
+        if (!state) continue;
         if (!state->initialized) continue;
         bool const rebuild=row->auto_build && row->auto_build_on;
         if (row->external && !state->external_initialized) {
@@ -136,38 +196,49 @@ static void sc2_magazine_tick_owner(edict_t *owner,uint32_t now) {
                 children++; state->external_count=(uint16_t)children;
             }
             state->loaded=(uint16_t)children;
+            state->external_count=(uint16_t)children;
             state->external_initialized=true;
             if (state->loaded<state->max_count && rebuild && row->build_time>0.0f)
-                state->next_build=now+(uint32_t)(row->build_time*1000.0f);
+                if (!state->next_build && sc2_magazine_requirement_allows(owner,row))
+                    state->next_build=now+(uint32_t)(row->build_time*1000.0f);
             continue;
         }
-        bool const requirement_allows=sc2_magazine_requirement_allows(owner,row);
-        if (!requirement_allows && !state->next_build) continue;
         if (row->external) {
             uint32_t children=sc2_magazine_child_count(owner,row->ammo_unit);
             if (children<state->external_count) {
-                uint32_t lost=state->external_count-children;
                 state->external_count=(uint16_t)children;
-                state->loaded=(uint16_t)(state->loaded>lost ? state->loaded-lost : 0);
-                if (rebuild && state->loaded<state->max_count && row->build_time>0.0f)
-                    state->next_build=now+(uint32_t)(row->build_time*1000.0f);
+                state->loaded=(uint16_t)children;
+            } else if (children>state->external_count) {
+                state->external_count=(uint16_t)children;
+                state->loaded=(uint16_t)children;
             }
+            if (state->loaded>=state->max_count) state->next_build=0;
+            bool const requirement_allows=sc2_magazine_requirement_allows(owner,row);
+            if (rebuild && state->loaded<state->max_count && !state->next_build &&
+                requirement_allows && row->build_time>0.0f)
+                state->next_build=now+(uint32_t)(row->build_time*1000.0f);
             while (rebuild && state->loaded<state->max_count && state->next_build &&
                    (int32_t)(now-state->next_build)>=0) {
-                state->loaded++;
-                state->external_count++;
-                state->next_build+=MAX(1u,(uint32_t)(row->build_time*1000.0f));
-            }
-            while (children<state->external_count) {
-                if (!sc2_magazine_spawn(owner,row->ammo_unit,children)) break;
+                uint32_t const next_due=state->next_build+MAX(1u,(uint32_t)(row->build_time*1000.0f));
+                edict_t *child=sc2_magazine_spawn(owner,row->ammo_unit,children);
+                if (!child) break;
                 children++;
+                state->loaded=(uint16_t)children;
+                state->external_count=(uint16_t)children;
+                state->next_build=0;
+                if (state->loaded<state->max_count && sc2_magazine_requirement_allows(owner,row))
+                    state->next_build=next_due;
             }
         } else if (rebuild && state->loaded<state->max_count) {
-            if (!state->next_build && row->build_time>0.0f) state->next_build=now+(uint32_t)(row->build_time*1000.0f);
+            bool const requirement_allows=sc2_magazine_requirement_allows(owner,row);
+            if (!state->next_build && requirement_allows && row->build_time>0.0f)
+                state->next_build=now+(uint32_t)(row->build_time*1000.0f);
             while (state->next_build && (int32_t)(now-state->next_build)>=0 && state->loaded<state->max_count) {
                 state->loaded++;
-                if (state->loaded<state->max_count) state->next_build+=MAX(1u,(uint32_t)(row->build_time*1000.0f));
-                else state->next_build=0;
+                uint32_t const next_due=state->next_build+MAX(1u,(uint32_t)(row->build_time*1000.0f));
+                state->next_build=0;
+                if (state->loaded<state->max_count && sc2_magazine_requirement_allows(owner,row))
+                    state->next_build=next_due;
             }
         }
     }
@@ -178,10 +249,13 @@ void SC2_MagazineTick(void) {
     for (uint32_t i=0;i<sc2_magazine_owner_count;) {
         uint32_t number=sc2_magazine_owners[i];
         if (number>=globals.num_edicts || !globals.edicts[number].inuse || !globals.edicts[number].unit.initialized) {
-            if (number<SC2_MAX_EDICTS) memset(sc2_magazines[number],0,sizeof(sc2_magazines[number]));
-            memmove(&sc2_magazine_owners[i],&sc2_magazine_owners[i+1],
-                    (sc2_magazine_owner_count-i-1)*sizeof(sc2_magazine_owners[0]));
-            sc2_magazine_owner_count--;
+            if (number<SC2_MAX_EDICTS && globals.edicts) SC2_MagazineForget(&globals.edicts[number]);
+            else {
+                sc2_magazine_state_free(number);
+                memmove(&sc2_magazine_owners[i],&sc2_magazine_owners[i+1],
+                        (sc2_magazine_owner_count-i-1)*sizeof(sc2_magazine_owners[0]));
+                sc2_magazine_owner_count--;
+            }
             continue;
         }
         sc2_magazine_tick_owner(&globals.edicts[number],now);
@@ -190,9 +264,8 @@ void SC2_MagazineTick(void) {
 }
 
 uint32_t SC2_MagazineLoaded(edict_t const *unit,uint32_t magazine_index) {
-    uint32_t number=sc2_magazine_edict_number(unit);
-    if (number>=SC2_MAX_EDICTS || magazine_index>=SC2_MAGAZINE_CAP || !sc2_magazines[number][magazine_index].initialized) return 0;
-    return sc2_magazines[number][magazine_index].loaded;
+    sc2MagazineRuntime_t const *state=sc2_magazine_runtime(unit,magazine_index);
+    return state && state->initialized ? state->loaded : 0;
 }
 
 uint32_t SC2_MagazineCountAtUnit(edict_t const *unit,cstring_t ammo_type,bool include_queued) {
@@ -203,8 +276,8 @@ uint32_t SC2_MagazineCountAtUnit(edict_t const *unit,cstring_t ammo_type,bool in
     for (uint32_t i=0;i<count && i<SC2_MAGAZINE_CAP;i++) {
         sc2UnitMagazine_t const *row=&rows[i];
         if (row->index>=SC2_MAGAZINE_CAP || strcmp(row->ammo_unit,ammo_type)) continue;
-        sc2MagazineRuntime_t const *state=&sc2_magazines[number][row->index];
-        if (!state->initialized) return row->count_start;
+        sc2MagazineRuntime_t const *state=sc2_magazine_runtime(unit,row->index);
+        if (!state || !state->initialized) return 0;
         uint32_t loaded=state->loaded;
         if (include_queued && state->next_build) loaded++;
         return loaded;
@@ -271,7 +344,8 @@ bool SC2_MagazineCanAttack(edict_t const *source,edict_t const *target,uint32_t 
         for (uint32_t number=MAX(1u,globals.max_clients);number<globals.num_edicts;number++) {
             edict_t const *child=&globals.edicts[number];
             if (!child->inuse || !child->unit.initialized || !SC2_UnitAlive(&child->unit) ||
-                child->attached_to!=source->s.number || strcmp(child->unit.type,row->ammo_unit)) continue;
+                child->attached_to!=source->s.number || child->attached_owner_identity!=source->combat_identity ||
+                strcmp(child->unit.type,row->ammo_unit)) continue;
             found_child=true;
             if (sc2_magazine_child_can_target(child,target)) return true;
         }
@@ -299,10 +373,13 @@ bool SC2_MagazineUse(edict_t *source,edict_t *target,sc2WeaponCombatView_t const
     } else {
         uint32_t number=sc2_magazine_edict_number(source);
         if (number>=SC2_MAX_EDICTS || row->index>=SC2_MAGAZINE_CAP) return false;
-        sc2MagazineRuntime_t *state=&sc2_magazines[number][row->index];
+        if (!sc2_magazines[number]) SC2_MagazineInit(source);
+        if (!sc2_magazines[number]) return false;
+        sc2MagazineRuntime_t *state=sc2_magazine_runtime(source,row->index);
+        if (!state) return false;
         if (!state->initialized || !state->loaded) return false;
         state->loaded--;
-        if (row->auto_build && state->loaded<state->max_count && row->build_time>0.0f && !state->next_build &&
+        if (row->auto_build && row->auto_build_on && state->loaded<state->max_count && row->build_time>0.0f && !state->next_build &&
             sc2_magazine_requirement_allows(source,row))
             state->next_build=gi.GetTime()+(uint32_t)(row->build_time*1000.0f);
         child=sc2_magazine_spawn(source,row->ammo_unit,0);
@@ -333,7 +410,8 @@ bool SC2_MagazineAttack(edict_t *source,edict_t *target,uint32_t weapon_slot) {
         for (uint32_t number=MAX(1u,globals.max_clients);number<globals.num_edicts;number++) {
             edict_t *child=&globals.edicts[number];
             if (!child->inuse || !child->unit.initialized || !SC2_UnitAlive(&child->unit) ||
-                child->attached_to!=source->s.number || strcmp(child->unit.type,row->ammo_unit)) continue;
+                child->attached_to!=source->s.number || child->attached_owner_identity!=source->combat_identity ||
+                strcmp(child->unit.type,row->ammo_unit)) continue;
             for (uint32_t slot=0;slot<child->unit.weapon_n;slot++) {
                 sc2WeaponCombatView_t weapon={0};
                 if (!SC2_WeaponSlotEnabled(child,slot) ||
@@ -354,15 +432,44 @@ bool SC2_MagazineRelease(edict_t *source,edict_t *target,sc2WeaponCombatView_t c
                          sc2CombatEffect_t const *effect,uint32_t due_time) {
     (void)view; (void)due_time;
     if (!source || !target || !source->inuse || !target->inuse) return false;
-    edict_t *owner=effect && effect->behavior_scope==SC2_COMBAT_SCOPE_TARGET ? target : source;
-    edict_t *destination=owner==source ? target : source;
+    bool const from_target=effect && effect->behavior_scope==SC2_COMBAT_SCOPE_TARGET;
+    edict_t *owner=from_target ? target : source;
+    edict_t *destination=from_target ? source : target;
+    if (owner->attached_to>0 && owner->attached_to<globals.num_edicts) {
+        edict_t *parent=&globals.edicts[owner->attached_to];
+        sc2UnitMagazine_t parent_rows[SC2_MAGAZINE_CAP];
+        uint32_t parent_count=sc2_magazine_rows(parent,parent_rows);
+        bool is_magazine_child=false;
+        for (uint32_t i=0;i<parent_count;i++)
+            is_magazine_child|=parent_rows[i].external && !strcmp(parent_rows[i].ammo_unit,owner->unit.type);
+        if (is_magazine_child && owner->attached_owner_identity==parent->combat_identity) {
+            owner->attached_to=0; owner->attached_owner_identity=0;
+            owner->order.kind=SC2_ORDER_ATTACK;
+            owner->order.target=destination->s.number;
+            owner->order.destination=destination->s.origin2;
+            owner->order.next_attack=0;
+            SC2_UnitChanged(owner);
+            return true;
+        }
+    }
+    sc2UnitMagazine_t rows[SC2_MAGAZINE_CAP];
+    uint32_t row_count=sc2_magazine_rows(owner,rows);
+    if (!row_count) return false;
     uint32_t released=0;
     for (uint32_t i=MAX(1u,globals.max_clients);i<globals.num_edicts;i++) {
         edict_t *child=&globals.edicts[i];
-        if (!child->inuse || child->attached_to!=owner->s.number) continue;
+        if (!child->inuse || child->attached_to!=owner->s.number ||
+            child->attached_owner_identity!=owner->combat_identity) continue;
+        bool magazine_child=false;
+        for (uint32_t j=0;j<row_count;j++)
+            magazine_child|=rows[j].external && !strcmp(rows[j].ammo_unit,child->unit.type);
+        if (!magazine_child) continue;
+        child->attached_to=0; child->attached_owner_identity=0;
         child->order.kind=SC2_ORDER_ATTACK;
         child->order.target=destination->s.number;
         child->order.destination=destination->s.origin2;
+        child->order.next_attack=0;
+        SC2_UnitChanged(child);
         released++;
     }
     return released>0;

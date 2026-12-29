@@ -62,10 +62,11 @@ struct edict_s {
     bool economy_supply_provider_active;
     bool construction_complete;
     uint32_t attached_to;
+    uint32_t attached_owner_identity;
     sc2HarvestState_t harvest; /* worker/resource loop state, owned by Harvest ability */
     sc2ProductionQueue_t *production;
     sc2MoveState_t move;
-    struct { uint32_t kind, target, next_attack; vec2_t origin, destination; bool returning;
+    struct { uint32_t kind, target, next_attack, revision; vec2_t origin, destination; bool returning;
              bool turreted;    /* weapon has CWeapon.TurretName; body faces movement, turret tracks target */
              float turret_angle; /* world-space turret heading (radians); matches s.angle when not attacking */
            } order;
@@ -136,6 +137,8 @@ bool SC2_WeaponSlotCanAcquire(edict_t const *unit,edict_t const *target,uint32_t
                               sc2WeaponCombatView_t *combat);
 bool SC2_CombatBehaviorSet(edict_t *unit,cstring_t behavior_id,bool enabled);
 bool SC2_CombatBehaviorCanApply(edict_t const *unit,cstring_t behavior_id);
+void SC2_CombatOrderChanged(edict_t *unit);
+uint32_t SC2_CombatAssignIdentity(edict_t *unit);
 bool SC2_AbilityToggleCommandSupported(edict_t const *unit,cstring_t ability_id,cstring_t command);
 bool SC2_AbilityToggleCommandEnabled(edict_t const *unit,cstring_t ability_id,cstring_t command);
 bool SC2_AbilityToggleCommand(edict_t *unit,cstring_t ability_id,cstring_t command);
@@ -144,13 +147,20 @@ void SC2_CombatTick(void);
 void SC2_CombatReset(void);
 uint32_t SC2_CombatProjectileCount(void);
 #ifdef BZ_TESTS
-typedef struct { uint32_t count,source,target,first_due,due; char effect_id[64]; } sc2CombatImpactObservation_t;
+typedef struct { uint32_t count,source,target,source_identity,target_identity,first_due,due; char effect_id[64]; } sc2CombatImpactObservation_t;
 typedef struct { uint32_t projectile,source,target,launch,due; char ammo_unit[64]; } sc2CombatProjectileObservation_t;
+typedef struct {
+    uint32_t source,source_identity,target,target_identity,launch,due;
+    bool physical_projectile;
+    char impact_effect[64],finish_effect[64];
+} sc2CombatPendingObservation_t;
 uint32_t SC2_CombatTestImpactCount(void);
 bool SC2_CombatTestLastImpact(sc2CombatImpactObservation_t *out);
 uint32_t SC2_CombatTestLaunchCount(void);
 uint32_t SC2_CombatTestProjectileCount(void);
 bool SC2_CombatTestProjectileAt(uint32_t index,sc2CombatProjectileObservation_t *out);
+uint32_t SC2_CombatTestPendingCount(void);
+bool SC2_CombatTestPendingAt(uint32_t index,sc2CombatPendingObservation_t *out);
 #endif
 bool SC2_ProductionIsBuilding(edict_t const *unit);
 bool SC2_ProductionTransformUnit(edict_t *unit,cstring_t new_type);

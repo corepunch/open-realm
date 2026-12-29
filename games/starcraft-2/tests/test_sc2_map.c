@@ -796,6 +796,11 @@ TEST(sc2_map, sc2_map_loads_xml_objects_and_terrain) {
         T_ASSERT(SC2_MapUnitPresentation("Marine", &presentation));
         T_STREQ(presentation.name, "Unit/Name/Marine");
         T_FEQ(presentation.armor, 2, 0.001f);
+        float armor=0,shield_armor=0;
+        T_ASSERT(SC2_MapUnitDefense("Marine",&armor,&shield_armor));
+        T_FEQ(armor,2,0.001f); T_FEQ(shield_armor,0,0.001f);
+        float damage_minimum=0;
+        T_ASSERT(SC2_MapDamageMinimum(&damage_minimum)); T_FEQ(damage_minimum,0.25f,0.001f);
         T_STREQ(presentation.icon, "Assets/Textures/MarineIcon.dds");
         T_STREQ(presentation.wireframe, "Assets/Textures/MarineWire.dds");
         T_STREQ(presentation.portrait_image, "Assets\\Textures\\MarinePortrait_Static.dds");
@@ -1368,6 +1373,12 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     }
     T_ASSERT(saw_initial); T_ASSERT(saw_periodic); T_ASSERT(filtered->primary_excluded!=0);
     sc2CombatEffect_t const *burst_view=combat.effects;
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeOffsetBurstWeapon",&combat));
+    T_EQ(combat.effects[0].period_count,11u); T_EQ(combat.effects[0].periodic_offset_count,11);
+    T_FEQ(combat.effects[0].periodic_offsets[0][0],-1.25f,0.001f);
+    T_FEQ(combat.effects[0].periodic_offsets[5][0],0.0f,0.001f);
+    T_FEQ(combat.effects[0].periodic_offsets[10][0],1.25f,0.001f);
+    T_FEQ(combat.effects[0].periodic_offsets[10][1],0.0f,0.001f);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeBurstWeapon",&combat));
     T_ASSERT(combat.effects==burst_view); T_FEQ(combat.weapon.period,1,0.001f);
     T_ASSERT(combat.weapon.target_required!=0); T_ASSERT(combat.weapon.target_excluded!=0);
@@ -1385,6 +1396,13 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_STREQ(combat.effects[0].ammo_unit,"RuntimeGeneratedAmmoLaunchWeapon"); T_EQ(combat.effects[0].mover_count,1);
     T_STREQ(combat.effects[0].movers[0].link,"RuntimeMover"); T_ASSERT(combat.effects[0].movers[0].if_range_lte_present);
     T_FEQ(combat.effects[0].movers[0].if_range_lte,5,0.001f); T_FEQ(combat.effects[0].movers[0].speed,17,0.001f);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeFinishOnlyWeapon",&combat));
+    T_ASSERT(combat.effects[0].ammo_unit_generated && combat.effects[0].impact_optional);
+    T_EQ(combat.effects[0].mover_count,1); T_STREQ(combat.effects[0].movers[0].link,"RuntimeMover");
+    bool saw_finish_only=false;
+    FOR_LOOP(i,combat.effects[0].link_count) if (combat.effects[0].links[i].role==SC2_COMBAT_LINK_FINAL)
+        saw_finish_only=!strcmp(combat.effects[0].links[i].id,"RuntimeHit");
+    T_ASSERT(saw_finish_only);
     T_ASSERT(!SC2_MapWeaponCombat("RuntimeExplicitMissingAmmoWeapon",&combat));
     T_ASSERT(SC2_MapWeaponCombat("RuntimeTemplateFilterWeapon",&combat));
     T_EQ(combat.effects[0].weapon_filter_slot_mask,1);
@@ -1397,6 +1415,22 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(!combat.effects[0].effect_predicate_weapon_filters);
     T_ASSERT(combat.effects[0].predicate_count>0);
     T_ASSERT(!SC2_MapWeaponCombat("RuntimeUnknownValidatorWeapon",&combat));
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeApplyTemplateSlotWeapon",&combat));
+    bool apply_template_slot=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeGeneratedFilterApply")) {
+        apply_template_slot=true;
+        T_ASSERT(combat.effects[i].primary_required&(UINT64_C(1)<<SC2_TARGET_GROUND));
+        uint32_t validator_count=0; bool generated_slot=false,named_sibling=false;
+        FOR_LOOP(j,combat.effects[i].link_count) if (combat.effects[i].links[j].role==SC2_COMBAT_LINK_VALIDATOR) {
+            validator_count++;
+            if (combat.effects[i].links[j].index==0) generated_slot=!strcmp(combat.effects[i].links[j].id,"RuntimeGeneratedFilterApplyTargetFilters");
+            if (combat.effects[i].links[j].index==1) named_sibling=!strcmp(combat.effects[i].links[j].id,"RuntimeNoMarkers");
+        }
+        T_EQ(validator_count,2); T_ASSERT(generated_slot); T_ASSERT(named_sibling);
+    }
+    T_ASSERT(apply_template_slot);
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeAdditionalUnknownFilterWeapon",&combat));
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeReusedTemplateFilterWeapon",&combat));
     T_ASSERT(SC2_MapWeaponCombat("RuntimeAreaTemplateFilterWeapon",&combat));
     T_EQ(combat.effects[0].kind,SC2_COMBAT_ENUM_AREA);
     T_ASSERT(combat.effects[0].search_filters_present);
@@ -1415,15 +1449,41 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(graph_a==graph_b); T_EQ(graph_count,4); T_EQ(graph_count_b,graph_count);
     T_ASSERT(SC2_MapCombatEffectGraph("RuntimeDeep00",&graph_a,&graph_count));
     T_EQ(graph_count,11); T_STREQ(graph_a[graph_count-1].id,"RuntimeHit");
-    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeTransfer",&graph_a,&graph_count));
-    T_EQ(graph_count,1); T_EQ(graph_a[0].kind,SC2_COMBAT_TRANSFER_BEHAVIOR);
-    T_STREQ(graph_a[0].behavior_id,"RuntimePassiveBehavior");
-    T_EQ(graph_a[0].transfer_launch_scope,SC2_COMBAT_SCOPE_SOURCE); T_EQ(graph_a[0].transfer_impact_scope,SC2_COMBAT_SCOPE_TARGET);
-    T_ASSERT(graph_a[0].link_count>0); T_STREQ(graph_a[0].links[0].id,"RuntimeHit"); T_EQ(graph_a[0].links[0].role,SC2_COMBAT_LINK_TRANSFER_LAUNCH);
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeLayeredSet",&graph_a,&graph_count));
+    sc2CombatEffect_t const *layered_set=NULL;
+    FOR_LOOP(i,graph_count) if (!strcmp(graph_a[i].id,"RuntimeLayeredSet")) layered_set=&graph_a[i];
+    T_ASSERT(layered_set!=NULL); if (layered_set) {
+        T_EQ(layered_set->link_count,3);
+        T_STREQ(layered_set->links[0].id,"RuntimeHit");
+        T_STREQ(layered_set->links[1].id,"RuntimeFilteredHit");
+        T_STREQ(layered_set->links[2].id,"RuntimeSelfKill");
+    }
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeIndexedSet",&graph_a,&graph_count));
+    sc2CombatEffect_t const *indexed_set=NULL;
+    FOR_LOOP(i,graph_count) if (!strcmp(graph_a[i].id,"RuntimeIndexedSet")) indexed_set=&graph_a[i];
+    T_ASSERT(indexed_set!=NULL); if (indexed_set) {
+        T_EQ(indexed_set->link_count,2);
+        T_STREQ(indexed_set->links[0].id,"RuntimeHit");
+        T_STREQ(indexed_set->links[1].id,"RuntimeNoMarkersDamage");
+    }
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeTransferRoot",&graph_a,&graph_count));
+    bool saw_transfer=false;
+    FOR_LOOP(i,graph_count) if (!strcmp(graph_a[i].id,"RuntimeTransferChild")) {
+        saw_transfer=true; T_EQ(graph_a[i].kind,SC2_COMBAT_TRANSFER_BEHAVIOR);
+        T_STREQ(graph_a[i].behavior_id,"RuntimePassiveBehavior");
+        T_EQ(graph_a[i].transfer_launch_scope,SC2_COMBAT_SCOPE_SOURCE); T_EQ(graph_a[i].transfer_impact_scope,SC2_COMBAT_SCOPE_TARGET);
+        T_ASSERT(graph_a[i].link_count>0); T_STREQ(graph_a[i].links[0].id,"RuntimeTransferRoot"); T_EQ(graph_a[i].links[0].role,SC2_COMBAT_LINK_TRANSFER_LAUNCH);
+    }
+    T_ASSERT(saw_transfer);
     T_ASSERT(!SC2_MapCombatEffectGraph("RuntimeMissingTransferRef",&graph_a,&graph_count));
-    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeIssueOrder",&graph_a,&graph_count));
-    T_EQ(graph_count,1); T_EQ(graph_a[0].kind,SC2_COMBAT_ISSUE_ORDER); T_STREQ(graph_a[0].ability_id,"attack");
-    T_EQ(graph_a[0].order_unit_scope,SC2_COMBAT_SCOPE_SOURCE); T_EQ(graph_a[0].order_target_location,SC2_COMBAT_LOCATION_TARGET_UNIT_OR_POINT);
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeIssueOrderRoot",&graph_a,&graph_count));
+    bool saw_order=false;
+    FOR_LOOP(i,graph_count) if (!strcmp(graph_a[i].id,"RuntimeIssueOrderChild")) {
+        saw_order=true; T_EQ(graph_a[i].kind,SC2_COMBAT_ISSUE_ORDER); T_STREQ(graph_a[i].ability_id,"attack");
+        T_EQ(graph_a[i].order_unit_scope,SC2_COMBAT_SCOPE_SOURCE); T_EQ(graph_a[i].order_target_location,SC2_COMBAT_LOCATION_TARGET_UNIT_OR_POINT);
+        T_STREQ(graph_a[i].links[0].id,"RuntimeIssueOrderRoot");
+    }
+    T_ASSERT(saw_order);
     T_ASSERT(SC2_MapCombatEffectGraph("RuntimeDefaultPersistent",&graph_a,&graph_count));
     T_EQ(graph_a[0].which_location,SC2_COMBAT_LOCATION_TARGET_POINT); T_EQ(graph_a[0].time_scale_source,SC2_COMBAT_TIME_SCALE_GLOBAL);
     T_ASSERT(SC2_MapCombatEffectGraph("RuntimeEmptyValidatorLaunch",&graph_a,&graph_count));
@@ -1445,6 +1505,7 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     sc2WeaponCombatView_t contextual_a,contextual_b;
     T_ASSERT(SC2_MapCombatEffectGraphForWeapon("RuntimeRemoveTemplateOnly","RuntimeContextFilterWeapon",&contextual_a));
     T_ASSERT(SC2_MapCombatEffectGraphForWeapon("RuntimeRemoveTemplateOnly","RuntimeTemplateFilterAirWeapon",&contextual_b));
+    T_ASSERT(contextual_a.weapon_context_used); T_ASSERT(contextual_b.weapon_context_used);
     T_ASSERT(contextual_a.effects!=contextual_b.effects);
     T_ASSERT(contextual_a.effects[0].primary_required!=contextual_b.effects[0].primary_required);
     T_ASSERT(contextual_a.weapon.target_required!=contextual_b.weapon.target_required);
@@ -1457,6 +1518,9 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(combat.effects[0].modify_flags&SC2_COMBAT_MODIFY_NULLIFY_MISSILE);
     T_STREQ(combat.effects[0].marker_link,"Weapon/RuntimeMark");
     T_ASSERT(combat.effects[0].marker_match_flags&SC2_COMBAT_MARKER_MATCH_LINK);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeIdMarkerWeapon",&combat));
+    T_EQ(combat.effects[0].kind,SC2_COMBAT_PERSISTENT);
+    T_ASSERT(combat.effects[0].marker_match_flags&SC2_COMBAT_MARKER_MATCH_ID);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeNullifyTargetWeapon",&combat));
     T_EQ(combat.effects[0].behavior_scope,SC2_COMBAT_SCOPE_TARGET);
     T_ASSERT(combat.effects[0].modify_flags&SC2_COMBAT_MODIFY_NULLIFY_MISSILE);
@@ -1490,6 +1554,20 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
         }
     }
     T_ASSERT(saw_cliff);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeCliffDefaultGateWeapon",&combat));
+    bool saw_default_cliff=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeCliffDefaultGate")) {
+        saw_default_cliff=true;
+        T_ASSERT(combat.effects[i].effect_predicate_index>=0);
+        if (combat.effects[i].effect_predicate_index>=0 && combat.effects[i].effect_predicate_index<combat.effects[i].predicate_count) {
+            sc2CombatPredicate_t const *predicate=&combat.effects[i].predicates[combat.effects[i].effect_predicate_index];
+            T_EQ(predicate->kind,SC2_COMBAT_PREDICATE_CLIFF_LEVEL);
+            T_EQ(predicate->location,SC2_COMBAT_LOCATION_TARGET_POINT);
+            T_EQ(predicate->other_location,SC2_COMBAT_LOCATION_NONE);
+            T_FEQ(predicate->value,1,0.001f);
+        }
+    }
+    T_ASSERT(saw_default_cliff);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileActiveGateWeapon",&combat));
     bool saw_missile_active=false;
     FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeMissileActiveGate")) {
@@ -1550,17 +1628,64 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     }
     T_ASSERT(saw_generated_filter);
     T_ASSERT(!SC2_MapWeaponCombat("RuntimeUnrelatedFilterWeapon",&combat));
+    T_ASSERT(!SC2_MapCombatEffectGraph("RuntimeContextEnergy",&graph_a,&graph_count));
+    sc2WeaponPresentation_t context_weapon={0};
+    T_ASSERT(SC2_MapWeaponFields("RuntimeContextEnergyWeapon",&context_weapon));
+    T_ASSERT(context_weapon.target_required&(1ull<<SC2_TARGET_MISSILE));
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeContextEnergyWeapon",&combat));
+    T_ASSERT(combat.weapon_context_used);
+    bool saw_context_energy=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeContextEnergy")) {
+        saw_context_energy=true;
+        T_ASSERT(!combat.effects[i].effect_predicate_weapon_filters);
+        T_ASSERT(combat.effects[i].primary_required&(1ull<<SC2_TARGET_MISSILE));
+        T_EQ(combat.effects[i].behavior_scope,SC2_COMBAT_SCOPE_SOURCE);
+    }
+    T_ASSERT(saw_context_energy);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeCombinedWeapon",&combat));
     T_EQ(combat.effects[0].predicate_count,3); T_EQ(combat.effects[0].links[0].predicate_index,0);
     T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_COMBINE); T_EQ(combat.effects[0].predicates[0].combine_op,SC2_COMBAT_PREDICATE_AND);
     T_EQ(combat.effects[0].predicates[0].child_count,2); T_ASSERT(combat.effects[0].predicates[0].child_mask!=0);
+    sc2WeaponPresentation_t alias_weapon={0};
+    T_ASSERT(SC2_MapWeaponDefinitionExists("RuntimeAliasPredicateWeapon"));
+    T_ASSERT(SC2_MapWeaponFields("RuntimeAliasPredicateWeapon",&alias_weapon));
+    T_STREQ(alias_weapon.effect,"RuntimeAliasPredicateSwitch");
+    T_FEQ(alias_weapon.range,5,0.001f); T_FEQ(alias_weapon.period,1,0.001f);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeAliasPredicateWeapon",&combat));
+    if (combat.effects && combat.effect_count && combat.effects[0].predicate_count) {
+        sc2CombatPredicate_t const *predicate=&combat.effects[0].predicates[0];
+        T_EQ(predicate->kind,SC2_COMBAT_PREDICATE_UNIT_TYPE);
+        T_EQ(predicate->unit_type_mode,SC2_COMBAT_UNIT_TYPE_SELECT_ALIAS);
+        T_STREQ(predicate->unit_type,"Changeling");
+        T_ASSERT(!predicate->find);
+    } else T_ASSERT(false);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeNegatedPredicateWeapon",&combat));
+    if (combat.effects && combat.effect_count && combat.effects[0].predicate_count) {
+        sc2CombatPredicate_t const *predicate=&combat.effects[0].predicates[0];
+        T_EQ(predicate->kind,SC2_COMBAT_PREDICATE_COMBINE);
+        T_EQ(predicate->combine_op,SC2_COMBAT_PREDICATE_AND);
+        T_ASSERT(predicate->negate);
+        T_EQ(predicate->child_count,2);
+    } else T_ASSERT(false);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeBehaviorCountWeapon",&combat));
     T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_BEHAVIOR_COUNT); T_STREQ(combat.effects[0].predicates[0].reference,"RuntimePassiveBehavior");
     T_ASSERT(SC2_MapWeaponCombat("RuntimeTypedPredicateWeapon",&combat)); T_EQ(combat.effects[0].predicate_count,4);
     T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_PLAYER_REQUIREMENT); T_ASSERT(combat.effects[0].predicates[0].find);
     T_EQ(combat.effects[0].predicates[1].kind,SC2_COMBAT_PREDICATE_LOCATION_RANGE); T_FEQ(combat.effects[0].predicates[1].value,8,0.001f);
+    T_EQ(combat.effects[0].predicates[1].location,SC2_COMBAT_LOCATION_TARGET_UNIT);
     T_EQ(combat.effects[0].predicates[2].kind,SC2_COMBAT_PREDICATE_VITAL); T_STREQ(combat.effects[0].predicates[2].reference,"Energy");
     T_EQ(combat.effects[0].predicates[3].kind,SC2_COMBAT_PREDICATE_MARKER_COUNT); T_STREQ(combat.effects[0].predicates[3].reference,"RuntimeHit");
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeRangeEffectWeapon",&combat));
+    T_EQ(combat.effects[0].effect_predicate_index,0);
+    T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_LOCATION_RANGE);
+    T_FEQ(combat.effects[0].predicates[0].value,2,0.001f);
+    T_EQ(combat.effects[0].predicates[0].location,SC2_COMBAT_LOCATION_TARGET_UNIT);
+    T_EQ(combat.effects[0].predicates[0].other_location,SC2_COMBAT_LOCATION_TARGET_POINT);
+    T_STREQ(combat.effects[0].predicates[0].other_effect,"RuntimeHit");
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimePersistFlagBase",&graph_a,&graph_count));
+    T_ASSERT(graph_a[0].persist_until_destroyed && graph_a[0].persist_until_destroyed_present);
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimePersistFlagChild",&graph_a,&graph_count));
+    T_ASSERT(!graph_a[0].persist_until_destroyed && graph_a[0].persist_until_destroyed_present);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeAreaWeapon",&combat));
     T_EQ(combat.effects[0].kind,SC2_COMBAT_ENUM_AREA);
     T_ASSERT(combat.effects[0].search_excluded!=0);
@@ -1580,6 +1705,72 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
         if (combat.effects[0].links[i].role==SC2_COMBAT_LINK_FINAL) saw_final=!strcmp(combat.effects[0].links[i].id,"RuntimeFilteredHit");
     }
     T_ASSERT(saw_expire); T_ASSERT(saw_final);
+    bool final_expire_ok=SC2_MapWeaponCombat("RuntimeFinalExpireWeapon",&combat);
+    T_ASSERT(final_expire_ok);
+    bool saw_runtime_expire_leaf=false,saw_runtime_final_leaf=false;
+    if (final_expire_ok && combat.effect_count) {
+        T_FEQ(combat.effects[0].initial_delay,0.25f,0.001f);
+        T_FEQ(combat.effects[0].duration,0.2f,0.001f);
+        T_FEQ(combat.effects[0].expire_delay,0.1f,0.001f);
+        FOR_LOOP(i,combat.effects[0].link_count) {
+            if (combat.effects[0].links[i].role==SC2_COMBAT_LINK_EXPIRE)
+                saw_runtime_expire_leaf=!strcmp(combat.effects[0].links[i].id,"RuntimeExpireLeaf");
+            if (combat.effects[0].links[i].role==SC2_COMBAT_LINK_FINAL)
+                saw_runtime_final_leaf=!strcmp(combat.effects[0].links[i].id,"RuntimeFinalLeaf");
+        }
+    }
+    T_ASSERT(saw_runtime_expire_leaf); T_ASSERT(saw_runtime_final_leaf);
+    bool damage_class_default_ok=SC2_MapCombatEffectGraph("$CEffectDamage",&graph_a,&graph_count);
+    T_ASSERT(damage_class_default_ok);
+    bool persist_weapon_ok=SC2_MapWeaponCombat("RuntimePersistUntilDestroyedWeapon",&combat);
+    T_ASSERT(persist_weapon_ok);
+    bool saw_persistent_tick=false;
+    if (persist_weapon_ok && combat.effect_count) {
+        T_ASSERT(combat.effects[0].channeled);
+        T_ASSERT(combat.effects[0].persist_until_destroyed && combat.effects[0].persist_until_destroyed_present);
+        T_EQ(combat.effects[0].period_count,0);
+        T_EQ(combat.effects[0].periods_count,1);
+        T_FEQ(combat.effects[0].periods[0],0.1f,0.001f);
+        FOR_LOOP(i,combat.effects[0].link_count) if (combat.effects[0].links[i].role==SC2_COMBAT_LINK_PERIODIC) {
+            saw_persistent_tick=!strcmp(combat.effects[0].links[i].id,"RuntimeHit");
+            T_FEQ(combat.effects[0].links[i].time,0.1f,0.001f);
+        }
+    }
+    T_ASSERT(saw_persistent_tick);
+    bool damage_root_ok=SC2_MapWeaponCombat("RuntimeDamageRootWeapon",&combat);
+    T_ASSERT(damage_root_ok);
+    if (damage_root_ok && combat.effect_count) {
+        T_FEQ(combat.effects[0].damage.amount,6,0.001f);
+        T_ASSERT(combat.effects[0].damage.armor_reduction_present);
+        T_FEQ(combat.effects[0].damage.armor_reduction,1,0.001f);
+        T_ASSERT(combat.effects[0].damage.attribute_bonus_mask&(1u<<(SC2_TARGET_ARMORED-7)));
+        T_FEQ(combat.effects[0].damage.attribute_bonus[SC2_TARGET_ARMORED-7],4,0.001f);
+    }
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeNoArmorWeapon",&combat));
+    T_ASSERT(combat.effects[0].damage.catalog_resolved);
+    T_ASSERT(!combat.effects[0].damage.armor_reduction_present);
+    T_FEQ(combat.effects[0].damage.armor_reduction,0,0.001f);
+    bool damage_layer_ok=SC2_MapWeaponCombat("RuntimeDamageWeapon",&combat);
+    T_ASSERT(damage_layer_ok);
+    if (damage_layer_ok && combat.effect_count) {
+        T_EQ(combat.effect_count,1);
+        T_FEQ(combat.effects[0].damage.amount,8,0.001f);
+        T_ASSERT(combat.effects[0].damage.armor_reduction_present);
+        T_FEQ(combat.effects[0].damage.armor_reduction,0.334f,0.001f);
+        T_ASSERT(combat.effects[0].damage.attribute_bonus_mask&(1u<<(SC2_TARGET_ARMORED-7)));
+        T_ASSERT(combat.effects[0].damage.attribute_bonus_mask&(1u<<(SC2_TARGET_LIGHT-7)));
+        T_FEQ(combat.effects[0].damage.attribute_bonus[SC2_TARGET_ARMORED-7],4,0.001f);
+        T_FEQ(combat.effects[0].damage.attribute_bonus[SC2_TARGET_LIGHT-7],2,0.001f);
+    }
+    bool damage_zero_ok=SC2_MapWeaponCombat("RuntimeDamageZeroWeapon",&combat);
+    T_ASSERT(damage_zero_ok);
+    if (damage_zero_ok && combat.effect_count) {
+        T_ASSERT(combat.effects[0].damage.armor_reduction_present);
+        T_FEQ(combat.effects[0].damage.armor_reduction,0,0.001f);
+        T_ASSERT(combat.effects[0].damage.attribute_bonus_mask&(1u<<(SC2_TARGET_ARMORED-7)));
+        T_FEQ(combat.effects[0].damage.attribute_bonus[SC2_TARGET_ARMORED-7],0,0.001f);
+        T_FEQ(combat.effects[0].damage.attribute_bonus[SC2_TARGET_LIGHT-7],2,0.001f);
+    }
     T_ASSERT(SC2_MapWeaponCombat("RuntimeTimedBurstWeapon",&combat));
     T_EQ(combat.effects[0].period_count,2); T_EQ(combat.effects[0].periods_count,2);
     T_FEQ(combat.effects[0].initial_delay,0.1f,0.001f); T_FEQ(combat.effects[0].periods[0],0.2f,0.001f); T_FEQ(combat.effects[0].periods[1],0.3f,0.001f);
@@ -1612,10 +1803,19 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(equal_root!=NULL); if (equal_root) T_EQ(equal_root->compare,SC2_TECH_COMPARE_EQ);
     T_STREQ(SC2_MapAbilityClass("RuntimeAttackAbility"),"CAbilAttack");
     T_STREQ(SC2_MapAbilityClass("RuntimeAlternateAttack"),"CAbilAttack");
+    T_ASSERT(SC2_MapUnitTypeAliasMatches("RuntimeSelectAliasChild","RuntimeSelectAliasTarget"));
+    T_ASSERT(!SC2_MapUnitTypeAliasMatches("RuntimeSelectAliasChild","RuntimeUnrelatedAlias"));
+    T_ASSERT(SC2_MapUnitTypeAliasMatches("RuntimeAliasChangeling","Changeling"));
     sc2AbilityBehavior_t behavior_ability={0};
     T_ASSERT(SC2_MapAbilityBehavior("RuntimeToggleAbility",&behavior_ability));
     T_ASSERT(behavior_ability.toggle_present && behavior_ability.toggle);
     T_EQ(behavior_ability.behavior_count,1); T_STREQ(behavior_ability.behaviors[0],"RuntimePassiveBehavior");
+    T_FEQ(behavior_ability.energy_cost,25,0.001f); T_ASSERT(behavior_ability.energy_cost_present);
+    T_EQ(behavior_ability.on_requirement_count,1); T_STREQ(behavior_ability.on_requirements[0],"RuntimeAbilityRequirement");
+    T_EQ(behavior_ability.off_requirement_count,0);
+    sc2UnitBehaviorRuntime_t const *cloak_behavior=SC2_MapBehaviorRuntime("RuntimeCloakDrain");
+    T_ASSERT(cloak_behavior!=NULL);
+    if (cloak_behavior) { T_ASSERT(cloak_behavior->state_flags&SC2_BEHAVIOR_STATE_CLOAK); T_ASSERT(cloak_behavior->energy_rate_present); T_FEQ(cloak_behavior->energy_rate,-1.25f,0.001f); }
     T_STREQ(magazine.ability,"RuntimeHangar"); T_STREQ(magazine.ammo_unit,"RuntimeAmmo");
     T_EQ(magazine.count_start,3); T_EQ(magazine.count_max,8); T_FEQ(magazine.build_time,7.5f,0.001f); T_ASSERT(magazine.external);
     T_ASSERT(magazine.auto_build); T_ASSERT(!magazine.auto_build_on); T_EQ(magazine.flags_present,15);
@@ -1641,18 +1841,100 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_STREQ(behavior.link,"RuntimeAttackBehavior"); T_STREQ(behavior.periodic_effect,"RuntimeHit");
     T_STREQ(behavior.final_effect,"RuntimeFilteredHit"); T_FEQ(behavior.period,0.5f,0.001f); T_FEQ(behavior.duration,4,0.001f); T_ASSERT(behavior.hidden);
     T_EQ(behavior.validator_count,1); T_STREQ(behavior.validators[0],"RuntimeBehaviorValidator");
+    T_EQ(behavior.validator_phase[0],SC2_BEHAVIOR_VALIDATOR_ACTIVE);
     T_ASSERT(behavior.validators_supported); T_EQ(behavior.predicates[0].kind,SC2_COMBAT_PREDICATE_FILTERS); T_EQ(behavior.predicates[0].scope,SC2_COMBAT_SCOPE_TARGET);
     T_EQ(behavior.requirement_count,1); T_STREQ(behavior.requirements[0],"RuntimeBehaviorRequirement");
     sc2UnitBehaviorRuntime_t const *passive=SC2_MapBehaviorRuntime("RuntimePassiveBehavior");
-    T_ASSERT(passive!=NULL); if (passive) T_EQ(passive->state_flags,SC2_BEHAVIOR_STATE_PASSIVE);
+    T_ASSERT(passive!=NULL); if (passive) { T_EQ(passive->state_flags,SC2_BEHAVIOR_STATE_PASSIVE); T_ASSERT(passive->max_stack_count_present); T_EQ(passive->max_stack_count,1); }
+    sc2UnitBehaviorRuntime_t const *stack_base=SC2_MapBehaviorRuntime("RuntimeStackBase");
+    T_ASSERT(stack_base!=NULL); if (stack_base) { T_ASSERT(stack_base->max_stack_count_present); T_EQ(stack_base->max_stack_count,2); }
+    sc2UnitBehaviorRuntime_t const *stacked=SC2_MapBehaviorRuntime("RuntimeStackedBehavior");
+    T_ASSERT(stacked!=NULL); if (stacked) { T_ASSERT(stacked->max_stack_count_present); T_EQ(stacked->max_stack_count,3); }
     sc2UnitBehaviorRuntime_t const *self_filtered=SC2_MapBehaviorRuntime("RuntimeSelfFilteredBehavior");
     T_ASSERT(self_filtered!=NULL); if (self_filtered) { T_EQ(self_filtered->state_flags,SC2_BEHAVIOR_STATE_PASSIVE); T_ASSERT(self_filtered->validators_supported); T_EQ(self_filtered->predicates[0].required&(UINT64_C(1)<<SC2_TARGET_PASSIVE),UINT64_C(1)<<SC2_TARGET_PASSIVE); }
+    sc2UnitBehaviorRuntime_t const *phased=SC2_MapBehaviorRuntime("RuntimePhasedBehavior");
+    T_ASSERT(phased!=NULL); if (phased) {
+        T_EQ(phased->validator_count,3);
+        T_EQ(phased->validator_phase[0],SC2_BEHAVIOR_VALIDATOR_ACTIVE); T_STREQ(phased->validators[0],"RuntimeBehaviorValidator");
+        T_EQ(phased->validator_phase[1],SC2_BEHAVIOR_VALIDATOR_APPLY); T_STREQ(phased->validators[1],"RuntimeRequirementValidator");
+        T_EQ(phased->validator_phase[2],SC2_BEHAVIOR_VALIDATOR_REMOVE); T_STREQ(phased->validators[2],"RuntimeHasPassive");
+        T_STREQ(phased->final_effect,"RuntimeSelfKill"); T_ASSERT(phased->validators_supported);
+    }
+    sc2UnitBehaviorRuntime_t const *disable_gate=SC2_MapBehaviorRuntime("RuntimeDisableGate");
+    T_ASSERT(disable_gate!=NULL); if (disable_gate) {
+        T_ASSERT(disable_gate->validators_supported);
+        bool saw_disable=false;
+        FOR_LOOP(i,disable_gate->validator_count) if (disable_gate->validator_phase[i]==SC2_BEHAVIOR_VALIDATOR_DISABLE) {
+            saw_disable=true;
+            uint8_t predicate_index=disable_gate->validator_predicate_index[i];
+            T_ASSERT(predicate_index<disable_gate->predicate_count);
+            if (predicate_index<disable_gate->predicate_count) {
+                sc2CombatPredicate_t const *predicate=&disable_gate->predicates[predicate_index];
+                T_EQ(predicate->kind,SC2_COMBAT_PREDICATE_VITAL);
+                T_EQ(predicate->compare,SC2_COMPARE_LT);
+                T_STREQ(predicate->reference,"Life");
+                T_EQ(predicate->vital_value_type,SC2_COMBAT_VITAL_VALUE_FRACTION);
+                T_FEQ(predicate->value,0.333f,0.001f);
+            }
+        }
+        T_ASSERT(saw_disable);
+    }
+    sc2UnitBehaviorRuntime_t const *disable_observed=SC2_MapBehaviorRuntime("RuntimeDisableObservedGate");
+    T_ASSERT(disable_observed!=NULL); if (disable_observed) {
+        T_STREQ(disable_observed->periodic_effect,"RuntimeFinalLeaf");
+        T_ASSERT(disable_observed->validators_supported);
+        T_EQ(disable_observed->validator_count,1);
+        T_EQ(disable_observed->validator_phase[0],SC2_BEHAVIOR_VALIDATOR_DISABLE);
+    }
+    sc2UnitBehaviorRuntime_t const *remove_final=SC2_MapBehaviorRuntime("RuntimeRemoveFinalBehavior");
+    T_ASSERT(remove_final!=NULL); if (remove_final) T_STREQ(remove_final->final_effect,"RuntimeSelfKill");
     T_ASSERT(SC2_MapWeaponFields("RuntimePassiveFilterWeapon",&wp));
     T_ASSERT(wp.target_excluded&(UINT64_C(1)<<SC2_TARGET_PASSIVE));
+    T_ASSERT(SC2_MapWeaponFields("RuntimeCatalogMarkerBase",&wp));
+    T_ASSERT(wp.marker_present && wp.marker_link_present); T_STREQ(wp.marker_link,"Weapon/RuntimeCatalogMarker");
+    T_ASSERT(wp.marker_match_mask&SC2_COMBAT_MARKER_MATCH_ID); T_ASSERT(wp.marker_match_flags&SC2_COMBAT_MARKER_MATCH_ID);
+    T_ASSERT(wp.marker_match_mask&SC2_COMBAT_MARKER_MATCH_LINK); T_ASSERT(wp.marker_match_flags&SC2_COMBAT_MARKER_MATCH_LINK);
+    T_ASSERT(SC2_MapWeaponFields("RuntimeCatalogMarkerOverride",&wp));
+    T_ASSERT(wp.marker_present && wp.marker_link_present); T_STREQ(wp.marker_link,"Weapon/RuntimeCatalogMarkerOverride");
+    T_ASSERT(wp.marker_match_mask&SC2_COMBAT_MARKER_MATCH_ID); T_ASSERT(!(wp.marker_match_flags&SC2_COMBAT_MARKER_MATCH_ID));
+    T_ASSERT(wp.marker_match_flags&SC2_COMBAT_MARKER_MATCH_LINK);
+    T_ASSERT(!SC2_MapWeaponFields("RuntimeCatalogMarkerInvalid",&wp));
     T_ASSERT(SC2_MapWeaponFields("RuntimeRequiresPassiveWeapon",&wp));
     T_ASSERT(wp.target_required&(UINT64_C(1)<<SC2_TARGET_PASSIVE));
     T_ASSERT(SC2_MapWeaponCombat("RuntimeSelfKillWeapon",&combat));
     T_EQ(combat.effects[0].impact_location,SC2_COMBAT_LOCATION_SOURCE_UNIT); T_ASSERT(combat.effects[0].damage.kill); T_ASSERT(combat.effects[0].damage.no_kill_credit);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeNoMarkersWeapon",&combat));
+    T_EQ(combat.effect_count,1); T_EQ(combat.effects[0].predicate_count,1);
+    T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_MARKER_COUNT);
+    T_EQ(combat.effects[0].predicates[0].compare,SC2_COMPARE_EQ);
+    T_FEQ(combat.effects[0].predicates[0].value,0,0.001f);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeCanSpendEnergyWeapon",&combat));
+    T_EQ(combat.effects[0].predicate_count,1);
+    T_EQ(combat.effects[0].predicates[0].kind,SC2_COMBAT_PREDICATE_BEHAVIOR_STATE);
+    T_STREQ(combat.effects[0].predicates[0].reference,"SuppressEnergy");
+    T_ASSERT(combat.effects[0].predicates[0].find_present); T_ASSERT(!combat.effects[0].predicates[0].find);
+    sc2UnitBehaviorRuntime_t const *suppressed=SC2_MapBehaviorRuntime("RuntimeSuppressEnergyBehavior");
+    T_ASSERT(suppressed!=NULL); if (suppressed) T_ASSERT(suppressed->state_flags&SC2_BEHAVIOR_STATE_SUPPRESS_ENERGY);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeWeaponRangeWeapon",&combat));
+    int range_predicate=combat.effects[0].effect_predicate_index;
+    T_ASSERT(range_predicate>=0 && range_predicate<combat.effects[0].predicate_count);
+    if (range_predicate>=0 && range_predicate<combat.effects[0].predicate_count) {
+        T_EQ(combat.effects[0].predicates[range_predicate].kind,SC2_COMBAT_PREDICATE_WEAPON_RANGE);
+        T_EQ(combat.effects[0].predicates[range_predicate].scope,SC2_COMBAT_SCOPE_SOURCE);
+        T_EQ(combat.effects[0].predicates[range_predicate].other_scope,SC2_COMBAT_SCOPE_TARGET);
+    }
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeDestroyPersistentWeapon",&combat));
+    T_EQ(combat.effects[0].kind,SC2_COMBAT_DESTROY_PERSISTENT);
+    T_STREQ(combat.effects[0].destroy_effect,"RuntimeTemplate");
+    T_EQ(combat.effects[0].destroy_count,1u); T_EQ(combat.effects[0].destroy_owner_scope,SC2_COMBAT_SCOPE_SOURCE);
+    T_EQ(combat.effects[0].destroy_location,SC2_COMBAT_LOCATION_SOURCE_POINT);
+    T_ASSERT(SC2_MapWeaponCombat("RuntimePartialAreaOverlayWeapon",&combat));
+    bool partial_area=false;
+    FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimePartialAreaOverlay"))
+        FOR_LOOP(j,combat.effects[i].link_count) if (combat.effects[i].links[j].role==SC2_COMBAT_LINK_AREA) {
+            partial_area=true; T_STREQ(combat.effects[i].links[j].id,"RuntimeHit"); T_FEQ(combat.effects[i].links[j].radius,0.5f,0.001f);
+        }
+    T_ASSERT(partial_area);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeReleaseMagazineWeapon",&combat));
     T_EQ(combat.effects[0].kind,SC2_COMBAT_RELEASE_MAGAZINE); T_EQ(combat.effects[0].behavior_scope,SC2_COMBAT_SCOPE_SOURCE);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeDefaultRemoveWeapon",&combat));
@@ -1669,10 +1951,16 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(!SC2_MapWeaponDefinitionExists("RuntimeNoSuchWeapon"));
     T_STREQ(SC2_MapCatalogProfile(),"liberty");
     T_STREQ(SC2_MapCatalogRoot(0),"Mods/Core.SC2Mod/Base.SC2Data");
+    T_STREQ(SC2_MapCatalogRoot(1),"Mods/Liberty.SC2Mod/Base.SC2Data");
+    T_STREQ(SC2_MapCatalogRoot(2),"Mods/LibertyMulti.SC2Mod/Base.SC2Data");
+    T_STREQ(SC2_MapCatalogRoot(3),"Campaigns/LibertyStory.SC2Campaign/Base.SC2Data");
     sc2MapHost_t profile_host={.cvar_string=test_catalog_profile_after_load}; SC2_MapSetHost(&profile_host);
     T_STREQ(SC2_MapCatalogProfile(),"liberty");
     T_STREQ(SC2_MapCatalogRoot(4),"Campaigns/Liberty.SC2Campaign/Base.SC2Data");
+    T_ASSERT(SC2_MapCatalogRoot(5)==NULL);
     SC2_MapShutdown();
+    float empty_damage_minimum=0;
+    T_ASSERT(SC2_MapDamageMinimum(&empty_damage_minimum)); T_FEQ(empty_damage_minimum,0.5f,0.001f);
 }
 
 TEST(sc2_map, cliff_level_lookup_uses_authored_layer) {

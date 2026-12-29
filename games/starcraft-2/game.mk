@@ -177,13 +177,69 @@ test-sc2-retail-weapons: $(SC2_TEST_BINARY) $(BIN_DIR)/mpqtool$(EXE_EXT) sc2-ret
 	catalog_dir="$$catalog_tmp/output"; \
 	trap 'rm -r "$$catalog_tmp"' EXIT HUP INT TERM; \
 	python3 -B tools/sc2_tech_tree_audit.py -data "$(SC2_ROSTER_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" --liberty-only --out-dir "$$catalog_dir"; \
-	SC2_RETAIL_CATALOG_PROFILE="$(SC2_RETAIL_CATALOG_PROFILE)" SC2_RETAIL_REQUIRE_FULL_INVENTORY=1 SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_RETAIL_BUILDING_MANIFEST="$$catalog_dir/liberty-engine-building-roster.txt" SC2_RETAIL_WEAPON_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/weapons.tsv)" SC2_RETAIL_WEAPON_SUMMARY_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/summary.tsv)" SC2_RETAIL_GATE_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/gate-activation.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile "$(SC2_RETAIL_CATALOG_PROFILE)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_weapons.*'
+	SC2_RETAIL_CATALOG_PROFILE="$(SC2_RETAIL_CATALOG_PROFILE)" SC2_RETAIL_REQUIRE_FULL_INVENTORY=1 SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_RETAIL_BUILDING_MANIFEST="$$catalog_dir/liberty-engine-building-roster.txt" SC2_RETAIL_WEAPON_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/weapons.tsv)" SC2_RETAIL_WEAPON_SUMMARY_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/summary.tsv)" SC2_RETAIL_GATE_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/gate-activation.tsv)" SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/liberty-acceptance.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile "$(SC2_RETAIL_CATALOG_PROFILE)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_weapons.*'
 	@python3 -B tools/sc2_retail_combat_report_check.py "$(SC2_RETAIL_BASELINE_WEAPONS)" "$(SC2_COMBAT_REPORT_DIR)/weapons.tsv"
 
 .PHONY: test-sc2-retail-magazines
 test-sc2-retail-magazines: $(SC2_TEST_BINARY) install-share
 	@test "$(SC2_RETAIL_CATALOG_PROFILE)" = liberty || { echo "this magazine probe covers Liberty; use SC2_RETAIL_CATALOG_PROFILE=liberty" >&2; exit 2; }
-	@SC2_RETAIL_CATALOG_PROFILE="$(SC2_RETAIL_CATALOG_PROFILE)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile "$(SC2_RETAIL_CATALOG_PROFILE)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_magazines.*'
+	@mkdir -p "$(SC2_COMBAT_739_DIR)"
+	@SC2_RETAIL_CATALOG_PROFILE="$(SC2_RETAIL_CATALOG_PROFILE)" SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$(abspath $(SC2_COMBAT_739_DIR)/magazine-acceptance.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile "$(SC2_RETAIL_CATALOG_PROFILE)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_magazines.*'
+
+SC2_COMBAT_739_DIR ?= build/reports/sc2-retail-98310/combat-739
+SC2_COMBAT_739_PROFILE_DATA ?= $(SC2_ROSTER_DATA)
+SC2_COMBAT_739_CLIF ?= $(SC2_COMBAT_739_DIR)/terrain/zchar01.t3SyncCliffLevel
+SC2_COMBAT_739_PROVENANCE ?= $(SC2_COMBAT_739_DIR)/infested-terran-provenance-final.json
+SC2_COMBAT_739_PROVENANCE_XML ?=
+SC2_COMBAT_739_PROVENANCE_SCRIPTS ?=
+SC2_COMBAT_739_PROVENANCE_PROFILE_ROOT ?= $(SC2_COMBAT_739_PROFILE_DATA)
+.PHONY: test-sc2-retail-combat-739-profiles
+test-sc2-retail-combat-739-profiles: $(SC2_TEST_BINARY) $(BIN_DIR)/mpqtool$(EXE_EXT) install-share
+	@mkdir -p "$(SC2_COMBAT_739_DIR)/supplemental/manifests"
+	@set +e; status=0; for profile in swarm void; do \
+	  roster="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/manifests/$$profile-roster.txt"; \
+	  buildings="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/manifests/$$profile-buildings.txt"; \
+	  report="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/$$profile-weapons.tsv"; \
+	  summary="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/$$profile-summary.tsv"; \
+	  gate="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/$$profile-gate.tsv"; \
+	  acceptance="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/$$profile-acceptance.tsv"; \
+	  python3 -B tools/sc2_retail_combat_739_profile_manifest.py -data "$(SC2_COMBAT_739_PROFILE_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" --profile "$$profile" --roster-out "$$roster" --buildings-out "$$buildings" || { status=1; continue; }; \
+	  SC2_RETAIL_CATALOG_PROFILE="$$profile" SC2_RETAIL_REQUIRE_FULL_INVENTORY=1 SC2_RETAIL_ROSTER_MANIFEST="$$roster" SC2_RETAIL_BUILDING_MANIFEST="$$buildings" SC2_RETAIL_WEAPON_REPORT_PATH="$$report" SC2_RETAIL_WEAPON_SUMMARY_PATH="$$summary" SC2_RETAIL_GATE_REPORT_PATH="$$gate" SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$$acceptance" $(SC2_TEST_BINARY) -data "$(SC2_COMBAT_739_PROFILE_DATA)" +set sc2_catalog_profile "$$profile" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test sc2_retail_combat_739.acceptance_census_records_all_slots_and_known_results; test_status=$$?; \
+	  if [ $$test_status -ne 0 ]; then status=1; fi; \
+	  lurker="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/$$profile-lurker-acceptance.tsv"; \
+	  SC2_RETAIL_CLIF_PATH="$(abspath $(SC2_COMBAT_739_CLIF))" SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$$lurker" $(SC2_TEST_BINARY) -data "$(SC2_COMBAT_739_PROFILE_DATA)" +set sc2_catalog_profile "$$profile" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test sc2_retail_combat_739.retail_lurker_cliff_gate_uses_casc_terrain_samples; \
+	  if [ $$? -ne 0 ]; then status=1; fi; \
+	  if [ "$$profile" = void ]; then colossus="$(abspath $(SC2_COMBAT_739_DIR))/supplemental/void-colossus-acceptance.tsv"; \
+	    SC2_RETAIL_CATALOG_PROFILE=void SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$$colossus" $(SC2_TEST_BINARY) -data "$(SC2_COMBAT_739_PROFILE_DATA)" +set sc2_catalog_profile void +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test sc2_retail_combat_739.void_colossus_thermal_lances_hits_primary_and_area_secondary; \
+	    if [ $$? -ne 0 ]; then status=1; fi; \
+	  fi; \
+	done; exit $$status
+
+.PHONY: test-sc2-retail-combat-739
+test-sc2-retail-combat-739: $(SC2_TEST_BINARY) $(BIN_DIR)/mpqtool$(EXE_EXT) install-share test-sc2-retail-report-check test-sc2-retail-combat-739-check
+	@mkdir -p "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census"; \
+	catalog_tmp=$$(mktemp -d "$(SC2_COMBAT_739_DIR)/.liberty-catalog.XXXXXX") || exit 1; \
+	trap 'rm -rf "$$catalog_tmp"' EXIT; \
+	set +e; status=0; \
+	rm -f "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/weapons.tsv" "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/summary.tsv" "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/gate-activation.tsv" "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/liberty-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/liberty-lurker-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/magazine-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/effects-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/swarm-weapons.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/swarm-summary.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/swarm-gate.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/swarm-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/swarm-lurker-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-weapons.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-summary.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-gate.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-lurker-acceptance.tsv" "$(SC2_COMBAT_739_DIR)/supplemental/void-colossus-acceptance.tsv"; \
+	if [ -n "$(SC2_COMBAT_739_PROVENANCE_XML)" ]; then \
+	  if [ -z "$(SC2_COMBAT_739_PROVENANCE_SCRIPTS)" ] || [ -z "$(SC2_COMBAT_739_PROVENANCE_PROFILE_ROOT)" ]; then \
+	    echo "provenance regeneration requires SC2_COMBAT_739_PROVENANCE_SCRIPTS and SC2_COMBAT_739_PROVENANCE_PROFILE_ROOT" >&2; status=1; \
+	  else python3 -B tools/sc2_retail_combat_739_provenance.py --xml-root "$(SC2_COMBAT_739_PROVENANCE_XML)" --scripts-root "$(SC2_COMBAT_739_PROVENANCE_SCRIPTS)" --profile-root "$(SC2_COMBAT_739_PROVENANCE_PROFILE_ROOT)" --source-version 5.0.17.98310 --out "$(SC2_COMBAT_739_PROVENANCE)" || status=1; fi; \
+	fi; \
+	$(MAKE) sc2-retail-roster-manifest SC2_ROSTER_DATA="$(SC2_ROSTER_DATA)" TESTS_DIR="$(SC2_COMBAT_739_DIR)/manifests" || status=1; \
+	python3 -B tools/sc2_tech_tree_audit.py -data "$(SC2_ROSTER_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" --liberty-only --out-dir "$$catalog_tmp/output" || status=1; \
+	if [ -f "$(SC2_COMBAT_739_CLIF)" ]; then SC2_RETAIL_CATALOG_PROFILE=liberty SC2_RETAIL_CLIF_PATH="$(abspath $(SC2_COMBAT_739_CLIF))" SC2_RETAIL_REQUIRE_FULL_INVENTORY=1 SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_COMBAT_739_DIR)/manifests/sc2-retail-roster-runtime.txt)" SC2_RETAIL_BUILDING_MANIFEST="$$catalog_tmp/output/liberty-engine-building-roster.txt" SC2_RETAIL_WEAPON_REPORT_PATH="$(abspath $(SC2_COMBAT_739_DIR)/liberty-acceptance-census/weapons.tsv)" SC2_RETAIL_WEAPON_SUMMARY_PATH="$(abspath $(SC2_COMBAT_739_DIR)/liberty-acceptance-census/summary.tsv)" SC2_RETAIL_GATE_REPORT_PATH="$(abspath $(SC2_COMBAT_739_DIR)/liberty-acceptance-census/gate-activation.tsv)" SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$(abspath $(SC2_COMBAT_739_DIR)/liberty-acceptance-census/liberty-acceptance.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile liberty +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_combat_739.*' || status=1; else echo "missing ZChar01 CLIF at $(SC2_COMBAT_739_CLIF); extract it from the supplied retail CASC data" >&2; status=1; fi; \
+	$(MAKE) test-sc2-retail-magazines SC2_ROSTER_DATA="$(SC2_ROSTER_DATA)" SC2_COMBAT_739_DIR="$(SC2_COMBAT_739_DIR)" || status=1; \
+	SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH="$(abspath games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv)" SC2_RETAIL_ACCEPTANCE_REPORT_PATH="$(abspath $(SC2_COMBAT_739_DIR)/effects-acceptance.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +set sc2_catalog_profile liberty +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_unit_actions.retail_effects_*' || status=1; \
+	$(MAKE) test-sc2-retail-combat-739-profiles SC2_COMBAT_739_PROFILE_DATA="$(SC2_COMBAT_739_PROFILE_DATA)" SC2_COMBAT_739_DIR="$(SC2_COMBAT_739_DIR)" || status=1; \
+	if [ ! -f "$(SC2_COMBAT_739_PROVENANCE)" ]; then echo "missing CASC provenance JSON at $(SC2_COMBAT_739_PROVENANCE); set SC2_COMBAT_739_PROVENANCE_XML and SC2_COMBAT_739_PROVENANCE_SCRIPTS (profile root defaults to SC2_COMBAT_739_PROFILE_DATA)" >&2; status=1; fi; \
+	python3 -B tools/sc2_retail_combat_739_check.py --baseline "$(SC2_RETAIL_BASELINE_WEAPONS)" --raw-baseline "games/starcraft-2/game/tests/fixtures/sc2-retail-739-raw-baseline.tsv" --current "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/weapons.tsv" --expected "games/starcraft-2/game/tests/fixtures/sc2-retail-739-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/liberty-acceptance-census/liberty-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/magazine-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/effects-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/supplemental/swarm-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/supplemental/swarm-lurker-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/supplemental/void-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/supplemental/void-lurker-acceptance.tsv" --evidence "$(SC2_COMBAT_739_DIR)/supplemental/void-colossus-acceptance.tsv" --provenance "$(SC2_COMBAT_739_PROVENANCE)" || status=1; \
+	exit $$status
+
+.PHONY: test-sc2-retail-combat-739-check
+test-sc2-retail-combat-739-check:
+	python3 -B tools/test_sc2_retail_combat_739_check.py
 
 # Optional real campaign MapInit coverage; requires retail Galaxy libraries and TRaynor01.
 SC2_CAMPAIGN_DATA ?= data/StarCraft2

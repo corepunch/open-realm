@@ -2,7 +2,7 @@
 <Catalog>
     <CAbilAttack id="RuntimeAttackAbility"/>
     <CAbilAttack id="RuntimeAlternateAttack"/>
-    <CAbilBehavior id="RuntimeToggleAbility"><CmdButtonArray index="On" DefaultButtonFace="EnableBuildingAttack"/><CmdButtonArray index="Off" DefaultButtonFace="DisableBuildingAttack"/><Flags index="Toggle" value="1"/><BehaviorArray value="RuntimePassiveBehavior"/></CAbilBehavior>
+    <CAbilBehavior id="RuntimeToggleAbility"><CmdButtonArray index="On" DefaultButtonFace="EnableBuildingAttack" Requirements="RuntimeAbilityRequirement"/><CmdButtonArray index="Off" DefaultButtonFace="DisableBuildingAttack"/><Cost><Vital index="Energy" value="25"/></Cost><Flags index="Toggle" value="1"/><BehaviorArray value="RuntimePassiveBehavior"/></CAbilBehavior>
     <CAbilArmMagazine id="RuntimeHangar"><InfoArray index="Ammo1" Time="7.5" CountStart="3" Unit="RuntimeAmmo" Manage="Recall"><Button Requirements="RuntimeMagazineRequirement"/><Flags index="External" value="1"/><Flags index="AutoBuild" value="1"/><Flags index="AutoBuildOn" value="0"/><EffectArray index="Death" value="RuntimeHit"/><EffectArray index="Release" value="RuntimeFilteredHit"/><Charge Link="RuntimeMagazineWeapon" Location="Unit"/><LeashRetarget value="1"/></InfoArray></CAbilArmMagazine>
     <CAbilArmMagazine id="RuntimeNoCapHangar"><InfoArray index="Ammo1" Time="7.5" CountStart="2" Unit="RuntimeChild"><Button Requirements="RuntimeMagazineNoCapRequirement"/></InfoArray></CAbilArmMagazine>
     <CAbilTrain default="1"><InfoArray index="Train1"/><InfoArray index="Train2"/><CmdButtonArray index="Execute"/></CAbilTrain>

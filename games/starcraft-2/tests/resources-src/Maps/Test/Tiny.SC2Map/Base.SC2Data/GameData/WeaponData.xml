@@ -26,9 +26,11 @@
     <CWeaponLegacy id="PartialWeapon" parent="CrucioShockCannon"><Effect value="PartialBands"/></CWeaponLegacy>
     <CWeaponLegacy id="ZeroPeriodWeapon"><Period value="0"/><Effect value="##id##"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeBurstWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Hidden"/><Effect value="RuntimeBurst"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeOffsetBurstWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeOffsetBurst"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeMissileWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeUtilityWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeUtilityLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeGeneratedAmmoWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeGeneratedAmmoLaunch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeFinishOnlyWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeFinishOnlyLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeExplicitMissingAmmoWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeExplicitMissingAmmoLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTemplateFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Air,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeTemplateFilterLaunch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTemplateFilterAirWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Air;Ground,Missile,Stasis,Dead,Hidden,Invulnerable"/><Effect value="RuntimeTemplateFilterLaunch"/></CWeaponLegacy>
@@ -38,6 +40,15 @@
     <CWeaponLegacy id="RuntimeSwitchWeapon"><Period value="1"/><Range value="5"/><MinimumRange value="0.5"/><Options index="ContinuousScan" value="1"/><Options index="RequireEnabledAttackAbil" value="1"/><Effect value="RuntimeSwitch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeAreaWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeEnumArea"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeExpiryWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeExpirePersistent"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageRootWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageRoot"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageLayer1"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageZeroWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageLayer2"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageRemovedWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageRemoved"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeNoArmorWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeNoArmorDamage"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageInvalidAttributeWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageInvalidAttribute"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDamageInvalidReductionWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDamageInvalidReduction"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeFinalExpireWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeFinalExpirePersistent"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimePersistUntilDestroyedWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimePersistUntilDestroyed"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeMagazineWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeUseMagazine"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTimedBurstWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeTimedBurst"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeZeroInitialBurstWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeZeroInitialBurst"/></CWeaponLegacy>
@@ -50,13 +61,24 @@
     <CWeaponLegacy id="RuntimeRemoveBehaviorWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeRemoveBehavior"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeFallThroughWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeFallThroughSwitch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeCombinedWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCombinedSwitch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeAliasPredicateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeAliasPredicateSwitch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeNegatedPredicateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeNegatedPredicateSwitch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeBehaviorCountWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeBehaviorCountSwitch"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeTypedPredicateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeTypedPredicateSwitch"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeRangeEffectWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeRangeEffectSet"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimePassiveFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Passive"/><Effect value="RuntimeHit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeRequiresPassiveWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground,Passive"/><Effect value="RuntimeHit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeSelfKillWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeSelfKill"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeNoMarkersWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeNoMarkersDamage"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCanSpendEnergyWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCanSpendEnergyDamage"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeWeaponRangeWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeWeaponRangeDamage"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDestroyPersistentWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDestroyPersistent"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimePartialAreaOverlayWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimePartialAreaOverlay"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeApplyTemplateSlotWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Hidden"/><Effect value="RuntimeGeneratedFilterApply"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeAdditionalUnknownFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Hidden"/><Effect value="RuntimeAdditionalUnknownFilterApply"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeReusedTemplateFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground;Hidden"/><Effect value="RuntimeReusedTemplateFilterApply"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeReleaseMagazineWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeReleaseMagazine"/></CWeaponLegacy>
-    <CWeaponLegacy id="RuntimeDefaultRemoveWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeDefaultRemove"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeDefaultRemoveWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground"/><Effect value="RuntimeDefaultRemove"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeExplicitEmptyWeapon"><Period value="1"/><Range value="5"/><Effect value=""/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeContinuousWeapon"><Period value="0"/><Range value="8"/><Options index="ContinuousScan" value="1"/><Effect value="RuntimeHit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeMissileInterceptWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Missile"/><Effect value="RuntimeHit"/></CWeaponLegacy>
@@ -64,10 +86,16 @@
     <CWeaponLegacy id="RuntimeGeneratedFilterWeapon" parent="RuntimeGeneratedFilterBase"><TargetFilters value="Air,Passive"/><Effect value="RuntimeGeneratedFilterHit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeModifyUnitWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeModifyUnit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeNullifyTargetWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Missile"/><Effect value="RuntimeNullifyTarget"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeIdMarkerWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeIdMarker"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCatalogMarkerBase"><Period value="1"/><Range value="5"/><Marker Link="Weapon/RuntimeCatalogMarker"><MatchFlags index="Id" value="1"/><MatchFlags index="Link" value="1"/></Marker><Effect value="RuntimeHit"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCatalogMarkerOverride" parent="RuntimeCatalogMarkerBase"><Marker Link="Weapon/RuntimeCatalogMarkerOverride"><MatchFlags index="Id" value="0"/></Marker></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCatalogMarkerInvalid"><Period value="1"/><Range value="5"/><Marker Link="Weapon/RuntimeCatalogMarkerInvalid"><MatchFlags index="Unknown" value="1"/></Marker><Effect value="RuntimeHit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeConeAreaWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeConeArea"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeCliffGateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCliffGate"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeCliffDefaultGateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCliffDefaultGate"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeMissileActiveGateWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeMissileActiveGate"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeEnergyDrainWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeEnergyDrain"/></CWeaponLegacy>
+    <CWeaponLegacy id="RuntimeContextEnergyWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Missile"/><Effect value="RuntimeContextEnergy"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeCreateUnitWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeCreateUnit"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeEventMissileWeapon"><Period value="1"/><Range value="5"/><Effect value="RuntimeEventMissile"/></CWeaponLegacy>
     <CWeaponLegacy id="RuntimeUnrelatedFilterWeapon"><Period value="1"/><Range value="5"/><TargetFilters value="Ground"/><Effect value="RuntimeUnrelatedFilterHit"/></CWeaponLegacy>

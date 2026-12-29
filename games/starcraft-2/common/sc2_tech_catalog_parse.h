@@ -6,7 +6,7 @@ enum {
     SC2_ABIL_PEON_KILL_FINISH = 1u<<2, SC2_ABIL_KILL_ON_CANCEL = 1u<<3,
     SC2_ABIL_KILL_ON_FINISH = 1u<<4, SC2_ABIL_REFUND_MINERALS = 1u<<5,
     SC2_ABIL_REFUND_VESPENE = 1u<<6, SC2_ABIL_MORPH_UNIT = 1u<<7,
-    SC2_ABIL_ACTIVITY = 1u<<8, SC2_ABIL_QUEUE_SIZE = 1u<<9,
+    SC2_ABIL_ACTIVITY = 1u<<8, SC2_ABIL_QUEUE_SIZE = 1u<<9, SC2_ABIL_ENERGY_COST = 1u<<10,
     SC2_INFO_OUTPUTS = 1u<<0, SC2_INFO_UPGRADE = 1u<<1,
     SC2_INFO_DURATION = 1u<<2, SC2_INFO_MINERALS = 1u<<3,
     SC2_INFO_VESPENE = 1u<<4, SC2_INFO_BUTTON = 1u<<5,
@@ -579,6 +579,15 @@ static bool sc2_parse_ability_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                 }
             } else if (sc2_streqi((cstring_t)child->name,"QueueSize") && sc2_xml_attr(child,"value",value,sizeof(value))) {
                 ability->queue_capacity=(uint32_t)MAX(0,atoi(value)); ability->fields|=SC2_ABIL_QUEUE_SIZE;
+            } else if (sc2_streqi((cstring_t)child->name,"Cost")) {
+                for (xmlNode *cost=child->children;cost;cost=cost->next) {
+                    char vital[32];
+                    if (cost->type!=XML_ELEMENT_NODE || !sc2_streqi((cstring_t)cost->name,"Vital") ||
+                        !sc2_xml_attr(cost,"index",vital,sizeof(vital)) || strcmp(vital,"Energy") ||
+                        !sc2_xml_attr(cost,"value",value,sizeof(value))) continue;
+                    ability->energy_cost=strtof(value,NULL); ability->energy_cost_present=true;
+                    ability->fields|=SC2_ABIL_ENERGY_COST;
+                }
             } else if (sc2_streqi((cstring_t)child->name,"BehaviorArray") && sc2_xml_attr(child,"value",value,sizeof(value)) && *value) {
                 if (!sc2_catalog_ability_behavior_add(catalog,(uint32_t)(ability-catalog->abilities),value)) {
                     fprintf(stderr,"SC2 ability '%s': BehaviorArray catalog capacity exceeded\n",ability->id);

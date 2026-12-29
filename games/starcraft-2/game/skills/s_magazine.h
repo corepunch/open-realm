@@ -5,6 +5,7 @@
 
 void SC2_MagazineInit(edict_t *unit);
 void SC2_MagazineForget(edict_t *unit);
+void SC2_MagazineReset(void);
 void SC2_MagazineTick(void);
 uint32_t SC2_MagazineLoaded(edict_t const *unit,uint32_t magazine_index);
 /* Returns UINT32_MAX when ammo_type is not one of this unit's magazines. */

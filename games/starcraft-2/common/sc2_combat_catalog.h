@@ -2,6 +2,19 @@
  * Included by sc2_map.c; unknown graphs/validators fail rather than inventing damage. */
 static int sc2_catalog_target_bit(cstring_t name);
 static bool sc2_damage_filter(cstring_t text, sc2DamageEffect_t *damage);
+static bool sc2_combat_xml_attr_text(xmlNode *node,cstring_t name,char *out,size_t size) {
+    xmlChar *text=xmlGetProp(node,(xmlChar const *)name);
+    if (!text) return false;
+    snprintf(out,size,"%s",(cstring_t)text); xmlFree(text); return true;
+}
+static sc2CatalogValidator_t const *sc2_find_validator(cstring_t id);
+#define SC2_COMBAT_LINK_ARRAY_APPEND 0x80u
+#define SC2_COMBAT_LINK_ARRAY_REMOVED 0x40u
+#define SC2_COMBAT_LINK_ARRAY_PATCH 0x20u
+enum { SC2_COMBAT_LINK_TEMPLATE_FILTER=2u };
+enum { SC2_COMBAT_AREA_RADIUS_PRESENT=1u, SC2_COMBAT_AREA_ARC_PRESENT=2u, SC2_COMBAT_AREA_MAX_COUNT_PRESENT=4u };
+static bool sc2_combat_add_link(sc2CombatEffect_t *effect,cstring_t id,uint8_t role,uint32_t at);
+static bool sc2_compile_predicate_graph(cstring_t id,sc2CombatPredicate_t *predicates,uint8_t *count,uint8_t *result);
 static int sc2_effect_index(xmlNode *node, uint32_t *next, uint32_t capacity) {
     char index[16];
     int at;
@@ -11,9 +24,57 @@ static int sc2_effect_index(xmlNode *node, uint32_t *next, uint32_t capacity) {
     } else at=(int)(*next)++;
     return at>=0 && (uint32_t)at<capacity ? at : -1;
 }
+static uint32_t sc2_mask_next_index(uint32_t mask) {
+    uint32_t next=0;
+    for (uint32_t i=0;i<32;i++) if (mask&(1u<<i)) next=i+1;
+    return next;
+}
+static uint32_t sc2_combat_next_link_index(sc2CombatEffect_t const *effect,uint8_t role) {
+    uint32_t next=0;
+    FOR_LOOP(i,effect->link_count) if (effect->links[i].role==role && (uint32_t)effect->links[i].index>=next)
+        next=(uint32_t)effect->links[i].index+1;
+    return next;
+}
+static sc2CombatEffectLink_t *sc2_combat_find_link(sc2CombatEffect_t *effect,uint8_t role,uint32_t at) {
+    FOR_LOOP(i,effect->link_count) if (effect->links[i].role==role && effect->links[i].index==at) return &effect->links[i];
+    return NULL;
+}
+static bool sc2_combat_remove_link_at(sc2CombatEffect_t *effect,uint8_t role,uint32_t at) {
+    if (at>=SC2_DAMAGE_EFFECTS) return false;
+    sc2CombatEffectLink_t *link=sc2_combat_find_link(effect,role,at);
+    if (!link) {
+        if (effect->link_count>=SC2_DAMAGE_EFFECTS) return false;
+        link=&effect->links[effect->link_count++]; memset(link,0,sizeof(*link));
+        link->role=role; link->index=(uint8_t)at;
+    }
+    link->id[0]=0; link->flags=SC2_COMBAT_LINK_ARRAY_REMOVED;
+    return true;
+}
+static bool sc2_combat_array_link(sc2CombatEffect_t *effect,cstring_t id,uint8_t role,uint32_t at,bool append) {
+    if (id && !*id) return sc2_combat_remove_link_at(effect,role,at);
+    if (!sc2_combat_add_link(effect,id,role,at)) return false;
+    sc2CombatEffectLink_t *link=sc2_combat_find_link(effect,role,at);
+    if (!link) return false;
+    link->flags&=(uint8_t)~(SC2_COMBAT_LINK_ARRAY_APPEND|SC2_COMBAT_LINK_ARRAY_REMOVED);
+    link->property_mask=0;
+    if (append) link->flags|=SC2_COMBAT_LINK_ARRAY_APPEND;
+    return true;
+}
+static sc2CombatEffectLink_t *sc2_combat_add_array_patch(sc2CombatEffect_t *effect,uint8_t role,uint32_t at) {
+    if (at>=SC2_DAMAGE_EFFECTS) return NULL;
+    sc2CombatEffectLink_t *link=sc2_combat_find_link(effect,role,at);
+    if (!link) {
+        if (effect->link_count>=SC2_DAMAGE_EFFECTS) return NULL;
+        link=&effect->links[effect->link_count++]; memset(link,0,sizeof(*link));
+        link->role=role; link->index=(uint8_t)at;
+    }
+    link->flags=(uint8_t)((link->flags&~(SC2_COMBAT_LINK_ARRAY_APPEND|SC2_COMBAT_LINK_ARRAY_REMOVED))|SC2_COMBAT_LINK_ARRAY_PATCH);
+    return link;
+}
 enum { SC2_VF_WHICH=1u, SC2_VF_FIELD=2u, SC2_VF_COMPARE=4u, SC2_VF_VALUE=8u, SC2_VF_FILTERS=16u,
        SC2_VF_UNIT_TYPE=32u, SC2_VF_REFERENCE=64u, SC2_VF_LOCATION=128u, SC2_VF_CHILDREN=256u,
-       SC2_VF_FIND=512u, SC2_VF_OTHER_LOCATION=1024u, SC2_VF_OTHER_EFFECT=2048u };
+       SC2_VF_FIND=512u, SC2_VF_OTHER_LOCATION=1024u, SC2_VF_OTHER_EFFECT=2048u, SC2_VF_NEGATE=4096u,
+       SC2_VF_OTHER_UNIT=8192u, SC2_VF_TYPE=16384u };
 enum { SC2_CX_MODIFY_FLAGS=1u, SC2_CX_MARKER=2u, SC2_CX_VITAL=4u };
 enum { SC2_CE_CHILD=1, SC2_CE_INITIAL=2, SC2_CE_PERIODIC=4, SC2_CE_LAUNCH=8,
        SC2_CE_IMPACT=16, SC2_CE_PERIOD=32, SC2_CE_DURATION=64, SC2_CE_SPEED=128,
@@ -44,6 +105,15 @@ static uint8_t sc2_effect_location(cstring_t text) {
     FOR_LOOP(i,SC2_ARRAY_LEN(names)) if (!strcmp(text,names[i])) return (uint8_t)i;
     return 0;
 }
+static bool sc2_effect_target_filter_alias(cstring_t effect_id,cstring_t validator_id) {
+    size_t effect_length=effect_id?strlen(effect_id):0;
+    return effect_length>0 && validator_id && strlen(validator_id)==effect_length+13 &&
+        !strncmp(validator_id,effect_id,effect_length) && !strcmp(validator_id+effect_length,"TargetFilters");
+}
+static bool sc2_combat_target_filter_name(cstring_t validator_id) {
+    size_t length=validator_id?strlen(validator_id):0;
+    return length>13 && !strcmp(validator_id+length-13,"TargetFilters");
+}
 static bool sc2_combat_add_link(sc2CombatEffect_t *effect,cstring_t id,uint8_t role,uint32_t at) {
     if (!id || !*id || at>=SC2_DAMAGE_EFFECTS) return false;
     sc2CombatEffectLink_t *link=NULL;
@@ -51,6 +121,8 @@ static bool sc2_combat_add_link(sc2CombatEffect_t *effect,cstring_t id,uint8_t r
     if (!link) {
         if (effect->link_count>=SC2_DAMAGE_EFFECTS) return false;
         link=&effect->links[effect->link_count++];
+        memset(link,0,sizeof(*link));
+        link->predicate_index=-1;
     }
     snprintf(link->id,sizeof(link->id),"%s",id);
     link->role=role; link->index=(uint8_t)at;
@@ -60,6 +132,56 @@ static void sc2_combat_clear_role(sc2CombatEffect_t *effect,uint8_t role) {
     uint32_t write=0;
     FOR_LOOP(i,effect->link_count) if (effect->links[i].role!=role) effect->links[write++]=effect->links[i];
     effect->link_count=(uint8_t)write;
+}
+static void sc2_combat_clear_link_index(sc2CombatEffect_t *effect,uint8_t role,uint32_t at) {
+    uint32_t write=0;
+    FOR_LOOP(i,effect->link_count) if (effect->links[i].role!=role || effect->links[i].index!=at)
+        effect->links[write++]=effect->links[i];
+    effect->link_count=(uint8_t)write;
+}
+static bool sc2_combat_array_role(uint8_t role) {
+    return role==SC2_COMBAT_LINK_CHILD || role==SC2_COMBAT_LINK_INITIAL || role==SC2_COMBAT_LINK_PERIODIC ||
+        role==SC2_COMBAT_LINK_SWITCH_CASE || role==SC2_COMBAT_LINK_AREA || role==SC2_COMBAT_LINK_VALIDATOR;
+}
+static bool sc2_combat_overlay_array_role(sc2CombatEffect_t *out,sc2CombatEffect_t const *raw,uint8_t role) {
+    FOR_LOOP(i,raw->link_count) {
+        sc2CombatEffectLink_t const *source=&raw->links[i];
+        if (source->role!=role) continue;
+        if (source->flags&SC2_COMBAT_LINK_ARRAY_REMOVED) { sc2_combat_clear_link_index(out,role,source->index); continue; }
+        uint32_t at=(source->flags&SC2_COMBAT_LINK_ARRAY_APPEND)?sc2_combat_next_link_index(out,role):source->index;
+        if (role==SC2_COMBAT_LINK_VALIDATOR && (source->flags&SC2_COMBAT_LINK_ARRAY_APPEND) && source->index==0) {
+            sc2CombatEffectLink_t *template_slot=sc2_combat_find_link(out,role,0);
+            if (template_slot && (template_slot->flags&SC2_COMBAT_LINK_TEMPLATE_FILTER)) at=0;
+        }
+        if (source->flags&SC2_COMBAT_LINK_ARRAY_PATCH) {
+            sc2CombatEffectLink_t *target=sc2_combat_find_link(out,role,at);
+            if (!target) {
+                if (!source->id[0] || !sc2_combat_add_link(out,source->id,role,at)) return false;
+                target=sc2_combat_find_link(out,role,at);
+            }
+            if (!target || (!target->id[0] && !source->id[0])) return false;
+            if (source->id[0]) snprintf(target->id,sizeof(target->id),"%s",source->id);
+            if (source->property_mask&SC2_COMBAT_AREA_RADIUS_PRESENT) target->radius=source->radius;
+            if (source->property_mask&SC2_COMBAT_AREA_ARC_PRESENT) target->arc=source->arc;
+            if (source->property_mask&SC2_COMBAT_AREA_MAX_COUNT_PRESENT) target->max_count=source->max_count;
+            target->property_mask|=source->property_mask;
+            continue;
+        }
+        if (!sc2_combat_add_link(out,source->id,role,at)) return false;
+        sc2CombatEffectLink_t *target=sc2_combat_find_link(out,role,at);
+        if (!target) return false;
+        bool inherited_filter_template=role==SC2_COMBAT_LINK_VALIDATOR && (target->flags&SC2_COMBAT_LINK_TEMPLATE_FILTER) &&
+            sc2_combat_target_filter_name(source->id) && !sc2_find_validator(source->id);
+        *target=*source; target->index=(uint8_t)at;
+        if (inherited_filter_template) target->flags|=SC2_COMBAT_LINK_TEMPLATE_FILTER;
+        target->flags&=(uint8_t)~(SC2_COMBAT_LINK_ARRAY_APPEND|SC2_COMBAT_LINK_ARRAY_REMOVED);
+        if (role==SC2_COMBAT_LINK_SWITCH_CASE && *source->validator) {
+            uint8_t predicate=0;
+            if (!sc2_compile_predicate_graph(source->validator,out->predicates,&out->predicate_count,&predicate)) return false;
+            target->predicate_index=predicate;
+        } else if (role==SC2_COMBAT_LINK_SWITCH_CASE) target->predicate_index=-1;
+    }
+    return true;
 }
 static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
     xmlNode *root=xmlDocGetRootElement(doc);
@@ -77,6 +199,7 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
             sc2_streqi(tag,"CEffectCreateUnit") ? SC2_COMBAT_CREATE_UNIT :
             sc2_streqi(tag,"CEffectTransferBehavior") ? SC2_COMBAT_TRANSFER_BEHAVIOR :
             sc2_streqi(tag,"CEffectIssueOrder") ? SC2_COMBAT_ISSUE_ORDER :
+            sc2_streqi(tag,"CEffectDestroyPersistent") ? SC2_COMBAT_DESTROY_PERSISTENT :
             sc2_streqi(tag,"CEffectDamage") ? SC2_COMBAT_DAMAGE :
             sc2_streqi(tag,"CEffectSet") ? SC2_COMBAT_SET : 0;
         if (!kind) continue;
@@ -104,32 +227,44 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
         }
         entry->value.kind=kind;
         if (sc2_xml_attr(node,"parent",parent,sizeof(parent))) snprintf(entry->parent,sizeof(entry->parent),"%s",parent);
-        uint32_t children=0, initial=0, periodic=0, periods=0, offsets=0, validators=0, movers=0;
+        uint32_t children=0, initial=0, periodic=0, periods=sc2_mask_next_index(entry->periods_mask), offsets=sc2_mask_next_index(entry->offsets_mask), validators=0, movers=0, cases=0, areas=0;
         uint32_t local_fields=0;
         bool validators_seen=false;
         for (xmlNode *c=node->children;c;c=c->next) {
             cstring_t name=(cstring_t)c->name;
             char value[128];
+            bool const removed=sc2_xml_attr(c,"removed",value,sizeof(value)) && atoi(value)!=0;
             if (sc2_streqi(name,"EffectArray")) {
-                if (!(local_fields&SC2_CE_CHILD)) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_CHILD);
+                if (!(local_fields&SC2_CE_CHILD)) children=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_CHILD);
                 local_fields|=SC2_CE_CHILD;
+                char index_text[16]; bool explicit_index=sc2_xml_attr(c,"index",index_text,sizeof(index_text));
                 int at=sc2_effect_index(c,&children,SC2_DAMAGE_EFFECTS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
-                if (sc2_xml_attr(c,"value",value,sizeof(value)) && !sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_CHILD,(uint32_t)at)) sc2_combat_mark_invalid(entry,name);
+                if (removed) value[0]=0;
+                else if (!sc2_combat_xml_attr_text(c,"value",value,sizeof(value))) { sc2_combat_mark_invalid(entry,name); continue; }
+                if ((removed && !explicit_index) || !sc2_combat_array_link(&entry->value,value,SC2_COMBAT_LINK_CHILD,(uint32_t)at,!explicit_index)) sc2_combat_mark_invalid(entry,name);
                 entry->fields|=SC2_CE_CHILD;
             } else if (sc2_streqi(name,"InitialEffect") || sc2_streqi(name,"EffectInitialArray")) {
-                if (!(local_fields&SC2_CE_INITIAL)) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_INITIAL);
+                bool const array=sc2_streqi(name,"EffectInitialArray");
+                if (array && !(local_fields&SC2_CE_INITIAL)) initial=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_INITIAL);
+                else if (!array && !(local_fields&SC2_CE_INITIAL)) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_INITIAL);
                 local_fields|=SC2_CE_INITIAL;
-                int at=sc2_streqi(name,"InitialEffect") ? 0 : sc2_effect_index(c,&initial,SC2_DAMAGE_EFFECTS);
+                char index_text[16]; bool explicit_index=!array || sc2_xml_attr(c,"index",index_text,sizeof(index_text));
+                int at=!array ? 0 : sc2_effect_index(c,&initial,SC2_DAMAGE_EFFECTS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
-                if (sc2_xml_attr(c,"value",value,sizeof(value)) && !sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_INITIAL,(uint32_t)at)) sc2_combat_mark_invalid(entry,name);
+                if (removed) value[0]=0;
+                else if (!sc2_combat_xml_attr_text(c,"value",value,sizeof(value))) { sc2_combat_mark_invalid(entry,name); continue; }
+                if ((removed && !explicit_index) || !sc2_combat_array_link(&entry->value,value,SC2_COMBAT_LINK_INITIAL,(uint32_t)at,!explicit_index)) sc2_combat_mark_invalid(entry,name);
                 entry->fields|=SC2_CE_INITIAL;
             } else if (sc2_streqi(name,"PeriodicEffectArray")) {
-                if (!(local_fields&SC2_CE_PERIODIC)) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_PERIODIC);
+                if (!(local_fields&SC2_CE_PERIODIC)) periodic=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_PERIODIC);
                 local_fields|=SC2_CE_PERIODIC;
+                char index_text[16]; bool explicit_index=sc2_xml_attr(c,"index",index_text,sizeof(index_text));
                 int at=sc2_effect_index(c,&periodic,SC2_DAMAGE_EFFECTS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
-                if (sc2_xml_attr(c,"value",value,sizeof(value)) && !sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_PERIODIC,(uint32_t)at)) sc2_combat_mark_invalid(entry,name);
+                if (removed) value[0]=0;
+                else if (!sc2_combat_xml_attr_text(c,"value",value,sizeof(value))) { sc2_combat_mark_invalid(entry,name); continue; }
+                if ((removed && !explicit_index) || !sc2_combat_array_link(&entry->value,value,SC2_COMBAT_LINK_PERIODIC,(uint32_t)at,!explicit_index)) sc2_combat_mark_invalid(entry,name);
                 entry->fields|=SC2_CE_PERIODIC;
             } else if (sc2_streqi(name,"LaunchEffect")) {
                 if (sc2_xml_attr(c,"value",value,sizeof(value))) { sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_LAUNCH); if (!sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_LAUNCH,0)) sc2_combat_mark_invalid(entry,name); entry->fields|=SC2_CE_LAUNCH; }
@@ -141,18 +276,24 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 if (sc2_xml_attr(c,"value",value,sizeof(value))) { sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_FINAL); if (!sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_FINAL,0)) sc2_combat_mark_invalid(entry,name); entry->fields|=SC2_CE_FINAL; }
             } else if (sc2_streqi(name,"ValidatorArray")) {
                 entry->validators_present=true;
-                if (!validators_seen) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_VALIDATOR);
+                if (!validators_seen) validators=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_VALIDATOR);
                 validators_seen=true;
+                char index_text[16]; bool explicit_index=sc2_xml_attr(c,"index",index_text,sizeof(index_text));
                 int at=sc2_effect_index(c,&validators,SC2_DAMAGE_VALIDATORS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
-                if (sc2_xml_attr(c,"value",value,sizeof(value))) {
-                    if (!sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_VALIDATOR,(uint32_t)at)) sc2_combat_mark_invalid(entry,name);
-                    else if (strstr(value,"##id##TargetFilters")) {
-                        entry->weapon_filter_slot_mask|=(uint8_t)(1u<<(uint32_t)at);
-                        FOR_LOOP(i,entry->value.link_count) if (entry->value.links[i].role==SC2_COMBAT_LINK_VALIDATOR && entry->value.links[i].index==(uint32_t)at)
-                            entry->value.links[i].flags|=2;
-                    }
+                if (removed) value[0]=0;
+                else if (!sc2_combat_xml_attr_text(c,"value",value,sizeof(value))) { sc2_combat_mark_invalid(entry,name); continue; }
+                if ((removed && !explicit_index) || !sc2_combat_array_link(&entry->value,value,SC2_COMBAT_LINK_VALIDATOR,(uint32_t)at,!explicit_index)) {
+                    sc2_combat_mark_invalid(entry,name);
                 }
+                else if (*value) {
+                    sc2CombatEffectLink_t *link=sc2_combat_find_link(&entry->value,SC2_COMBAT_LINK_VALIDATOR,(uint32_t)at);
+                    if (link) link->flags&=(uint8_t)~SC2_COMBAT_LINK_TEMPLATE_FILTER;
+                    if (strstr(value,"##id##TargetFilters")) {
+                        entry->weapon_filter_slot_mask|=(uint8_t)(1u<<(uint32_t)at);
+                        if (link) link->flags|=SC2_COMBAT_LINK_TEMPLATE_FILTER;
+                    }
+                } else entry->weapon_filter_slot_mask&=(uint8_t)~(1u<<(uint32_t)at);
             } else if (sc2_streqi(name,"Behavior") || sc2_streqi(name,"BehaviorLink")) {
                 if (sc2_xml_attr(c,"value",entry->value.behavior_id,sizeof(entry->value.behavior_id))) entry->fields|=SC2_CE_BEHAVIOR;
             } else if (sc2_streqi(name,"WhichUnit")) {
@@ -204,6 +345,19 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                     }
                     entry->order_target_present=true;
                 }
+            } else if (sc2_streqi(name,"OwningPlayer") && kind==SC2_COMBAT_DESTROY_PERSISTENT) {
+                if (!sc2_xml_attr(c,"Value",value,sizeof(value))) sc2_combat_mark_invalid(entry,name);
+                else {
+                    uint8_t scope=!strcmp(value,"Source") ? SC2_COMBAT_SCOPE_SOURCE : !strcmp(value,"Target") ? SC2_COMBAT_SCOPE_TARGET : 0;
+                    if (!scope) sc2_combat_mark_invalid(entry,name);
+                    else { entry->value.destroy_owner_scope=scope; entry->destroy_owner_present=true; }
+                }
+            } else if (sc2_streqi(name,"Effect") && kind==SC2_COMBAT_DESTROY_PERSISTENT) {
+                if (!sc2_combat_xml_attr_text(c,"value",entry->value.destroy_effect,sizeof(entry->value.destroy_effect)) || !entry->value.destroy_effect[0]) sc2_combat_mark_invalid(entry,name);
+                else entry->destroy_effect_present=true;
+            } else if (sc2_streqi(name,"Count") && kind==SC2_COMBAT_DESTROY_PERSISTENT) {
+                if (!sc2_xml_attr(c,"value",value,sizeof(value))) sc2_combat_mark_invalid(entry,name);
+                else { entry->value.destroy_count=(uint32_t)strtoul(value,NULL,10); entry->value.destroy_count_present=true; entry->destroy_count_present=true; }
             } else if (sc2_streqi(name,"SpawnEffect")) {
                 if (!entry->spawn_effect_present) sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_SPAWN_EFFECT);
                 entry->spawn_effect_present=true;
@@ -256,6 +410,9 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                     else if (!strcmp(flag,"Link")) {
                         if (atoi(value)) entry->value.marker_match_flags|=SC2_COMBAT_MARKER_MATCH_LINK;
                         else entry->value.marker_match_flags&=~SC2_COMBAT_MARKER_MATCH_LINK;
+                    } else if (!strcmp(flag,"Id")) {
+                        if (atoi(value)) entry->value.marker_match_flags|=SC2_COMBAT_MARKER_MATCH_ID;
+                        else entry->value.marker_match_flags&=~SC2_COMBAT_MARKER_MATCH_ID;
                     } else sc2_combat_mark_invalid(entry,name);
                 }
             } else if (sc2_streqi(name,"VitalArray")) {
@@ -267,30 +424,60 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 }
             } else if (sc2_streqi(name,"CaseArray")) {
                 char validator[64],effect_id[64];
-                int at=sc2_effect_index(c,&children,SC2_DAMAGE_EFFECTS);
+                if (!(local_fields&SC2_CE_SWITCH)) cases=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_SWITCH_CASE);
+                local_fields|=SC2_CE_SWITCH;
+                char index_text[16]; bool explicit_index=sc2_xml_attr(c,"index",index_text,sizeof(index_text));
+                int at=sc2_effect_index(c,&cases,SC2_DAMAGE_EFFECTS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
-                if (sc2_xml_attr(c,"Effect",effect_id,sizeof(effect_id))) {
-                    if (!sc2_combat_add_link(&entry->value,effect_id,SC2_COMBAT_LINK_SWITCH_CASE,(uint32_t)at)) sc2_combat_mark_invalid(entry,name);
-                    else {
-                        sc2CombatEffectLink_t *link=NULL;
-                        FOR_LOOP(i,entry->value.link_count) if (entry->value.links[i].role==SC2_COMBAT_LINK_SWITCH_CASE && entry->value.links[i].index==(uint32_t)at) link=&entry->value.links[i];
+                if (removed) effect_id[0]=0;
+                else if (!sc2_combat_xml_attr_text(c,"Effect",effect_id,sizeof(effect_id))) { sc2_combat_mark_invalid(entry,name); continue; }
+                if ((!removed || explicit_index) && sc2_combat_array_link(&entry->value,effect_id,SC2_COMBAT_LINK_SWITCH_CASE,(uint32_t)at,!explicit_index)) {
+                    if (removed) { entry->fields|=SC2_CE_SWITCH; continue; }
+                    {
+                        sc2CombatEffectLink_t *link=sc2_combat_find_link(&entry->value,SC2_COMBAT_LINK_SWITCH_CASE,(uint32_t)at);
                         if (!link) sc2_combat_mark_invalid(entry,name);
-                        else if (sc2_xml_attr(c,"Validator",validator,sizeof(validator))) snprintf(link->validator,sizeof(link->validator),"%s",validator);
-                        if (link && sc2_xml_attr(c,"FallThrough",value,sizeof(value)) && atoi(value)) link->flags|=1;
+                        else {
+                            link->flags&=(uint8_t)(SC2_COMBAT_LINK_ARRAY_APPEND|SC2_COMBAT_LINK_ARRAY_REMOVED);
+                            if (sc2_xml_attr(c,"Validator",validator,sizeof(validator))) snprintf(link->validator,sizeof(link->validator),"%s",validator);
+                            if (sc2_xml_attr(c,"FallThrough",value,sizeof(value)) && atoi(value)) link->flags|=1;
+                        }
                         entry->fields|=SC2_CE_SWITCH;
                     }
                 } else sc2_combat_mark_invalid(entry,name);
             } else if (sc2_streqi(name,"CaseDefault")) {
                 if (sc2_xml_attr(c,"value",value,sizeof(value))) { sc2_combat_clear_role(&entry->value,SC2_COMBAT_LINK_SWITCH_DEFAULT); if (!sc2_combat_add_link(&entry->value,value,SC2_COMBAT_LINK_SWITCH_DEFAULT,0)) sc2_combat_mark_invalid(entry,name); entry->fields|=SC2_CE_SWITCH; }
             } else if (sc2_streqi(name,"AreaArray") && kind==SC2_COMBAT_ENUM_AREA) {
-                int at=sc2_effect_index(c,&children,SC2_DAMAGE_EFFECTS);
+                if (!(local_fields&SC2_CE_AREA)) areas=sc2_combat_next_link_index(&entry->value,SC2_COMBAT_LINK_AREA);
+                local_fields|=SC2_CE_AREA;
+                char index_text[16]; bool explicit_index=sc2_xml_attr(c,"index",index_text,sizeof(index_text));
+                int at=sc2_effect_index(c,&areas,SC2_DAMAGE_EFFECTS);
                 if (at<0) { sc2_combat_mark_invalid(entry,name); continue; }
                 char effect_id[64];
-                if (!sc2_xml_attr(c,"Effect",effect_id,sizeof(effect_id)) || !sc2_combat_add_link(&entry->value,effect_id,SC2_COMBAT_LINK_AREA,(uint32_t)at)) { sc2_combat_mark_invalid(entry,name); continue; }
-                sc2CombatEffectLink_t *link=&entry->value.links[entry->value.link_count-1];
-                if (sc2_xml_attr(c,"Radius",value,sizeof(value))) link->radius=strtof(value,NULL); else sc2_combat_mark_invalid(entry,name);
-                if (sc2_xml_attr(c,"Arc",value,sizeof(value))) link->arc=strtof(value,NULL);
-                if (sc2_xml_attr(c,"MaxCount",value,sizeof(value))) link->max_count=(uint32_t)strtoul(value,NULL,10);
+                bool effect_present=!removed && sc2_combat_xml_attr_text(c,"Effect",effect_id,sizeof(effect_id));
+                if (removed) effect_id[0]=0;
+                if (removed && !explicit_index) { sc2_combat_mark_invalid(entry,name); continue; }
+                sc2CombatEffectLink_t *link=NULL;
+                if (removed) {
+                    if (!sc2_combat_array_link(&entry->value,effect_id,SC2_COMBAT_LINK_AREA,(uint32_t)at,false)) { sc2_combat_mark_invalid(entry,name); continue; }
+                } else if (explicit_index) {
+                    link=sc2_combat_add_array_patch(&entry->value,SC2_COMBAT_LINK_AREA,(uint32_t)at);
+                    if (!link) { sc2_combat_mark_invalid(entry,name); continue; }
+                    if (effect_present) {
+                        if (!*effect_id) { sc2_combat_mark_invalid(entry,name); continue; }
+                        snprintf(link->id,sizeof(link->id),"%s",effect_id);
+                    }
+                } else {
+                    if (!effect_present || !*effect_id || !sc2_combat_array_link(&entry->value,effect_id,SC2_COMBAT_LINK_AREA,(uint32_t)at,true)) { sc2_combat_mark_invalid(entry,name); continue; }
+                    link=sc2_combat_find_link(&entry->value,SC2_COMBAT_LINK_AREA,(uint32_t)at);
+                }
+                if (removed) { entry->fields|=SC2_CE_AREA; continue; }
+                if (!link) { sc2_combat_mark_invalid(entry,name); continue; }
+                uint8_t authored_properties=0;
+                if (sc2_xml_attr(c,"Radius",value,sizeof(value))) { link->radius=strtof(value,NULL); authored_properties|=SC2_COMBAT_AREA_RADIUS_PRESENT; }
+                if (sc2_xml_attr(c,"Arc",value,sizeof(value))) { link->arc=strtof(value,NULL); authored_properties|=SC2_COMBAT_AREA_ARC_PRESENT; }
+                if (sc2_xml_attr(c,"MaxCount",value,sizeof(value))) { link->max_count=(uint32_t)strtoul(value,NULL,10); authored_properties|=SC2_COMBAT_AREA_MAX_COUNT_PRESENT; }
+                link->property_mask|=authored_properties;
+                if ((!effect_present && !authored_properties) || (!explicit_index && !(authored_properties&SC2_COMBAT_AREA_RADIUS_PRESENT))) sc2_combat_mark_invalid(entry,name);
                 entry->fields|=SC2_CE_AREA;
             } else if (sc2_streqi(name,"PeriodicPeriod") || sc2_streqi(name,"PeriodicPeriodArray")) {
                 int at=sc2_streqi(name,"PeriodicPeriod") ? 0 : sc2_effect_index(c,&periods,SC2_COMBAT_PERIODS);
@@ -374,6 +561,8 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 char flag[64];
                 if (sc2_xml_attr(c,"index",flag,sizeof(flag)) && !strcmp(flag,"Channeled") && sc2_xml_attr(c,"value",value,sizeof(value))) {
                     entry->value.channeled=atoi(value)!=0; entry->fields|=SC2_CE_CHANNELED;
+                } else if (sc2_xml_attr(c,"index",flag,sizeof(flag)) && !strcmp(flag,"PersistUntilDestroyed") && sc2_xml_attr(c,"value",value,sizeof(value))) {
+                    entry->value.persist_until_destroyed=atoi(value)!=0; entry->persist_until_destroyed_present=true;
                 } else if (sc2_xml_attr(c,"index",flag,sizeof(flag)) && !strcmp(flag,"EffectFailure") && sc2_xml_attr(c,"value",value,sizeof(value))) {
                     entry->value.effect_failure=atoi(value)!=0; entry->effect_failure_present=true;
                 } else if (sc2_xml_attr(c,"index",flag,sizeof(flag)) && !strcmp(flag,"ValidateWeapon") && sc2_xml_attr(c,"value",value,sizeof(value))) {
@@ -381,7 +570,13 @@ static void sc2_parse_runtime_effect_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 }
             } else if (sc2_streqi(name,"WhichLocation")) {
                 if (!sc2_xml_attr(c,"Value",value,sizeof(value)) || !(entry->value.which_location=sc2_effect_location(value))) sc2_combat_mark_invalid(entry,name);
-                else entry->fields|=SC2_CE_WHICH_LOCATION;
+                else {
+                    entry->fields|=SC2_CE_WHICH_LOCATION;
+                    if (kind==SC2_COMBAT_DESTROY_PERSISTENT) {
+                        entry->value.destroy_location=entry->value.which_location;
+                        entry->destroy_location_present=true;
+                    }
+                }
             } else if (sc2_streqi(name,"TimeScaleSource")) {
                 if (!sc2_xml_attr(c,"Value",value,sizeof(value))) sc2_combat_mark_invalid(entry,name);
                 else if (!strcmp(value,"Global")) { entry->value.time_scale_source=SC2_COMBAT_TIME_SCALE_GLOBAL; entry->fields|=SC2_CE_TIME_SCALE; }
@@ -455,16 +650,34 @@ static void sc2_parse_combat_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 sc2_streqi(tag,"CValidatorUnitCompareBehaviorCount") || sc2_streqi(tag,"CValidatorPlayerRequirement") ||
                 sc2_streqi(tag,"CValidatorUnitCompareMarkerCount") || sc2_streqi(tag,"CValidatorLocationCompareRange") ||
                 sc2_streqi(tag,"CValidatorLocationCompareCliffLevel") || sc2_streqi(tag,"CValidatorUnitCompareVital") ||
-                sc2_streqi(tag,"CValidatorCombine") || sc2_streqi(tag,"CValidatorUnitMissileNullified");
+                sc2_streqi(tag,"CValidatorCombine") || sc2_streqi(tag,"CValidatorUnitMissileNullified") ||
+                sc2_streqi(tag,"CValidatorUnitBehaviorState") || sc2_streqi(tag,"CValidatorUnitInWeaponRange") ||
+                sc2_streqi(tag,"CValidatorLocation");
             v->filter_validator=sc2_streqi(tag,"CValidatorUnitFilters");
             sc2_xml_attr(node,"parent",v->parent,sizeof(v->parent));
+            if (sc2_streqi(tag,"CValidatorUnitBehaviorState") &&
+                sc2_xml_attr(node,"Enabled",value,sizeof(value))) {
+                v->find=atoi(value)!=0; v->find_present=true; v->fields|=SC2_VF_FIND;
+            }
             for (xmlNode *c=node->children;c;c=c->next) {
                 if (sc2_streqi((cstring_t)c->name,"WhichUnit")) {
                     if (sc2_xml_attr(c,"Value",v->which,sizeof(v->which))) v->fields|=SC2_VF_WHICH;
                     if (sc2_xml_attr(c,"Effect",v->reference,sizeof(v->reference))) v->fields|=SC2_VF_REFERENCE;
                 }
+                else if (sc2_streqi((cstring_t)c->name,"OtherUnit") &&
+                         sc2_xml_attr(c,"Value",v->other_which,sizeof(v->other_which))) v->fields|=SC2_VF_OTHER_UNIT;
                 else if (sc2_streqi((cstring_t)c->name,"Field") && sc2_xml_attr(c,"value",v->field,sizeof(v->field))) v->fields|=SC2_VF_FIELD;
                 else if (sc2_streqi((cstring_t)c->name,"Compare") && sc2_xml_attr(c,"value",v->compare,sizeof(v->compare))) v->fields|=SC2_VF_COMPARE;
+                else if (sc2_streqi(tag,"CValidatorLocationCompareRange") && sc2_streqi((cstring_t)c->name,"Value")) {
+                    bool effect_reference=sc2_xml_attr(c,"Effect",v->other_effect,sizeof(v->other_effect));
+                    bool has_value=sc2_xml_attr(c,"Value",value,sizeof(value));
+                    if (effect_reference) v->fields|=SC2_VF_OTHER_EFFECT;
+                    if (has_value && sc2_effect_location(value)) {
+                        snprintf(v->other_location,sizeof(v->other_location),"%s",value); v->fields|=SC2_VF_OTHER_LOCATION;
+                    } else if (has_value) {
+                        v->value=strtof(value,NULL); v->fields|=SC2_VF_VALUE;
+                    }
+                }
                 else if (sc2_streqi((cstring_t)c->name,"Value") && sc2_xml_attr(c,"value",value,sizeof(value))) {
                     if (sc2_streqi(tag,"CValidatorUnitType")) { snprintf(v->unit_type,sizeof(v->unit_type),"%s",value); v->fields|=SC2_VF_UNIT_TYPE; }
                     else if (sc2_streqi(tag,"CValidatorPlayerRequirement")) { snprintf(v->reference,sizeof(v->reference),"%s",value); v->fields|=SC2_VF_REFERENCE; }
@@ -472,6 +685,7 @@ static void sc2_parse_combat_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                 }
                 else if ((sc2_streqi((cstring_t)c->name,"SearchFilters") || sc2_streqi((cstring_t)c->name,"Filters")) && sc2_xml_attr(c,"value",v->filters,sizeof(v->filters))) v->fields|=SC2_VF_FILTERS;
                 else if (sc2_streqi((cstring_t)c->name,"Behavior") && sc2_xml_attr(c,"value",v->reference,sizeof(v->reference))) v->fields|=SC2_VF_REFERENCE;
+                else if (sc2_streqi((cstring_t)c->name,"BehaviorState") && sc2_xml_attr(c,"value",v->reference,sizeof(v->reference))) v->fields|=SC2_VF_REFERENCE;
                 else if (sc2_streqi((cstring_t)c->name,"Marker") && sc2_xml_attr(c,"value",v->reference,sizeof(v->reference))) v->fields|=SC2_VF_REFERENCE;
                 else if (sc2_streqi((cstring_t)c->name,"Range") && sc2_xml_attr(c,"value",value,sizeof(value))) { v->value=strtof(value,NULL); v->fields|=SC2_VF_VALUE; }
                 else if (sc2_streqi((cstring_t)c->name,"Vital")) {
@@ -482,8 +696,15 @@ static void sc2_parse_combat_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
                     if (sc2_xml_attr(c,"Value",v->other_location,sizeof(v->other_location))) v->fields|=SC2_VF_OTHER_LOCATION;
                     if (sc2_xml_attr(c,"Effect",v->other_effect,sizeof(v->other_effect))) v->fields|=SC2_VF_OTHER_EFFECT;
                 }
-                else if (sc2_streqi((cstring_t)c->name,"Find") && sc2_xml_attr(c,"value",value,sizeof(value))) { v->find=atoi(value)!=0; v->fields|=SC2_VF_FIND; }
-                else if (sc2_streqi((cstring_t)c->name,"Type") && sc2_xml_attr(c,"value",v->compare,sizeof(v->compare))) v->fields|=SC2_VF_COMPARE;
+                else if (sc2_streqi((cstring_t)c->name,"Find") && sc2_xml_attr(c,"value",value,sizeof(value))) { v->find=atoi(value)!=0; v->find_present=true; v->fields|=SC2_VF_FIND; }
+                else if (sc2_streqi(tag,"CValidatorUnitBehaviorState") && sc2_streqi((cstring_t)c->name,"Enabled") &&
+                         sc2_xml_attr(c,"value",value,sizeof(value))) { v->find=atoi(value)!=0; v->find_present=true; v->fields|=SC2_VF_FIND; }
+                else if (sc2_streqi((cstring_t)c->name,"Type")) {
+                    if (sc2_streqi(tag,"CValidatorUnitType") && sc2_xml_attr(c,"value",v->type,sizeof(v->type))) v->fields|=SC2_VF_COMPARE;
+                    else if (sc2_streqi(tag,"CValidatorUnitCompareVital") && sc2_xml_attr(c,"value",v->type,sizeof(v->type))) v->fields|=SC2_VF_TYPE;
+                    else if (sc2_xml_attr(c,"value",v->compare,sizeof(v->compare))) v->fields|=SC2_VF_COMPARE;
+                }
+                else if (sc2_streqi((cstring_t)c->name,"Negate") && sc2_xml_attr(c,"value",value,sizeof(value))) { v->negate=atoi(value)!=0; v->fields|=SC2_VF_NEGATE; }
                 else if (sc2_streqi((cstring_t)c->name,"CombineArray")) {
                     if (sc2_xml_attr(c,"value",value,sizeof(value)) && v->child_count<SC2_DAMAGE_EFFECTS)
                         { snprintf(v->children[v->child_count++],64,"%s",value); v->fields|=SC2_VF_CHILDREN; }
@@ -501,12 +722,34 @@ static void sc2_parse_combat_catalog_doc(sc2Catalog_t *catalog, xmlDoc *doc) {
         }
         e->kind=set ? SC2_EFFECT_SET : SC2_EFFECT_DAMAGE;
         sc2_xml_attr(node,"parent",e->parent,sizeof(e->parent));
-        uint32_t area=0,child=0,validator=0;
+        uint32_t area=sc2_mask_next_index(e->area_mask),child=sc2_mask_next_index(e->child_mask),validator=sc2_mask_next_index(e->validator_mask);
         for (xmlNode *c=node->children;c;c=c->next) {
             cstring_t name=(cstring_t)c->name;
             bool removed=sc2_xml_attr(c,"removed",value,sizeof(value)) && atoi(value);
             if (sc2_streqi(name,"Amount") && sc2_xml_attr(c,"value",value,sizeof(value))) {
                 e->damage.amount=strtof(value,NULL); e->fields|=SC2_EF_AMOUNT;
+            } else if (sc2_streqi(name,"ArmorReduction") && sc2_xml_attr(c,"value",value,sizeof(value))) {
+                char *end=NULL;
+                float reduction=strtof(value,&end);
+                if (end==value || *end || !isfinite(reduction) || reduction<0) e->invalid=true;
+                else { e->damage.armor_reduction=reduction; e->damage.armor_reduction_present=true; e->fields|=SC2_EF_ARMOR_REDUCTION; }
+            } else if (sc2_streqi(name,"AttributeBonus")) {
+                char attribute[64];
+                int bit=sc2_xml_attr(c,"index",attribute,sizeof(attribute)) ? sc2_catalog_target_bit(attribute) : -1;
+                if (bit<7 || bit>=17) { e->invalid=true; continue; }
+                uint16_t slot=(uint16_t)(1u<<(bit-7));
+                if (removed) {
+                    e->attribute_bonus_removed_mask|=slot;
+                    e->attribute_bonus_mask&=(uint16_t)~slot;
+                    e->damage.attribute_bonus[bit-7]=0;
+                } else {
+                    char *end=NULL;
+                    float bonus=sc2_xml_attr(c,"value",value,sizeof(value)) ? strtof(value,&end) : NAN;
+                    if (end==value || *end || !isfinite(bonus)) { e->invalid=true; continue; }
+                    e->attribute_bonus_removed_mask&=(uint16_t)~slot;
+                    e->attribute_bonus_mask|=slot;
+                    e->damage.attribute_bonus[bit-7]=bonus;
+                }
             } else if (sc2_streqi(name,"SearchFilters") && sc2_xml_attr(c,"value",e->filters,sizeof(e->filters))) e->fields|=SC2_EF_FILTER;
             else if (sc2_streqi(name,"SearchFlags") && sc2_xml_attr(c,"index",value,sizeof(value)) && !strcmp(value,"OffsetByUnitRadius")) {
                 if (sc2_xml_attr(c,"value",value,sizeof(value))) { e->damage.offset_by_radius=atoi(value)!=0; e->fields|=SC2_EF_OFFSET; }
@@ -549,12 +792,26 @@ static bool sc2_resolve_effect(cstring_t id, sc2CatalogDamage_t *out, uint32_t d
     if (*e->parent && !sc2_resolve_effect(e->parent,out,depth+1)) return false;
     out->kind=e->kind;
     if (e->fields&SC2_EF_AMOUNT) out->damage.amount=e->damage.amount;
+    if (e->fields&SC2_EF_ARMOR_REDUCTION) {
+        out->damage.armor_reduction=e->damage.armor_reduction;
+        out->damage.armor_reduction_present=true;
+    }
     if (e->fields&SC2_EF_FILTER) snprintf(out->filters,sizeof(out->filters),"%s",e->filters);
     if (e->fields&SC2_EF_OFFSET) out->damage.offset_by_radius=e->damage.offset_by_radius;
     if (e->fields&SC2_EF_EXCLUDE) out->damage.exclude_target=e->damage.exclude_target;
     if (e->fields&SC2_EF_EXCLUDE_OUTER) out->damage.exclude_outer=e->damage.exclude_outer;
     if (e->fields&SC2_EF_KILL) out->damage.kill=e->damage.kill;
     if (e->fields&SC2_EF_NO_KILL_CREDIT) out->damage.no_kill_credit=e->damage.no_kill_credit;
+    FOR_LOOP(i,SC2_DAMAGE_ATTRIBUTE_COUNT) {
+        uint16_t const slot=(uint16_t)(1u<<i);
+        if (e->attribute_bonus_removed_mask&slot) {
+            out->damage.attribute_bonus_mask&=(uint16_t)~slot;
+            out->damage.attribute_bonus[i]=0;
+        } else if (e->attribute_bonus_mask&slot) {
+            out->damage.attribute_bonus_mask|=slot;
+            out->damage.attribute_bonus[i]=e->damage.attribute_bonus[i];
+        }
+    }
     FOR_LOOP(i,SC2_DAMAGE_AREAS) if (e->area_mask&(1u<<i)) {
         if (!(out->area_mask&(1u<<i))) out->damage.areas[i]=(sc2DamageArea_t){.fraction=1};
         if (e->area_fields[i]&4) out->damage.areas[i].radius=-1;
@@ -566,6 +823,7 @@ static bool sc2_resolve_effect(cstring_t id, sc2CatalogDamage_t *out, uint32_t d
     FOR_LOOP(i,SC2_DAMAGE_EFFECTS) if (e->child_mask&(1u<<i)) snprintf(out->children[i],64,"%s",e->children[i]);
     FOR_LOOP(i,SC2_DAMAGE_VALIDATORS) if (e->validator_mask&(1u<<i)) snprintf(out->validators[i],64,"%s",e->validators[i]);
     out->area_mask|=e->area_mask;
+    out->damage.catalog_resolved=true;
     return true;
 }
 static bool sc2_damage_filter(cstring_t text, sc2DamageEffect_t *damage) {
@@ -644,6 +902,11 @@ static int sc2_predicate_compare(cstring_t text) {
     FOR_LOOP(i,SC2_ARRAY_LEN(ops)) if (!strcmp(text,ops[i])) return (int)i;
     return -1;
 }
+static uint8_t sc2_predicate_unit_scope(cstring_t text) {
+    if (!strcmp(text,"Source") || !strcmp(text,"Caster")) return SC2_COMBAT_SCOPE_SOURCE;
+    if (!strcmp(text,"Target")) return SC2_COMBAT_SCOPE_TARGET;
+    return 0;
+}
 static sc2CatalogValidator_t const *sc2_find_validator(cstring_t id) {
     FOR_LOOP(i,sc2_persistent_catalog->validators_count) if (!strcmp(sc2_persistent_catalog->validators[i].id,id)) return &sc2_persistent_catalog->validators[i];
     return NULL;
@@ -660,6 +923,9 @@ static bool sc2_resolve_validator_r(cstring_t id,sc2CatalogValidator_t *out,cstr
         snprintf(base,sizeof(base),"$%s",raw->class_name);
         if (strcmp(base,id) && sc2_find_validator(base)) parent=base;
     }
+    if (!parent && (!strcmp(raw->class_name,"CValidatorLocationCompareRange") ||
+                    !strcmp(raw->class_name,"CValidatorLocationCompareCliffLevel")) &&
+        sc2_find_validator("$CValidatorLocation")) parent="$CValidatorLocation";
     if (parent) {
         if (!sc2_resolve_validator_r(parent,out,ancestors,depth+1)) return false;
     } else *out=(sc2CatalogValidator_t){0};
@@ -667,6 +933,7 @@ static bool sc2_resolve_validator_r(cstring_t id,sc2CatalogValidator_t *out,cstr
     snprintf(out->class_name,sizeof(out->class_name),"%s",raw->class_name);
     out->supported=raw->supported; out->filter_validator=raw->filter_validator;
     if (raw->fields&SC2_VF_WHICH) snprintf(out->which,sizeof(out->which),"%s",raw->which);
+    if (raw->fields&SC2_VF_OTHER_UNIT) snprintf(out->other_which,sizeof(out->other_which),"%s",raw->other_which);
     if (raw->fields&SC2_VF_FIELD) snprintf(out->field,sizeof(out->field),"%s",raw->field);
     if (raw->fields&SC2_VF_COMPARE) snprintf(out->compare,sizeof(out->compare),"%s",raw->compare);
     if (raw->fields&SC2_VF_VALUE) out->value=raw->value;
@@ -677,7 +944,15 @@ static bool sc2_resolve_validator_r(cstring_t id,sc2CatalogValidator_t *out,cstr
     if (raw->fields&SC2_VF_OTHER_LOCATION) snprintf(out->other_location,sizeof(out->other_location),"%s",raw->other_location);
     if (raw->fields&SC2_VF_OTHER_EFFECT) snprintf(out->other_effect,sizeof(out->other_effect),"%s",raw->other_effect);
     if (raw->fields&SC2_VF_CHILDREN) { out->child_count=raw->child_count; memcpy(out->children,raw->children,sizeof(out->children)); }
-    if (raw->fields&SC2_VF_FIND) out->find=raw->find;
+    if (raw->fields&SC2_VF_FIND) { out->find=raw->find; out->find_present=raw->find_present; }
+    else if (!strcmp(raw->class_name,"CValidatorUnitBehaviorState")) {
+        /* The Core class default validates that the state is disabled. */
+        out->find=false; out->find_present=true;
+    }
+    if (raw->fields&SC2_VF_NEGATE) out->negate=raw->negate;
+    if (raw->fields&SC2_VF_TYPE) snprintf(out->type,sizeof(out->type),"%s",raw->type);
+    if (raw->fields&SC2_VF_COMPARE && !strcmp(raw->class_name,"CValidatorUnitType"))
+        snprintf(out->type,sizeof(out->type),"%s",raw->type);
     return true;
 }
 static bool sc2_compile_predicate_r(cstring_t id,sc2CombatPredicate_t *predicates,uint8_t *count,uint8_t *result,uint32_t depth) {
@@ -687,7 +962,7 @@ static bool sc2_compile_predicate_r(cstring_t id,sc2CombatPredicate_t *predicate
     uint8_t at=(*count)++;
     *result=at;
     sc2CombatPredicate_t *out=&predicates[at];
-    *out=(sc2CombatPredicate_t){.scope=SC2_COMBAT_SCOPE_TARGET,.find=v->find};
+    *out=(sc2CombatPredicate_t){.scope=SC2_COMBAT_SCOPE_TARGET,.find=v->find,.find_present=v->find_present};
     bool source=!strcmp(v->which,"Caster") || !strcmp(v->which,"Source");
     if (source) out->scope=SC2_COMBAT_SCOPE_SOURCE;
     if (v->filter_validator) {
@@ -696,10 +971,27 @@ static bool sc2_compile_predicate_r(cstring_t id,sc2CombatPredicate_t *predicate
         out->kind=SC2_COMBAT_PREDICATE_FILTERS; out->required=filter.required; out->excluded=filter.excluded;
         return true;
     }
+    if (!strcmp(v->class_name,"CValidatorUnitBehaviorState")) {
+        if (!*v->reference) return false;
+        out->kind=SC2_COMBAT_PREDICATE_BEHAVIOR_STATE;
+        snprintf(out->reference,sizeof(out->reference),"%s",v->reference);
+        out->find=v->find; out->find_present=v->find_present;
+        return out->find_present;
+    }
+    if (!strcmp(v->class_name,"CValidatorUnitInWeaponRange")) {
+        out->kind=SC2_COMBAT_PREDICATE_WEAPON_RANGE;
+        out->scope=sc2_predicate_unit_scope(v->which);
+        out->other_scope=sc2_predicate_unit_scope(v->other_which);
+        return out->scope!=0 && out->other_scope!=0;
+    }
     if (*v->unit_type) {
         if (*v->which && strcmp(v->which,"Target") && !source) return false;
         out->kind=SC2_COMBAT_PREDICATE_UNIT_TYPE;
+        if (!*v->type || !strcmp(v->type,"Select")) out->unit_type_mode=SC2_COMBAT_UNIT_TYPE_EXACT;
+        else if (!strcmp(v->type,"SelectAlias")) out->unit_type_mode=SC2_COMBAT_UNIT_TYPE_SELECT_ALIAS;
+        else return false;
         snprintf(out->unit_type,sizeof(out->unit_type),"%s",v->unit_type);
+        out->find=v->find;
         return true;
     }
     int op=sc2_predicate_compare(v->compare);
@@ -724,12 +1016,18 @@ static bool sc2_compile_predicate_r(cstring_t id,sc2CombatPredicate_t *predicate
     if (!strcmp(v->class_name,"CValidatorLocationCompareRange")) {
         if (op<0 || !isfinite(v->value)) return false;
         out->kind=SC2_COMBAT_PREDICATE_LOCATION_RANGE; out->compare=(uint8_t)op; out->value=v->value;
-        uint8_t loc=sc2_effect_location(v->location); if (!loc) return false; out->value2=(float)loc; return true;
+        uint8_t loc=sc2_effect_location(v->location); if (!loc) return false; out->location=loc;
+        out->other_location=sc2_effect_location(v->other_location);
+        snprintf(out->other_effect,sizeof(out->other_effect),"%s",v->other_effect);
+        if (v->other_location[0] && !out->other_location) return false;
+        if (v->other_effect[0] && (!out->other_location || !sc2_find_runtime_effect(v->other_effect))) return false;
+        return true;
     }
     if (!strcmp(v->class_name,"CValidatorLocationCompareCliffLevel")) {
         uint8_t location=sc2_effect_location(v->location);
         if (op<0 || !isfinite(v->value) || !location) return false;
-        out->kind=SC2_COMBAT_PREDICATE_CLIFF_LEVEL; out->compare=(uint8_t)op; out->value=v->value; out->value2=(float)location;
+        out->kind=SC2_COMBAT_PREDICATE_CLIFF_LEVEL; out->compare=(uint8_t)op; out->value=v->value; out->location=location;
+        out->value2=(float)location;
         out->other_location=sc2_effect_location(v->other_location);
         snprintf(out->other_effect,sizeof(out->other_effect),"%s",v->other_effect);
         return true;
@@ -737,10 +1035,13 @@ static bool sc2_compile_predicate_r(cstring_t id,sc2CombatPredicate_t *predicate
     if (!strcmp(v->class_name,"CValidatorUnitCompareVital")) {
         if (op<0 || !isfinite(v->value)) return false;
         out->kind=SC2_COMBAT_PREDICATE_VITAL; out->compare=(uint8_t)op; out->value=v->value;
+        if (v->type[0] && strcmp(v->type,"Value") && strcmp(v->type,"Fraction")) return false;
+        out->vital_value_type=!strcmp(v->type,"Fraction") ? SC2_COMBAT_VITAL_VALUE_FRACTION : SC2_COMBAT_VITAL_VALUE_DEFAULT;
         snprintf(out->reference,sizeof(out->reference),"%s",*v->field?v->field:"Life"); return true;
     }
     if (!strcmp(v->class_name,"CValidatorCombine")) {
         out->kind=SC2_COMBAT_PREDICATE_COMBINE;
+        out->negate=v->negate;
         out->combine_op=!strcmp(v->compare,"And")?SC2_COMBAT_PREDICATE_AND:!strcmp(v->compare,"Or")?SC2_COMBAT_PREDICATE_OR:0;
         if (!out->combine_op || !v->child_count) return false;
         FOR_LOOP(i,v->child_count) {
@@ -772,7 +1073,8 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
         {SC2_COMBAT_USE_MAGAZINE,"$CEffectUseMagazine"},{SC2_COMBAT_APPLY_BEHAVIOR,"$CEffectApplyBehavior"},
         {SC2_COMBAT_REMOVE_BEHAVIOR,"$CEffectRemoveBehavior"},{SC2_COMBAT_RELEASE_MAGAZINE,"$CEffectReleaseMagazine"},
         {SC2_COMBAT_MODIFY_UNIT,"$CEffectModifyUnit"},{SC2_COMBAT_CREATE_UNIT,"$CEffectCreateUnit"},
-        {SC2_COMBAT_TRANSFER_BEHAVIOR,"$CEffectTransferBehavior"},{SC2_COMBAT_ISSUE_ORDER,"$CEffectIssueOrder"}
+        {SC2_COMBAT_TRANSFER_BEHAVIOR,"$CEffectTransferBehavior"},{SC2_COMBAT_ISSUE_ORDER,"$CEffectIssueOrder"},
+        {SC2_COMBAT_DESTROY_PERSISTENT,"$CEffectDestroyPersistent"}
     };
     cstring_t base=NULL;
     FOR_LOOP(i,SC2_ARRAY_LEN(bases)) if (bases[i].kind==raw->value.kind) { base=bases[i].base; break; }
@@ -789,26 +1091,19 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
             fprintf(stderr,"SC2 combat effect '%s': unresolved parent '%s'\n",id,parent); return false;
         }
     }
-    out->weapon_filter_slot_mask|=raw->weapon_filter_slot_mask;
     out->kind=raw->value.kind;
     uint8_t roles[]={SC2_COMBAT_LINK_CHILD,SC2_COMBAT_LINK_INITIAL,SC2_COMBAT_LINK_PERIODIC,SC2_COMBAT_LINK_LAUNCH,SC2_COMBAT_LINK_IMPACT,SC2_COMBAT_LINK_EXPIRE,SC2_COMBAT_LINK_FINAL,SC2_COMBAT_LINK_SWITCH_CASE,SC2_COMBAT_LINK_SWITCH_DEFAULT,SC2_COMBAT_LINK_AREA,SC2_COMBAT_LINK_AMMO_EFFECT,SC2_COMBAT_LINK_TARGET_LOCATION};
     uint32_t masks[]={SC2_CE_CHILD,SC2_CE_INITIAL,SC2_CE_PERIODIC,SC2_CE_LAUNCH,SC2_CE_IMPACT,SC2_CE_EXPIRE,SC2_CE_FINAL,SC2_CE_SWITCH,SC2_CE_SWITCH,SC2_CE_AREA,SC2_CE_AMMO_EFFECT,SC2_CE_TARGET_LOCATION};
     FOR_LOOP(k,SC2_ARRAY_LEN(roles)) if (raw->fields&masks[k]) {
-        if (roles[k]==SC2_COMBAT_LINK_SWITCH_CASE || roles[k]==SC2_COMBAT_LINK_SWITCH_DEFAULT) {
-            if (roles[k]==SC2_COMBAT_LINK_SWITCH_CASE) sc2_combat_clear_role(out,SC2_COMBAT_LINK_SWITCH_CASE);
-            if (roles[k]==SC2_COMBAT_LINK_SWITCH_DEFAULT) sc2_combat_clear_role(out,SC2_COMBAT_LINK_SWITCH_DEFAULT);
-        } else sc2_combat_clear_role(out,roles[k]);
+        if (sc2_combat_array_role(roles[k])) {
+            if (!sc2_combat_overlay_array_role(out,&raw->value,roles[k])) return false;
+            continue;
+        }
+        sc2_combat_clear_role(out,roles[k]);
         FOR_LOOP(i,raw->value.link_count) if (raw->value.links[i].role==roles[k]) {
             if (!sc2_combat_add_link(out,raw->value.links[i].id,roles[k],raw->value.links[i].index)) return false;
             FOR_LOOP(j,out->link_count) if (out->links[j].role==roles[k] && out->links[j].index==raw->value.links[i].index) {
                 out->links[j]=raw->value.links[i];
-                if (roles[k]==SC2_COMBAT_LINK_SWITCH_CASE) {
-                    if (*raw->value.links[i].validator) {
-                        uint8_t predicate=0;
-                        if (!sc2_compile_predicate_graph(raw->value.links[i].validator,out->predicates,&out->predicate_count,&predicate)) return false;
-                        out->links[j].predicate_index=predicate;
-                    } else out->links[j].predicate_index=-1;
-                }
             }
         }
     }
@@ -832,13 +1127,11 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
         out->order_target_location=raw->value.order_target_location;
     }
     if (raw->validators_present) {
-        sc2_combat_clear_role(out,SC2_COMBAT_LINK_VALIDATOR);
-        FOR_LOOP(i,raw->value.link_count) if (raw->value.links[i].role==SC2_COMBAT_LINK_VALIDATOR) {
-            if (!sc2_combat_add_link(out,raw->value.links[i].id,SC2_COMBAT_LINK_VALIDATOR,raw->value.links[i].index)) return false;
-            FOR_LOOP(j,out->link_count) if (out->links[j].role==SC2_COMBAT_LINK_VALIDATOR &&
-                out->links[j].index==raw->value.links[i].index) out->links[j]=raw->value.links[i];
-        }
+        if (!sc2_combat_overlay_array_role(out,&raw->value,SC2_COMBAT_LINK_VALIDATOR)) return false;
     }
+    out->weapon_filter_slot_mask=0;
+    FOR_LOOP(i,out->link_count) if (out->links[i].role==SC2_COMBAT_LINK_VALIDATOR && (out->links[i].flags&SC2_COMBAT_LINK_TEMPLATE_FILTER) && out->links[i].index<8)
+        out->weapon_filter_slot_mask|=(uint8_t)(1u<<out->links[i].index);
     if (raw->spawn_effect_present) {
         sc2_combat_clear_role(out,SC2_COMBAT_LINK_SPAWN_EFFECT);
         FOR_LOOP(i,raw->value.link_count) if (raw->value.links[i].role==SC2_COMBAT_LINK_SPAWN_EFFECT) {
@@ -854,7 +1147,10 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
     if (raw->fields&SC2_CE_EXPIRE_DELAY) out->expire_delay=raw->value.expire_delay;
     if (raw->fields&SC2_CE_INITIAL_DELAY) out->initial_delay=raw->value.initial_delay;
     if (raw->fields&SC2_CE_INITIAL_OFFSET) memcpy(out->initial_offset,raw->value.initial_offset,sizeof(out->initial_offset));
-    if (raw->fields&SC2_CE_PERIODIC_OFFSET) FOR_LOOP(i,SC2_COMBAT_PERIODS) if (raw->offsets_mask&(1u<<i)) memcpy(out->periodic_offsets[i],raw->value.periodic_offsets[i],sizeof(out->periodic_offsets[i]));
+    if (raw->fields&SC2_CE_PERIODIC_OFFSET) FOR_LOOP(i,SC2_COMBAT_PERIODS) if (raw->offsets_mask&(1u<<i)) {
+        memcpy(out->periodic_offsets[i],raw->value.periodic_offsets[i],sizeof(out->periodic_offsets[i]));
+        out->periodic_offset_count=MAX(out->periodic_offset_count,(uint8_t)(i+1));
+    }
     if (raw->fields&SC2_CE_WHICH_LOCATION) out->which_location=raw->value.which_location;
     if (raw->fields&SC2_CE_TIME_SCALE) out->time_scale_source=raw->value.time_scale_source;
     if (raw->fields&SC2_CE_PERIODIC_VALIDATOR) {
@@ -871,6 +1167,10 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
     if (raw->value.flight_time>0) out->flight_time=raw->value.flight_time;
     if (raw->fields&SC2_CE_PERIOD_COUNT) out->period_count=raw->value.period_count;
     if (raw->fields&SC2_CE_CHANNELED) out->channeled=raw->value.channeled;
+    if (raw->persist_until_destroyed_present) {
+        out->persist_until_destroyed=raw->value.persist_until_destroyed;
+        out->persist_until_destroyed_present=true;
+    }
     if (raw->fields&SC2_CE_AMMO) {
         snprintf(out->ammo_unit,sizeof(out->ammo_unit),"%s",raw->value.ammo_unit);
         out->ammo_unit_present=true;
@@ -912,6 +1212,17 @@ static bool sc2_resolve_runtime_effect_r(cstring_t id,sc2CombatEffect_t *out,cst
     if (raw->spawn_unit_present) snprintf(out->spawn_unit,sizeof(out->spawn_unit),"%s",raw->value.spawn_unit);
     if (raw->spawn_range_present) out->spawn_range=raw->value.spawn_range;
     if (raw->spawn_count_present) out->spawn_count=raw->value.spawn_count;
+    if (raw->destroy_effect_present) snprintf(out->destroy_effect,sizeof(out->destroy_effect),"%s",raw->value.destroy_effect);
+    if (raw->destroy_count_present) { out->destroy_count=raw->value.destroy_count; out->destroy_count_present=true; }
+    if (raw->destroy_owner_present) out->destroy_owner_scope=raw->value.destroy_owner_scope;
+    if (raw->destroy_location_present) out->destroy_location=raw->value.destroy_location;
+    if (out->kind==SC2_COMBAT_DESTROY_PERSISTENT) {
+        sc2CatalogCombat_t const *persistent=sc2_find_runtime_effect(out->destroy_effect);
+        if (!out->destroy_effect[0] || !persistent || persistent->value.kind!=SC2_COMBAT_PERSISTENT ||
+            !out->destroy_count_present || !out->destroy_count ||
+            (out->destroy_owner_scope!=SC2_COMBAT_SCOPE_SOURCE && out->destroy_owner_scope!=SC2_COMBAT_SCOPE_TARGET) ||
+            !out->destroy_location) return false;
+    }
     if (raw->create_flags_mask) out->create_flags=(out->create_flags&~raw->create_flags_mask)|(raw->value.create_flags&raw->create_flags_mask);
     FOR_LOOP(i,out->link_count) if (out->links[i].role==SC2_COMBAT_LINK_PERIODIC && out->links[i].index<SC2_COMBAT_PERIODS)
         out->links[i].time=out->periods[out->links[i].index];
@@ -974,23 +1285,34 @@ static bool sc2_compile_effect_validators(cstring_t id,sc2CombatEffect_t *out) {
         }
         uint8_t predicate=0;
         if (!sc2_compile_predicate_graph(validator_id,out->predicates,&out->predicate_count,&predicate)) {
-            if ((out->links[i].flags&2) && out->kind==SC2_COMBAT_LAUNCH_MISSILE &&
+            if ((out->links[i].flags&SC2_COMBAT_LINK_TEMPLATE_FILTER) && !sc2_find_validator(validator_id) && out->kind==SC2_COMBAT_LAUNCH_MISSILE &&
                 out->validate_weapon_present && !out->validate_weapon) continue;
             bool weapon_filter_class=(out->kind==SC2_COMBAT_LAUNCH_MISSILE && out->validate_weapon) ||
                 out->kind==SC2_COMBAT_APPLY_BEHAVIOR || out->kind==SC2_COMBAT_REMOVE_BEHAVIOR;
             bool weapon_filter_slot=weapon_filter_class &&
                 out->links[i].index<8 && (out->weapon_filter_slot_mask&(1u<<out->links[i].index));
-            uint32_t validator_length=(uint32_t)strlen(validator_id);
-            bool target_filter_alias=validator_length>=13 && !strcmp(validator_id+validator_length-13,"TargetFilters");
-            if (weapon_filter_slot && target_filter_alias) {
+            bool target_filter_alias=sc2_combat_target_filter_name(validator_id);
+            if (weapon_filter_slot && target_filter_alias && !sc2_find_validator(validator_id)) {
                 out->effect_predicate_weapon_filters=true;
                 continue;
             }
+            bool exact_effect_target_filter_alias=sc2_effect_target_filter_alias(id,validator_id);
             bool exact_area_filter_alias=out->kind==SC2_COMBAT_ENUM_AREA && out->search_filters_present &&
-                target_filter_alias && validator_length==strlen(id)+13 && !strncmp(validator_id,id,strlen(id));
+                exact_effect_target_filter_alias && !sc2_find_validator(validator_id);
             if (exact_area_filter_alias) {
                 out->effect_predicate_weapon_filters=true;
                 out->effect_predicate_search_filters=true;
+                continue;
+            }
+            /* A ModifyUnit may mutate the caster while its effect-local
+             * TargetFilters gate the selected weapon target. Accept only the
+             * exact effect-id binding in that shape; unrelated missing
+             * validators remain unsupported. */
+            bool exact_modify_target_filter=out->kind==SC2_COMBAT_MODIFY_UNIT &&
+                out->behavior_scope==SC2_COMBAT_SCOPE_SOURCE && exact_effect_target_filter_alias &&
+                !sc2_find_validator(validator_id);
+            if (exact_modify_target_filter) {
+                out->effect_predicate_weapon_filters=true;
                 continue;
             }
             sc2CatalogValidator_t resolved={0}; cstring_t ancestors[SC2_MAX_CATALOG_PARENT_DEPTH]={0};
@@ -1110,8 +1432,8 @@ static bool sc2_resolve_runtime_effect(cstring_t id,sc2CombatEffect_t *out) {
         bool has_finish=false;
         FOR_LOOP(i,out->link_count) if (out->links[i].role==SC2_COMBAT_LINK_FINAL && *out->links[i].id) has_finish=true;
         if (out->ammo_unit_generated && !sc2_catalog_unit(sc2_persistent_catalog,out->ammo_unit) &&
-            (!out->validate_weapon_present || out->validate_weapon || !configured_mover || !has_impact || !has_finish)) {
-            fprintf(stderr,"SC2 launch effect '%s': generated AmmoUnit '%s' is absent without the authored no-weapon mover/impact/finish path (validate=%u movers=%u impact=%u finish=%u)\n",id,out->ammo_unit,out->validate_weapon?1u:0u,out->mover_count,has_impact?1u:0u,has_finish?1u:0u);
+            (!out->validate_weapon_present || out->validate_weapon || !configured_mover || !has_finish)) {
+            fprintf(stderr,"SC2 launch effect '%s': generated AmmoUnit '%s' is absent without the authored no-weapon mover/finish path (validate=%u movers=%u impact=%u finish=%u)\n",id,out->ammo_unit,out->validate_weapon?1u:0u,out->mover_count,has_impact?1u:0u,has_finish?1u:0u);
             return false;
         }
     }
