@@ -223,6 +223,8 @@ static edict_t *make_player(void) {
         ent->client = &wow_clients[0].client;
         ent->s.number = 0;
         ent->inuse = true;
+        wow_clients[0].max_health = 100;
+        wow_clients[0].max_mana = 100;
         local->health = 50;
         local->mana = 100;
         local->hostile = false;

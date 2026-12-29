@@ -59,7 +59,7 @@ static wowAmbientCreatureType_t const wow_ambient_creature_types[] = {
 static wowCreatureModelCache_t wow_creature_model_cache[sizeof(wow_ambient_creature_types) /
                                                         sizeof(wow_ambient_creature_types[0])];
 
-static uint16_t G_UnitNameConfigstring(cstring_t name) {
+uint16_t Wow_StoreName(cstring_t name) {
     char buf[ENT_NAME_SLOT_SIZE * ENT_NAMES_PER_CS];
     if (!name || !*name) return 0;
     for (uint32_t slot = 0; slot < CS_MAX_NAMES / ENT_NAMES_PER_CS; slot++) {
@@ -78,7 +78,7 @@ static uint16_t G_UnitNameConfigstring(cstring_t name) {
             return (uint16_t)(slot * ENT_NAMES_PER_CS + sub + 1);
         }
     }
-    fprintf(stderr, "G_UnitNameConfigstring: pool full for \"%s\"\n", name);
+    fprintf(stderr, "Wow_StoreName: pool full for \"%s\"\n", name);
     return 0;
 }
 
@@ -326,7 +326,7 @@ void Wow_SpawnQuestLocations(vec2_t const *origin) {
         ent->s.player = 2;
         ent->s.class_id = creature_model->display_id;
         local->quest_available_model = (uint32_t)G_RegisterModel(WOW_QUEST_AVAILABLE_MODEL);
-        ent->s.name = G_UnitNameConfigstring(creature->name);
+        ent->s.name = Wow_StoreName(creature->name);
         ent->s.angle = data->orientation;
         ent->s.flags = EF_GROUND_ANCHOR | EF_HAS_QUEST;
         /* Non-hostile NPCs still need the creature frame for their idle (Stand)
@@ -497,7 +497,7 @@ void Wow_SpawnVendors(vec2_t const *origin) {
         ent->s.radius = radius;
         ent->s.player = 2;
         ent->s.class_id = model->display_id;
-        ent->s.name = G_UnitNameConfigstring(creature->name);
+        ent->s.name = Wow_StoreName(creature->name);
         ent->s.angle = v->orientation;
         ent->s.flags = EF_GROUND_ANCHOR;
         ent->svflags |= SVF_MONSTER;

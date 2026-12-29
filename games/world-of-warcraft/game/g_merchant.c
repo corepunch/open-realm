@@ -6,6 +6,13 @@
 static wowMerchantItem_t const stock[] = {
     { { "Interface\\Icons\\INV_Potion_51.blp", "Minor Healing Potion", 1, 118 }, 20, 5 },
     { { "Interface\\Icons\\INV_Misc_Food_24.blp", "Tough Jerky", 1, 117 }, 4, 1 },
+    { { .name = "Tattered Cloth Vest", .item_id = 193, .count = 1 }, 49, 9 },
+    { { .name = "Tattered Cloth Pants", .item_id = 194, .count = 1 }, 49, 9 },
+    { { .name = "Tattered Cloth Gloves", .item_id = 711, .count = 1 }, 26, 5 },
+    { { .name = "Tattered Cloth Boots", .item_id = 195, .count = 1 }, 37, 7 },
+    { { .name = "Battered Buckler", .item_id = 2210, .count = 1 }, 15, 3 },
+    { { .name = "Worn Shortbow", .item_id = 2504, .count = 1 }, 29, 5 },
+    { { .name = "Worn Dagger", .item_id = 2092, .count = 1 }, 36, 7 },
 };
 
 uint32_t Wow_MerchantItemCount(void) { return sizeof(stock) / sizeof(stock[0]); }
@@ -57,7 +64,10 @@ bool Wow_MerchantBuy(edict_t *player, uint32_t index) {
     wowMerchantItem_t const *item = Wow_MerchantItem(index);
     if (!item || !Wow_MerchantValid(player)) return false;
     client = (wowClient_t *)player->client; p = Wow_EntityLocal(player);
-    if (p->copper < item->buy_price || !Wow_InventoryAdd(client, &item->item)) return false;
+    if (p->copper < item->buy_price) return false;
+    wowHudIcon_t purchase = item->item;
+    if (!purchase.icon[0] && !Wow_WeaponItem(purchase.item_id, &purchase)) return false;
+    if (!Wow_InventoryAdd(client, &purchase)) return false;
     p->copper -= item->buy_price;
     if (++client->merchant_revision == 0) ++client->merchant_revision;
     return true;

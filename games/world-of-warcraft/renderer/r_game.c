@@ -5,6 +5,7 @@
 #include "common/wow_view.h"
 #include "wow/r_wowmap.h"
 #include "m2/r_m2_format.h"
+#include "m2/r_equipment.h"
 #include "m2/r_m2_portrait.h"
 
 void Wow_RegisterMap(cstring_t mapFileName);
@@ -23,6 +24,8 @@ void M2_Init(void);
 void M2_RenderModel(renderEntity_t const *entity, m2Model_t const *model, mat4_t const *transform);
 void M2_RenderInstanced(m2Model_t const *model, instanceBuffer_t const *instances, uint32_t flags);
 bool M2_CanStaticInstance(m2Model_t const *model);
+bool M2_EntityAttachmentMatrix(m2Model_t const *model, renderEntity_t const *entity, uint32_t id,
+                               mat4_t const *transform, mat4_t *out);
 bool M2_AttachmentMatrix(m2Model_t const *model, uint32_t attachment_id, mat4_t const *model_matrix, mat4_t *out);
 bool M2_EntityAttachmentPosition(m2Model_t const *model, renderEntity_t const *entity, uint32_t attachment_id,
                                  mat4_t const *model_matrix, vec3_t *out);
@@ -284,8 +287,30 @@ void R_RenderModel(renderEntity_t const *entity) {
     if (!entity || !entity->model || entity->model->modeltype != ID_MD20) {
         return;
     }
+    if (entity->attachment_name) {
+        int socket = M2_EquipmentSocket(entity->attachment_name);
+        if (socket < 0) return;
+        FOR_LOOP(i, tr.viewDef.num_entities) {
+            renderEntity_t const *owner = &tr.viewDef.entities[i];
+            if (owner->number != entity->attachment_entity || !owner->model || owner->model->modeltype != ID_MD20)
+                continue;
+            R_GetEntityMatrix(owner, &transform);
+            if (M2_EntityAttachmentMatrix(owner->model->m2, owner, socket, &transform, &attached_transform))
+                M2_RenderModel(entity, entity->model->m2, &attached_transform);
+            return;
+        }
+        return;
+    }
     R_GetEntityMatrix(entity, &transform);
-    M2_RenderModel(entity, entity->model->m2, &transform);
+    /* An armed player carries the item texture in the image field. The
+     * character keeps its DBC composite. Only model2 inherits this skin. */
+    if (entity->equipment && entity->attachment.model && entity->skin) {
+        renderEntity_t base = *entity;
+        base.skin = NULL;
+        M2_RenderModel(&base, base.model->m2, &transform);
+    } else {
+        M2_RenderModel(entity, entity->model->m2, &transform);
+    }
     R_WowCacheOverhead(entity, &transform);
     if (entity->overhead_model && entity->overhead_model->modeltype == ID_MD20) {
         renderEntity_t marker = *entity;

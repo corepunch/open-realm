@@ -1,3 +1,4 @@
+#include "../../common/wow_armor.h"
 #include "renderer/r_local.h"
 #include "r_dbc.h"
 #include "r_m2_utils.h"
@@ -22,9 +23,6 @@ enum {
     M2_SLOT_NONE, M2_SLOT_HEAD, M2_SLOT_SHOULDERS, M2_SLOT_CHEST, M2_SLOT_SHIRT, M2_SLOT_BELT,
     M2_SLOT_LEGS, M2_SLOT_BOOTS, M2_SLOT_GLOVES, M2_SLOT_TABARD, M2_SLOT_CAPE, M2_SLOT_COUNT
 };
-
-typedef struct { uint32_t display_ids[4]; } m2EquipmentItem_t;
-typedef struct { uint32_t race_id, gender_id; m2EquipmentItem_t items[256]; } m2EquipmentSlotItems_t;
 
 static stbDbcCache_t char_start_outfit_dbc;
 static stbDbcCache_t item_display_info_dbc;
@@ -304,30 +302,16 @@ static void M2_DbcAddDisplayInfo(m2CharacterOutfit_t *outfit, uint32_t display_i
         outfit->cape_texture = record->model_texture[0];
 }
 
-static m2EquipmentItem_t const *M2_DbcEquipmentItem(m2EquipmentSlotItems_t const *lists, uint32_t count,
-                                                  uint32_t race_id, uint32_t gender_id, uint8_t item_index) {
-    FOR_LOOP(i, count)
-        if (lists[i].race_id == race_id && lists[i].gender_id == gender_id) return &lists[i].items[item_index];
-    return NULL;
-}
-
-static void M2_DbcAddEquipmentItem(m2CharacterOutfit_t *outfit, m2EquipmentSlotItems_t const *lists,
-                                   uint32_t count, uint32_t race_id, uint32_t gender_id, uint8_t item_index, uint32_t slot) {
-    m2EquipmentItem_t const *item = M2_DbcEquipmentItem(lists, count, race_id, gender_id, item_index);
-    if (!item) return;
-    FOR_LOOP(i, 4) M2_DbcAddDisplayInfo(outfit, item->display_ids[i], slot);
-}
-
 static void M2_DbcApplyEquipment(m2CharacterOutfit_t *outfit, uint32_t race_id, uint32_t gender_id, uint32_t equipment) {
-    static m2EquipmentSlotItems_t const upper[] = { { 2, 0, { [1] = { { 27274 } } } } };
-    static m2EquipmentSlotItems_t const lower[] = { { 2, 0, { [1] = { { 27275 } } } } };
-    static m2EquipmentSlotItems_t const hands[] = { { 2, 0, { [1] = { { 27271 } } } } };
-    static m2EquipmentSlotItems_t const feet[] = { { 2, 0, { [1] = { { 27270 } } } } };
+    static uint16_t const orc_male[] = {27274, 27275, 27271, 27270};
+    static uint8_t const slots[] = {M2_SLOT_CHEST, M2_SLOT_LEGS, M2_SLOT_GLOVES, M2_SLOT_BOOTS};
     wowEquipment_t items = Wow_UnpackEquipment(equipment);
-    M2_DbcAddEquipmentItem(outfit, upper, 1, race_id, gender_id, items.upperBodyItem, M2_SLOT_CHEST);
-    M2_DbcAddEquipmentItem(outfit, lower, 1, race_id, gender_id, items.lowerBodyItem, M2_SLOT_LEGS);
-    M2_DbcAddEquipmentItem(outfit, hands, 1, race_id, gender_id, items.handItem, M2_SLOT_GLOVES);
-    M2_DbcAddEquipmentItem(outfit, feet, 1, race_id, gender_id, items.footItem, M2_SLOT_BOOTS);
+    uint8_t const appearances[] = {items.upperBodyItem, items.lowerBodyItem, items.handItem, items.footItem};
+    FOR_LOOP(i, 4) {
+        uint32_t display = appearances[i] == 1 && race_id == 2 && gender_id == 0
+            ? orc_male[i] : Wow_ClothingDisplay(i, appearances[i]);
+        if (display) M2_DbcAddDisplayInfo(outfit, display, slots[i]);
+    }
 }
 
 static bool M2_DbcStartOutfit(cstring_t model_path, uint32_t appearance, m2CharacterOutfit_t *outfit) {

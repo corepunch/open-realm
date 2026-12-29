@@ -84,8 +84,11 @@ python3 games/world-of-warcraft/serverdata/gen_serverdata_c.py --output-dir buil
 ### weapons.csv
 ```
 entry, name, subclass, displayid, inventory_type, item_level,
-required_level, dmg_min, dmg_max, dmg_type, delay, quality
+required_level, dmg_min, dmg_max, dmg_type, delay, quality,
+allowable_class, max_durability, strength, agility, stamina, intellect, spirit
 ```
+
+The external extractor supplies the first twelve columns. Before regenerating C, join the remaining fields by entry from [item_template](https://github.com/azerothcore/azerothcore-wotlk/blob/master/data/sql/base/db_world/item_template.sql). Preserve `AllowableClass` (−1 permits every class) and `MaxDurability`. Sum the ten stat pairs by type 4, 3, 7, 5 and 6 respectively. Sort by unique ascending entry for binary lookup.
 
 ### quests.csv
 ```

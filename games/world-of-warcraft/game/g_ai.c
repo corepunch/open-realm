@@ -100,6 +100,7 @@ void Wow_ApplyDamage(edict_t *target, edict_t *attacker, uint32_t damage) {
     if (!target_local || target_local->dead || target_local->health == 0 || target_local->godmode) return;
     if (target->client && ((wowClient_t *)target->client)->taxi_flying) return;
 
+    Wow_ConsumableInterrupt(target);
     target_local->bandage_ticks = 0; /* damage interrupts First Aid */
     actual = MIN(damage, target_local->health);
     /* Push damage flash events to player client (entity 0). */
@@ -339,8 +340,15 @@ void Wow_AIDie(edict_t *ent, edict_t *attacker) {
     local->attack_backswing_time = 0;
     local->attack_damage_done = false;
     local->pain_time = 0;
-    Wow_AwardKill(attacker, ent);
-    Wow_RollLoot(ent);
+    if (ent->client) {
+        Wow_StopShooting(ent);
+        Wow_DamageEquipment(ent);
+        Wow_PlayerDied(ent);
+        if (ent->client->ps.client_ui_state == CLIENT_UI_GAME) UI_WriteWowHud(ent);
+    } else {
+        Wow_AwardKill(attacker, ent);
+        Wow_RollLoot(ent);
+    }
 
     ent->svflags |= SVF_DEADMONSTER;
     if (Wow_SetEntityMoveFirstAnimation(ent, &wow_move_death, death_animations) && local->animation) {
@@ -372,6 +380,7 @@ bool Wow_AIAdvanceLockedFrame(edict_t *ent) {
                 Wow_AdvanceDeathFrame(ent, local);
                 /* The dying creature is the corpse: replacing it used to leave the animated
                  * original beside a frame-zero duplicate. */
+                if (ent->client) return true;
                 local->corpse_owner = ent->s.number;
                 local->corpse_timer = BZ_WOW_CORPSE_TIME;
                 ent->svflags &= ~SVF_MONSTER;
@@ -397,9 +406,7 @@ bool Wow_AIAdvanceLockedFrame(edict_t *ent) {
 
             local->attack_damage_done = true;
             if (target) {
-                uint32_t damage = Wow_RollWeaponDamage(local->weapon_entry);
-                if (ent->client || target->client)
-                    damage = Wow_TalentMeleeDamage(ent, target, damage, (uint32_t)(rand() % 100));
+                uint32_t damage = Wow_MeleeDamage(ent, target, false);
                 Wow_ApplyDamage(target, ent, damage);
             }
         }
