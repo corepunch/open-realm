@@ -3,6 +3,23 @@
 #include "shared/test.h"
 #include "games/starcraft-2/common/sc2_coords.h"
 
+/* A loose component-map directory is discoverable, but must never be read as a file. */
+TEST(sc2_control, loose_component_map_directory_is_not_read_as_a_file) {
+    cstring_t const path = "Maps/TerranTest.SC2Components";
+    uint32_t size = UINT32_MAX;
+    if (FS_FileExists(path)) {
+        T_NULL(FS_ReadLooseFile(path, &size, 0));
+        T_EQ(size, 0u);
+    }
+    char diskPath[MAX_PATHLEN];
+    if (FS_ResolveLoosePath("Maps/TerranTest.SC2Components/MapInfo", diskPath, sizeof(diskPath))) {
+        handle_t const data = FS_ReadLooseFile("Maps/TerranTest.SC2Components/MapInfo", &size, 0);
+        T_NOT_NULL(data);
+        T_ASSERT(size > 0);
+        MemFree(data);
+    }
+}
+
 /* The ray must follow model rotation/scale and return world-space distance for nearest-hit sorting. */
 TEST(sc2_control, m3_picking) {
     m3Model_t m3 = { .boundings = { .min = {-1, -0.5f, 0}, .max = {1, 0.5f, 2} } };
