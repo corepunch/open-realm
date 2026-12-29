@@ -12,6 +12,7 @@ typedef struct {
     uint32_t ranged;
     uint16_t clothing[4];
     uint16_t wear[7];
+    uint8_t reinforced_chest; /* one kit, copied back when the item leaves its slot */
 } wowWeaponSlots_t;
 
 enum {

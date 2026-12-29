@@ -1,6 +1,11 @@
 #include "g_wow_local.h"
 #include "g_attributes.h"
 
+static uint16_t Wow_TalentScale(uint16_t value, uint32_t percent) {
+    uint64_t scaled = (uint64_t)value * (100u + percent) / 100u;
+    return scaled > UINT16_MAX ? UINT16_MAX : (uint16_t)scaled;
+}
+
 uint32_t Wow_MaxHealth(edict_t const *player) {
     return ((wowClient_t const *)player->client)->max_health;
 }
@@ -9,8 +14,8 @@ uint32_t Wow_MaxMana(edict_t const *player) {
     return ((wowClient_t const *)player->client)->max_mana;
 }
 
-/* Level and items are the only persisted inputs. Rebuild the derived values
- * when either changes. Never refill a wounded character during an exchange. */
+/* Level, items and the active talent build are the persisted inputs. Rebuild the derived values
+ * when any input changes. Never refill a wounded character during an exchange. */
 void Wow_RebuildStats(edict_t *player, bool refill) {
     wowClient_t *wc = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
@@ -29,6 +34,7 @@ void Wow_RebuildStats(edict_t *player, bool refill) {
         wowArmor_t const *armor = Wow_ArmorByEntry(entry);
         if (armor) {
             wc->armor += armor->armor;
+            if (i == WOW_EQUIP_CHEST && wc->equipment.reinforced_chest) wc->armor += 8;
             wc->block += armor->block;
         } else {
             wowWeapon_t const *weapon = Wow_WeaponByEntry(entry);
@@ -43,6 +49,10 @@ void Wow_RebuildStats(edict_t *player, bool refill) {
     wc->max_health = attrs.derived.max_health;
     wc->max_mana = attrs.derived.max_mana ? attrs.derived.max_mana : 100; /* rage / energy pool */
     wc->attack_power = attrs.derived.melee_attack_power;
+    wc->max_health = Wow_TalentScale(wc->max_health, Wow_TalentEffect(player, WOW_TALENT_EFFECT_MAX_HEALTH));
+    wc->max_mana = Wow_TalentScale(wc->max_mana, Wow_TalentEffect(player, WOW_TALENT_EFFECT_MAX_MANA));
+    wc->attack_power = Wow_TalentScale(wc->attack_power, Wow_TalentEffect(player, WOW_TALENT_EFFECT_ATTACK_POWER));
+    wc->armor = Wow_TalentScale(wc->armor, Wow_TalentEffect(player, WOW_TALENT_EFFECT_ARMOR));
     local->health = refill && !local->dead ? wc->max_health : MIN(local->health, wc->max_health);
     local->mana = refill && !local->dead ? wc->max_mana : MIN(local->mana, wc->max_mana);
     player_t *ps = &wc->client.ps;

@@ -17,6 +17,7 @@ static wowArmor_t const wow_armor[] = {
     {194, 16580, WOW_CLOTH_LEGS,  2,  9, 0, 30, 5, 1, "Tattered Cloth Pants"},
     {711, 16581, WOW_CLOTH_HANDS, 2,  6, 0, 14, 5, 1, "Tattered Cloth Gloves"},
     {195, 16582, WOW_CLOTH_FEET,  2,  7, 0, 20, 5, 1, "Tattered Cloth Boots"},
+    {2302, 4713, WOW_CLOTH_FEET,  3, 31, 0, 25, 8, 1, "Handstitched Leather Boots"},
     {2210, 2552, WOW_SHIELD,      0, 12, 1, 25, 2, 0, "Battered Buckler"}
 };
 

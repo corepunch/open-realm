@@ -35,7 +35,7 @@ static bool Wow_RepairDescription(uint32_t entry, uint16_t wear, wowDurabilityIt
     *item = (wowDurabilityItem_t){
         .item_level = armor->item_level,
         .item_class = 4,
-        .subclass = armor->slot == WOW_SHIELD ? 6 : 1,
+        .subclass = armor->slot == WOW_SHIELD ? 6 : entry == 2302 ? 2 : 1,
         .quality = armor->quality,
         .max_durability = armor->durability,
         .wear = wear

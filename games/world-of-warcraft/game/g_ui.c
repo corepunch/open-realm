@@ -633,8 +633,8 @@ void UI_WriteWowActionBar(edict_t *ent) {
         uiCommandButton_t timer = {0};
         uint32_t spell = client->action_spells[i];
         uint32_t remaining = local->gcd_time, duration = WOW_GCD_MS;
-        if (spell < wow_spell_count && local->spell_cooldown[spell] > remaining) {
-            remaining = local->spell_cooldown[spell];
+        if (spell < wow_spell_count && local->spell_cooldown[Wow_CooldownSlot(spell)] > remaining) {
+            remaining = local->spell_cooldown[Wow_CooldownSlot(spell)];
             duration = wow_spells[spell].cooldown_ms;
         }
         if (remaining && gi.GetTime) {
@@ -819,7 +819,7 @@ static void UI_WriteMerchantWindow(edict_t *ent) {
         snprintf(command, sizeof(command), "merchant_buy %u %u", (unsigned)i, (unsigned)wc->merchant_revision);
         UI_WriteSimpleButton(x + PW(8 + (i % 2) * 194), y + PH(50 + (i / 2) * 22), PW(190), PH(20), text, command);
     }
-    UI_WriteTextFrame(x + PW(8), y + PH(170), PW(380), PH(16), "Sell stack (eligible items)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
+    UI_WriteTextFrame(x + PW(8), y + PH(184), PW(380), PH(16), "Sell stack (eligible items)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
     row = 0;
     for (uint32_t i = 0; i < WOW_UI_INVENTORY_SLOTS; i++) {
         wowHudIcon_t const *v = &wc->inventory[i];
@@ -829,7 +829,7 @@ static void UI_WriteMerchantWindow(edict_t *ent) {
             if (v->item_id != item->item.item_id) continue;
             snprintf(text, sizeof(text), "%s x%u - %llu copper", v->name, (unsigned)v->count, (unsigned long long)item->sell_price * v->count);
             snprintf(command, sizeof(command), "merchant_sell %u %u %u %u", (unsigned)i, (unsigned)wc->merchant_revision, (unsigned)v->item_id, (unsigned)v->count);
-            UI_WriteSimpleButton(x + PW(8), y + PH(190 + row++ * 18), PW(380), PH(16), text, command);
+            UI_WriteSimpleButton(x + PW(8), y + PH(205 + row++ * 18), PW(380), PH(16), text, command);
             break;
         }
     }
@@ -949,11 +949,11 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
     char text[160], command[48];
     cstring_t title, toggle;
     if (wc->character_open) { title = "Character"; toggle = "character"; }
-    else if (wc->crafting_open) { title = "First Aid"; toggle = "crafting"; }
+    else if (wc->crafting_open) { title = "Professions"; toggle = "crafting"; }
     else if (wc->talents_open) { title = "Talents"; toggle = "talents"; }
     else if (wc->social_open) { title = "Social"; toggle = "social"; }
     else return;
-    UI_WriteColorRect(x, y, PW(500), PH(wc->character_open ? 465 : 198), MAKE(color32_t, 20, 16, 10, 245));
+    UI_WriteColorRect(x, y, PW(500), PH(wc->social_open ? 198 : 465), MAKE(color32_t, 20, 16, 10, 245));
     UI_WriteTextFrame(x + PW(12), y + PH(8), PW(300), PH(20), title, MAKE(color32_t, 255, 215, 120, 255), FONT_JUSTIFYLEFT);
     UI_WriteSimpleButton(x + PW(430), y + PH(5), PW(60), PH(22), "Close", toggle);
     if (wc->character_open) {
@@ -972,7 +972,8 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
             wowArmor_t const *armor = Wow_ArmorByEntry(entry);
             uint16_t max = Wow_GearDurability(entry);
             cstring_t name = weapon ? weapon->name : armor ? armor->name : "Empty";
-            snprintf(text, sizeof(text), "%s    %s", labels[i], name);
+            cstring_t kit = i == WOW_EQUIP_CHEST && wc->equipment.reinforced_chest ? " (+8)" : "";
+            snprintf(text, sizeof(text), "%s    %s%s", labels[i], name, kit);
             float top = y + PH(66 + i * 31);
             UI_WriteTextFrame(x + PW(12), top, PW(275), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
             if (max) {
@@ -997,10 +998,12 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
             if (!w) continue;
             uint32_t bonus = i == WOW_EQUIP_RANGED ? 0 : wc->attack_power * w->delay / 14000u;
             uint32_t scale = i == WOW_EQUIP_OFF ? 2 : 1;
+            uint32_t low = MAX(1u, ((uint32_t)w->damage_min + bonus) / scale);
+            uint32_t high = MAX(1u, ((uint32_t)w->damage_max + bonus) / scale);
+            low = Wow_TalentWeaponDamage(ent, low, i == WOW_EQUIP_RANGED);
+            high = Wow_TalentWeaponDamage(ent, high, i == WOW_EQUIP_RANGED);
             if (Wow_GearBroken(&wc->equipment, i)) snprintf(text, sizeof(text), "%s broken", labels[i]);
-            else snprintf(text, sizeof(text), "%s %u-%u   %.2f s", labels[i],
-                          MAX(1u, ((uint32_t)w->damage_min + bonus) / scale),
-                          MAX(1u, ((uint32_t)w->damage_max + bonus) / scale), w->delay / 1000.0);
+            else snprintf(text, sizeof(text), "%s %u-%u   %.2f s", labels[i], low, high, w->delay / 1000.0);
             UI_WriteTextFrame(x + PW(210), y + PH(349 + i * 27), PW(275), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
         }
         if (wc->equipment.ranged) {
@@ -1008,23 +1011,26 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
             UI_WriteSimpleButton(x + PW(375), y + PH(433), PW(115), PH(23), "Stop", "stopattack");
         }
     } else if (wc->talents_open) {
-        uint32_t level = wc->client.ps.stats[WOW_STAT_LEVEL], class_id = Wow_GetPlayerClass();
-        uint32_t points = Wow_TalentPoints(&wc->talents, level);
-        if (!Wow_TalentName(class_id, 0)) {
-            UI_WriteServiceRow(x, y, 0, "Talent choices are available for Warriors and Mages.", NULL, NULL);
-            return;
-        }
-        snprintf(text, sizeof(text), "Available points %u     One point per level from level 10", points);
-        UI_WriteTextFrame(x + PW(12), y + PH(37), PW(400), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
-        FOR_LOOP(i, 2) {
-            uint32_t rank = wc->talents.ranks[i];
-            cstring_t effect = class_id == WOW_CLASS_MAGE ? "-0.1 s cast" : i ? "+1% parry" : "+1% critical hit";
-            snprintf(text, sizeof(text), "%s   %u / 5   %s per rank", Wow_TalentName(class_id, i), rank, effect);
+        uint32_t level = wc->client.ps.stats[WOW_STAT_LEVEL], cls = wc->character_class;
+        uint32_t points = Wow_TalentPoints(&wc->talents, level), active = wc->talents.active_spec;
+        snprintf(text, sizeof(text), "Specialization %u     %u points available", active + 1, points);
+        UI_WriteTextFrame(x + PW(12), y + PH(36), PW(350), PH(22), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        uint32_t spent = 0;
+        FOR_LOOP(i, WOW_TALENT_NODES) {
+            uint32_t rank = wc->talents.ranks[active][i], cap = Wow_TalentNodeMaxRank(cls, i);
+            uint32_t tier = Wow_TalentNodeTier(cls, i);
+            unsigned need = tier == 2 ? 15 : tier == 1 ? 5 : 0;
+            bool available = spent >= need;
+            snprintf(text, sizeof(text), "T%u  %s  %u/%u", tier + 1, Wow_TalentName(cls, i), rank, cap);
             snprintf(command, sizeof(command), "talent %u", (unsigned)i);
-            UI_WriteServiceRow(x, y, i, text, "Learn", points && rank < 5 ? command : NULL);
+            UI_WriteServiceRow(x, y, i, text, "Learn", available && points && rank < cap ? command : NULL);
+            if (available) snprintf(text, sizeof(text), "%s per rank", Wow_TalentEffectLabel(cls, i));
+            else snprintf(text, sizeof(text), "Requires %u points in earlier tiers", need);
+            UI_WriteTextFrame(x + PW(35), y + PH(87 + i * 42), PW(395), PH(19), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+            spent += rank;
         }
-        if (wc->talents.ranks[0] || wc->talents.ranks[1])
-            UI_WriteServiceRow(x, y, 2, "Return all spent points", "Reset", "talent reset");
+        UI_WriteServiceRow(x, y, 6, "Switch to the other saved build", active ? "Spec 1" : "Spec 2", active ? "spec 1" : "spec 2");
+        if (spent) UI_WriteServiceRow(x, y, 7, "Return points in this build", "Reset", "talent reset");
     } else if (wc->social_open) {
         wowSocial_t const *social = &wc->social;
         uint32_t count = social->contacts.count;
@@ -1047,27 +1053,53 @@ static void UI_WriteCharacterSheet(edict_t *ent) {
             UI_WriteServiceRow(x, y, i - first, text, "Remove", command);
         }
     } else if (wc->crafting_open) {
-        wowProfessionInfo_t info = Wow_ProfessionInfo(ent);
-        uint32_t linen = 0;
-        FOR_LOOP(i, WOW_UI_INVENTORY_SLOTS)
-            if (wc->inventory[i].item_id == 2589) linen += wc->inventory[i].count;
-        snprintf(text, sizeof(text), "Skill %u / %u     Linen Cloth %u", info.skill, info.cap, linen);
-        UI_WriteTextFrame(x + PW(12), y + PH(37), PW(400), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
-        FOR_LOOP(i, Wow_RecipeCount()) {
-            wowRecipe_t const *recipe = Wow_Recipe(i);
-            if (!(wc->profession.flags & recipe->known_flag)) {
-                snprintf(text, sizeof(text), "%s   Skill %u   %u copper", recipe->name, recipe->required_skill, info.heavy_linen_cost_copper);
-                UI_WriteServiceRow(x, y, i, text, "Learn", info.can_learn_heavy_linen ? "firstaid_learn" : NULL);
-                continue;
+        wowProfessionState_t const *state = &wc->profession;
+        if (wc->trainer_serial && wc->selected_entity < (uint32_t)globals.num_edicts &&
+            Wow_EntityLocal(&wow_edicts[wc->selected_entity])->quest_id)
+            UI_WriteSimpleButton(x + PW(338), y + PH(5), PW(80), PH(22), "Quest", "quest");
+        snprintf(text, sizeof(text), "First Aid %u/%u     Skinning %u     Leatherworking %u",
+                 state->skill, state->cap, state->skinning, state->leatherworking);
+        UI_WriteTextFrame(x + PW(12), y + PH(37), PW(475), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        uint32_t start = wc->craft_page * WOW_CRAFT_ROWS;
+        FOR_LOOP(i, WOW_CRAFT_ROWS) {
+            wowRecipe_t const *recipe = Wow_Recipe(start + i);
+            if (!recipe) break;
+            bool known = Wow_RecipeKnown(state, recipe);
+            if (known) {
+                cstring_t cloth = recipe->reagent == 2589 ? "Linen" : recipe->reagent == 2592 ? "Wool" :
+                    recipe->reagent == 4306 ? "Silk" : recipe->reagent == 4338 ? "Mageweave" : "Light Leather";
+                snprintf(text, sizeof(text), "%s   %u %s", recipe->name, recipe->reagent_count, cloth);
+                snprintf(command, sizeof(command), "craft %u", recipe->spell);
+                UI_WriteServiceRow(x, y, i, text, "Create", wc->craft_ms ? NULL : command);
+            } else {
+                snprintf(text, sizeof(text), "%s   Skill %u   %uc", recipe->name, recipe->required_skill, recipe->training_cost);
+                snprintf(command, sizeof(command), "train_recipe %u", recipe->spell);
+                bool teach = Wow_TrainerReady(ent, recipe->profession);
+                UI_WriteServiceRow(x, y, i, text, "Learn", teach ? command : NULL);
             }
-            snprintf(text, sizeof(text), "%s   %u Linen Cloth", recipe->name, recipe->reagent_count);
-            snprintf(command, sizeof(command), "craft %u", recipe->spell);
-            UI_WriteServiceRow(x, y, i, text, "Create", command);
         }
-        if (info.cap == 75) {
-            snprintf(text, sizeof(text), "Journeyman   Level 10   Skill 50   %u copper", info.journeyman_cost_copper);
-            UI_WriteServiceRow(x, y, 2, text, "Train", info.can_train ? "firstaid_train" : NULL);
+        UI_WriteServiceRow(x, y, 5, "Browse recipes", "Next", "craft_next");
+        if (wc->craft_ms) {
+            wowRecipe_t const *active = Wow_RecipeBySpell(wc->craft_spell);
+            snprintf(text, sizeof(text), "Making %s   %us", active->name, (wc->craft_ms + 999u) / 1000);
+            UI_WriteServiceRow(x, y, 6, text, "Cancel", "craft_cancel");
+        } else if (Wow_TrainerReady(ent, WOW_PROFESSION_FIRST_AID) && state->cap < 225) {
+            bool expert = state->cap == 150;
+            snprintf(text, sizeof(text), "%s  Level %u  Skill %u  %uc", expert ? "Expert" : "Journeyman",
+                     expert ? WOW_FA_EXPERT_LEVEL : WOW_FA_JOURNEYMAN_LEVEL,
+                     expert ? WOW_FA_EXPERT_SKILL : WOW_FA_JOURNEYMAN_SKILL,
+                     expert ? WOW_FA_EXPERT_COST : WOW_FA_JOURNEYMAN_COST);
+            UI_WriteServiceRow(x, y, 6, text, "Train", "train_trade 0");
+        } else {
+            bool skin = Wow_TrainerReady(ent, WOW_PROFESSION_SKINNING);
+            bool leather = Wow_TrainerReady(ent, WOW_PROFESSION_LEATHERWORKING);
+            if ((skin && !state->skinning) || (leather && !state->leatherworking)) {
+                snprintf(text, sizeof(text), "%s   Level %u   %uc", skin ? "Skinning" : "Leatherworking",
+                         WOW_TRADE_APPRENTICE_LEVEL, WOW_TRADE_APPRENTICE_COST);
+                UI_WriteServiceRow(x, y, 6, text, "Train", skin ? "train_trade 1" : "train_trade 2");
+            } else UI_WriteServiceRow(x, y, 6, "Visit a trainer for new recipes and skills.", NULL, NULL);
         }
+        if (state->skinning) UI_WriteServiceRow(x, y, 7, "Right-click a looted beast to skin it.", NULL, NULL);
     }
 }
 
@@ -1091,27 +1123,27 @@ static void UI_WriteSpellbook(edict_t *ent) {
     UI_WriteTextFrame(x + PW(200), y + PH(42), PW(390), PH(20), wow_spells[selected].name, MAKE(color32_t, 255, 215, 120, 255), FONT_JUSTIFYLEFT);
     snprintf(text, sizeof(text), "Mana: %u   Cast: %.1f s   Range: %.0f   Cooldown: %.1f s", (unsigned)wow_spells[selected].mana_cost, Wow_TalentCastTime(ent, selected, wow_spells[selected].cast_time) / 1000.0f, wow_spells[selected].range, wow_spells[selected].cooldown_ms / 1000.0f);
     UI_WriteTextFrame(x + PW(200), y + PH(70), PW(405), PH(20), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
-    {
-        static cstring_t const descriptions[WOW_SPELL_COUNT] = {
-            "Attack the selected enemy with your weapon.",
-            "Launch a fire projectile at an enemy for 2 damage.",
-            "Launch a frost projectile for 3 damage and slow the enemy for 2 seconds.",
-            "Restore 2 health to yourself.",
-            "Blast an enemy instantly for 24 to 32 damage.",
-            "Launch a fire projectile for 31 to 45 damage."
-        };
-        UI_WriteTextFrame(x + PW(200), y + PH(135), PW(400), PH(38), descriptions[selected], COLOR32_WHITE, FONT_JUSTIFYLEFT);
-    }
-
+    UI_WriteTextFrame(x + PW(200), y + PH(131), PW(405), PH(35), Wow_SpellDescription(selected), COLOR32_WHITE, FONT_JUSTIFYLEFT);
     snprintf(command, sizeof(command), "spellbook_cast %u", (unsigned)selected);
     UI_WriteSimpleButton(x + PW(200), y + PH(100), PW(80), PH(24), "Cast", command);
-    if (Wow_GetPlayerClass() == WOW_CLASS_MAGE && !wc->fireball_rank2_learned) {
-        UI_WriteTextFrame(x + PW(200), y + PH(180), PW(340), PH(20), "Rank 2 training: 400 earned XP (prototype)", COLOR32_WHITE, FONT_JUSTIFYLEFT);
-        UI_WriteSimpleButton(x + PW(530), y + PH(178), PW(75), PH(22), "Learn", "spellbook_train_fireball");
+    bool trainer = Wow_TrainerReady(ent, WOW_CLASS_TRAINER);
+    if (trainer && Wow_EntityLocal(&wow_edicts[wc->selected_entity])->quest_id)
+        UI_WriteSimpleButton(x + PW(455), y + PH(6), PW(85), PH(22), "Quest", "quest");
+    unsigned lessons = 0;
+    for (uint32_t i = 0; i < wow_spell_count; ++i) {
+        wowSpellDef_t const *def = &wow_spells[i];
+        if (!Wow_SpellKnown(wc->character_class, i) || Wow_PlayerKnowsSpell(ent, i)) continue;
+        snprintf(text, sizeof(text), "%s   Level %u   %uc", def->name, def->required_level, def->learn_cost);
+        snprintf(command, sizeof(command), "train_spell %u", i);
+        float top = y + PH(164 + lessons++ * 25);
+        UI_WriteTextFrame(x + PW(200), top, PW(318), PH(21), text, COLOR32_WHITE, FONT_JUSTIFYLEFT);
+        if (trainer) UI_WriteSimpleButton(x + PW(525), top, PW(80), PH(22), "Learn", command);
     }
-    UI_WriteTextFrame(x + PW(12), y + PH(225), PW(500), PH(20), "Assign selected spell to an action slot:", COLOR32_WHITE, FONT_JUSTIFYLEFT);
+    if (lessons && !trainer)
+        UI_WriteTextFrame(x + PW(200), y + PH(240), PW(400), PH(20), "Visit your class trainer to learn ranks.", COLOR32_WHITE, FONT_JUSTIFYLEFT);
+    UI_WriteTextFrame(x + PW(12), y + PH(281), PW(500), PH(20), "Assign selected spell to an action slot:", COLOR32_WHITE, FONT_JUSTIFYLEFT);
     for (uint32_t i = 0; i < WOW_UI_ACTION_SLOTS; ++i) {
-        float sx = x + PW(12 + (i % 6) * 98), sy = y + PH(252 + (i / 6) * 72);
+        float sx = x + PW(12 + (i % 6) * 98), sy = y + PH(306 + (i / 6) * 72);
         snprintf(text, sizeof(text), "%u: %.12s", (unsigned)i + 1, wc->action_spells[i] < wow_spell_count ? wow_spells[wc->action_spells[i]].name : "Empty");
         snprintf(command, sizeof(command), "spellbook_bind %u %u", (unsigned)i, (unsigned)selected);
         UI_WriteSimpleButton(sx, sy, PW(94), PH(24), text, command);
@@ -1561,7 +1593,7 @@ void UI_WriteWowHud(edict_t *ent) {
     UI_WriteClickRegion(PX(910), PY(156), PW(78), PH(44), "questlog");
 
     static struct { cstring_t label, command; } const services[] = {
-        { "Spellbook", "spellbook" }, { "Flight paths (T)", "taxi" }, { "First Aid", "crafting" },
+        { "Spellbook", "spellbook" }, { "Flight paths (T)", "taxi" }, { "Professions", "crafting" },
         { "Character", "character" }, { "Talents", "talents" }, { "Social", "social" }
     };
     FOR_LOOP(i, sizeof(services) / sizeof(services[0]))

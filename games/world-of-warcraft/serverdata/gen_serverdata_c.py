@@ -449,6 +449,16 @@ def gen_vendor_spawns(output_dir):
                   'wowVendorSpawn_t const *Wow_VendorSpawn(uint32_t index) {',
                   '    return index < Wow_VendorSpawnCount() ? &vendor_spawns[index] : NULL;',
                   '}', ''])
+    trainers = {int(row['entry']) for row in read_named_csv('creatures.csv') if int(row['npcflag']) & 16}
+    lines.append('static const wowVendorSpawn_t trainer_spawns[] = {')
+    for entry, map_id, x, y, z, facing in read_csv('trainer_spawns.csv'):
+        if int(entry) not in trainers:
+            raise ValueError(f'No trainer flag on creature {entry}')
+        pos = ', '.join(c_float(n) for n in (x, y, z))
+        lines.append(f'    {{ {entry}, {map_id}, {{ {pos} }}, {c_float(facing)} }},')
+    lines.extend(['};', 'wowVendorSpawn_t const *Wow_TrainerSpawn(uint32_t index) {',
+                  '    return index < sizeof(trainer_spawns) / sizeof(*trainer_spawns) ? &trainer_spawns[index] : NULL;',
+                  '}', ''])
     with open(os.path.join(output_dir, 'g_vendor_spawns.c'), 'w') as f:
         f.write('\n'.join(lines))
     print(f'  vendor spawns: {len(rows)} rows')

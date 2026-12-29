@@ -228,12 +228,12 @@ static handle_t make_world_safe_locs_dbc(uint32_t *size_out) {
 }
 
 static handle_t make_creature_display_info_dbc(uint32_t *size_out) {
-    uint32_t displays[] = { 161, 193, 163, 188, 2072, 1287, 1844 }; /* 2072 = Deputy Willem (quest giver) */
+    uint32_t displays[] = { 161, 193, 163, 188, 2072, 1287, 1844, 5001 }; /* 2072 = Deputy Willem (quest giver) */
     uint32_t size;
-    uint8_t *data = alloc_dbc(7, 5, 1, &size);
+    uint8_t *data = alloc_dbc(8, 5, 1, &size);
     uint8_t *records = data + 20;
 
-    FOR_LOOP(i, 7) {
+    FOR_LOOP(i, 8) {
         uint8_t *record = records + i * 5 * sizeof(uint32_t);
 
         putfield(record, 0, displays[i]);
@@ -246,12 +246,12 @@ static handle_t make_creature_display_info_dbc(uint32_t *size_out) {
 
 static handle_t make_creature_model_data_dbc(uint32_t *size_out) {
     uint32_t size;
-    uint8_t *data = alloc_dbc(7, 15, 224, &size);
+    uint8_t *data = alloc_dbc(8, 15, 256, &size);
     uint8_t *records = data + 20;
-    uint8_t *strings = records + 7 * 15 * sizeof(uint32_t);
+    uint8_t *strings = records + 8 * 15 * sizeof(uint32_t);
     uint32_t cursor = 1;
 
-    FOR_LOOP(i, 7) {
+    FOR_LOOP(i, 8) {
         uint8_t *record = records + i * 15 * sizeof(uint32_t);
         char model_name[64];
         uint32_t model_offset;
@@ -2618,7 +2618,8 @@ TEST(wow_game, action_icons_receive_one_clock_based_cooldown_payload) {
         T_EQ(frame->command_button.radialEndTime, 5500);
         shaded++;
     }
-    T_EQ(shaded, 2);
+    T_EQ(wow_clients[0].action_spells[2], WOW_SPELL_WARRIOR_STRIKE);
+    T_EQ(shaded, 3); /* attack, class ability and heal */
 
     test_game_time += FRAMETIME;
     memset(test_layout_seen, 0, sizeof(test_layout_seen));
@@ -2642,7 +2643,7 @@ TEST(wow_game, fire_blast_cooldown_blocks_only_that_spell_and_updates_icon) {
     test_game_time = 10000;
     test_ui_frame_count = 0;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 8000);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 8000);
     T_EQ(local->mana, 125);
     bool found = false;
     FOR_LOOP(i, test_ui_frame_count) {
@@ -2658,12 +2659,12 @@ TEST(wow_game, fire_blast_cooldown_blocks_only_that_spell_and_updates_icon) {
     uint32_t mana = local->mana;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
     T_EQ(local->mana, mana);
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 6500);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 6500);
     local->health = 40;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "3" });
     T_EQ(local->health, 42);
     FOR_LOOP(i, 6500 / FRAMETIME) game->RunFrame();
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 0);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 0);
     game->Shutdown();
 }
 
@@ -2683,23 +2684,23 @@ TEST(wow_game, fire_blast_damage_and_rejected_casts) {
     local->mana = 39;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
     T_EQ(local->mana, 39);
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 0);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 0);
     T_EQ(local->gcd_time, 0);
     local->mana = 100;
     victim->dead = true;
     game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
     T_EQ(local->mana, 100);
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 0);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 0);
     T_EQ(local->gcd_time, 0);
     victim->dead = false;
     FOR_LOOP(i, 32) {
         local->mana = 100;
         local->gcd_time = 0;
-        local->spell_cooldown[WOW_SPELL_FIRE_BLAST] = 0;
+        local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST] = 0;
         victim->health = 1000;
         game->ClientCommand(player, 2, (cstring_t[]){ "wow_action", "6" });
         T_ASSERT(victim->health >= 968 && victim->health <= 976);
-        T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 8000);
+        T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 8000);
     }
     game->Shutdown();
 }
@@ -3286,7 +3287,7 @@ TEST(wow_game, spellbook_bind_clear_and_shared_cooldown) {
     T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = (wowClient_t *)player->client;
     wowEntityLocal_t *local = Wow_EntityLocal(player);
-    local->spell_cooldown[WOW_SPELL_FIRE_BLAST] = 5000;
+    local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST] = 5000;
     game->ClientCommand(player, 1, (cstring_t[]){"spellbook"});
     T_ASSERT(client->spellbook_open);
     local->health = 40;
@@ -3299,10 +3300,10 @@ TEST(wow_game, spellbook_bind_clear_and_shared_cooldown) {
     T_EQ(client->spellbook_selected, WOW_SPELL_FIRE_BLAST);
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "2", "4"});
     T_EQ(client->action_spells[2], WOW_SPELL_FIRE_BLAST);
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 5000);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 5000);
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "2", "clear"});
     T_EQ(client->action_spells[2], SPELL_NONE);
-    T_EQ(local->spell_cooldown[WOW_SPELL_FIRE_BLAST], 5000);
+    T_EQ(local->spell_cooldown[WOW_COOLDOWN_FIRE_BLAST], 5000);
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "999", "4"});
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "2", "999"});
     T_EQ(client->action_spells[2], SPELL_NONE);
@@ -3436,6 +3437,19 @@ TEST(wow_game, quest_journal_requires_nearby_giver_for_transactions) {
     game->Shutdown();
 }
 
+static edict_t *test_visit_trainer(struct game_export *game, edict_t *player, uint32_t entry) {
+    edict_t *npc = Wow_Spawn();
+    if (!npc) return NULL;
+    npc->s.origin = player->s.origin;
+    npc->s.origin2 = player->s.origin2;
+    Wow_EntityLocal(npc)->creature_entry = entry;
+    Wow_EntityLocal(npc)->health = 1;
+    char id[16];
+    snprintf(id, sizeof(id), "%u", npc->s.number);
+    game->ClientCommand(player, 2, (cstring_t[]){"interact", id});
+    return npc;
+}
+
 TEST(wow_game, fireball_rank_training_and_cast) {
     struct game_export *game = init_game();
     edict_t *player, *creature, *projectile = NULL;
@@ -3447,11 +3461,25 @@ TEST(wow_game, fireball_rank_training_and_cast) {
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "5"});
     game->ClientCommand(player, 3, (cstring_t[]){"spellbook_bind", "2", "5"});
     T_EQ(client->action_spells[2], SPELL_NONE);
-    game->ClientCommand(player, 1, (cstring_t[]){"spellbook_train_fireball"});
-    T_ASSERT(!client->fireball_rank2_learned);
+    edict_t *trainer = test_visit_trainer(game, player, 198);
+    T_NOT_NULL(trainer);
+    T_ASSERT(client->spellbook_open);
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    T_ASSERT(!Wow_PlayerKnowsSpell(player, WOW_SPELL_FIREBALL_RANK2));
     local->experience = 400;
-    game->ClientCommand(player, 1, (cstring_t[]){"spellbook_train_fireball"});
-    T_ASSERT(client->fireball_rank2_learned);
+    uint32_t before = local->copper;
+    trainer->s.origin.x += 11;
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    T_EQ(local->copper, before);
+    trainer->s.origin = player->s.origin;
+    ++Wow_EntityLocal(trainer)->spawn_serial;
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    T_ASSERT(!Wow_PlayerKnowsSpell(player, WOW_SPELL_FIREBALL_RANK2));
+    T_NOT_NULL(test_visit_trainer(game, player, 198));
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    T_ASSERT(Wow_PlayerKnowsSpell(player, WOW_SPELL_FIREBALL_RANK2));
+    T_EQ(local->copper, before - 100);
     T_EQ(client->action_spells[4], WOW_SPELL_FIREBALL_RANK2);
     creature = first_creature();
     T_NOT_NULL(creature);
@@ -3690,6 +3718,10 @@ TEST(wow_game, first_aid_crafting_atomic_inventory) {
     game->ClientCommand(player, 1, (cstring_t[]){"crafting"});
     T_ASSERT(client->crafting_open);
     game->ClientCommand(player, 2, (cstring_t[]){"craft", "3276"});
+    T_EQ(client->craft_ms, WOW_CRAFT_TIME);
+    for (unsigned i = 1; i < WOW_CRAFT_TIME / FRAMETIME; ++i) game->RunFrame();
+    T_EQ(client->inventory[0].item_id, 2589);
+    game->RunFrame();
     T_EQ(client->inventory[0].item_id, 2581);
     T_EQ(client->inventory[0].count, 1);
     T_EQ(client->inventory[1].item_id, 0);
@@ -3974,15 +4006,17 @@ TEST(wow_game, character_save_roundtrip_and_corruption_is_atomic) {
     source.rewarded_quests[8] = 4; source.taxi_known[2] = 8; source.exploration.visited[5] = 16;
     for (uint32_t i = 0; i < WOW_UI_ACTION_SLOTS; i++) source.action_spells[i] = SPELL_NONE;
     source.action_spells[2] = WOW_SPELL_ATTACK;
-    source.fireball_rank2_learned = true; player.copper = 123; player.experience = 456;
+    source.character_class = WOW_CLASS_WARRIOR;
+    source.learned_spells = 1u << WOW_SPELL_WARRIOR_STRIKE_R2;
+    player.copper = 123; player.experience = 27600;
     T_ASSERT(Wow_CharacterSavePath(path, &source, &player));
     T_EQ(Wow_CharacterLoadPath(path, &dest, &restored), 1);
     T_EQ(dest.inventory[0].count, 3); T_EQ(dest.bank[0].item_id, 118);
     T_EQ(dest.action_spells[0], SPELL_NONE); T_EQ(dest.action_spells[2], WOW_SPELL_ATTACK);
     T_EQ(dest.quest_log[0].quest_id, 42); T_EQ(dest.kill_progress[0][0], 3);
-    T_ASSERT(dest.quest_tracked[0] && dest.fireball_rank2_learned);
+    T_ASSERT(dest.quest_tracked[0] && dest.learned_spells == source.learned_spells);
     T_EQ(dest.rewarded_quests[8], 4); T_EQ(dest.taxi_known[2], 8); T_EQ(dest.exploration.visited[5], 16);
-    T_EQ(restored.copper, 123); T_EQ(restored.experience, 456);
+    T_EQ(restored.copper, 123); T_EQ(restored.experience, 27600);
     FILE *f = fopen(path, "wb"); T_ASSERT(f); T_EQ(fwrite("broken", 1, 6, f), 6); fclose(f);
     dest.inventory[0].count = 2; restored.copper = 999;
     T_EQ(Wow_CharacterLoadPath(path, &dest, &restored), -1);
@@ -4151,7 +4185,7 @@ TEST(wow_game, character_save_survives_failed_spawn_and_shutdown) {
     static char const incoming[] = "\\race\\Orc\\sex\\Male\\class\\1\\charid\\2000000000000002";
     static char const outgoing[] = "\\race\\Orc\\sex\\Male\\class\\1\\charid\\2000000000000001";
     char path[512], reference[512];
-    wowClient_t source = {0};
+    wowClient_t source = {.character_class = WOW_CLASS_WARRIOR};
     wowEntityLocal_t progression = { .copper = 625, .experience = 901 };
     test_save_path("wow-character-2000000000000002.sav", path, sizeof(path));
     test_save_path("character-before-failed-spawn.sav", reference, sizeof(reference));
@@ -4202,7 +4236,7 @@ TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {
     snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8");
     T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
     wowClient_t *client = &wow_clients[0]; wowEntityLocal_t *local = Wow_EntityLocal(&wow_edicts[0]);
-    client->fireball_rank2_learned = false;
+    client->learned_spells = 0;
     client->action_spells[0] = SPELL_NONE;
     client->action_spells[1] = WOW_SPELL_FIREBALL_RANK2;
     client->action_spells[2] = WOW_SPELL_FROSTBOLT;
@@ -4212,7 +4246,8 @@ TEST(wow_game, character_action_bindings_restore_and_validate_class_and_rank) {
     T_EQ(client->action_spells[1], SPELL_NONE);
     T_EQ(client->action_spells[2], WOW_SPELL_FROSTBOLT);
     T_STREQ(client->actions[2].icon, Wow_SpellIcon(WOW_SPELL_FROSTBOLT));
-    client->fireball_rank2_learned = true;
+    local->experience = 400;
+    client->learned_spells = 1u << WOW_SPELL_FIREBALL_RANK2;
     client->action_spells[1] = WOW_SPELL_FIREBALL_RANK2;
     T_ASSERT(Wow_CharacterSavePath(path, client, local));
     T_EQ(Wow_CharacterLoadPath(path, client, local), 1);
@@ -4308,25 +4343,28 @@ TEST(wow_game, earned_talent_and_first_aid_training_use_server_progress) {
     game->ClientCommand(player, 2, (cstring_t[]){"craft", "3276"});
     T_EQ(wc->inventory[6].count, 5);
     game->ClientCommand(player, 2, (cstring_t[]){"craft", "3275"});
+    for (unsigned i = 0; i < WOW_CRAFT_TIME / FRAMETIME; ++i) game->RunFrame();
     T_EQ(wc->profession.skill, 2);
     T_EQ(wc->inventory[6].count, 4);
     uint32_t copper = local->copper;
+    T_NOT_NULL(test_visit_trainer(game, player, 5759));
     wc->profession.skill = 39;
-    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_recipe", "3276"});
     T_EQ(local->copper, copper);
     wc->profession.skill = 40;
-    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
-    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_recipe", "3276"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_recipe", "3276"});
     T_EQ(local->copper, copper - 100);
     game->ClientCommand(player, 2, (cstring_t[]){"craft", "3276"});
+    for (unsigned i = 0; i < WOW_CRAFT_TIME / FRAMETIME; ++i) game->RunFrame();
     T_EQ(wc->inventory[6].count, 2);
     wc->profession.skill = 50;
-    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_train"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_trade", "0"});
     T_EQ(wc->profession.cap, 75);
     local->experience = 27600; /* level 10 */
     game->RunFrame();
     T_EQ(player->client->ps.stats[WOW_STAT_LEVEL], 10);
-    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_train"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_trade", "0"});
     T_EQ(wc->profession.cap, 150);
     T_EQ(local->copper, copper - 600);
     test_ui_frame_count = 0;
@@ -4335,8 +4373,8 @@ TEST(wow_game, earned_talent_and_first_aid_training_use_server_progress) {
     T_ASSERT(wow_test_button("talent 0"));
     game->ClientCommand(player, 2, (cstring_t[]){"talent", "0"});
     game->ClientCommand(player, 2, (cstring_t[]){"talent", "1"});
-    T_EQ(wc->talents.ranks[0], 1);
-    T_EQ(wc->talents.ranks[1], 0);
+    T_EQ(wc->talents.ranks[0][0], 1);
+    T_EQ(wc->talents.ranks[0][1], 0);
     edict_t *creature = first_creature();
     T_NOT_NULL(creature);
     creature->s.origin2 = player->s.origin2;
@@ -4344,7 +4382,7 @@ TEST(wow_game, earned_talent_and_first_aid_training_use_server_progress) {
     game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "1"});
     T_EQ(local->cast_duration, 1400);
     game->ClientCommand(player, 2, (cstring_t[]){"talent", "reset"});
-    T_EQ(wc->talents.ranks[0], 1);
+    T_EQ(wc->talents.ranks[0][0], 1);
     game->Shutdown();
 }
 
@@ -4371,6 +4409,9 @@ TEST(wow_game, contact_commands_and_character_progress_are_isolated_and_durable)
     test_ui_frame_count = 0;
     game->ClientCommand(player, 1, (cstring_t[]){"social"});
     T_ASSERT(wow_test_button("social remove Mira"));
+    wc->profession.skinning = 3;
+    wc->profession.leatherworking = 2;
+    wc->profession.trade_flags = WOW_PROFESSION_KNOWN_LEATHER_BOOTS | WOW_PROFESSION_KNOWN_ARMOR_KIT;
     wc->profession.skill = 47;
     wc->profession.flags |= WOW_PROFESSION_KNOWN_HEAVY_LINEN;
     T_ASSERT(Wow_CharacterSavePath(path, wc, local));
@@ -4385,13 +4426,16 @@ TEST(wow_game, contact_commands_and_character_progress_are_isolated_and_durable)
     T_STREQ(restored.social.contacts.entries[0].note, "First Aid");
     T_EQ(restored.social.contacts.entries[0].ignored, 0);
     T_EQ(restored.equipment.main, 37);
-    T_EQ(restored.talents.ranks[1], 1);
+    T_EQ(restored.talents.ranks[0][1], 1);
+    T_EQ(restored.profession.skinning, 3);
+    T_EQ(restored.profession.leatherworking, 2);
+    T_EQ(restored.profession.trade_flags, wc->profession.trade_flags);
     T_EQ(restored.profession.skill, 47);
     T_EQ(restored.profession.flags, wc->profession.flags);
     T_EQ(progress.experience, 27600);
     game->ClientCommand(player, 3, (cstring_t[]){"social", "remove", "mIrA"});
     T_EQ(wc->social.contacts.count, 0);
-    for (uint32_t version = 1; version <= 2; version++) {
+    for (uint32_t version = 1; version <= 3; version++) {
         FILE *f = fopen(path, "r+b");
         T_NOT_NULL(f);
         T_EQ(fseek(f, sizeof(uint32_t), SEEK_SET), 0);
@@ -4686,5 +4730,280 @@ TEST(wow_game, gear_bonuses_and_derived_stats_survive_logout_without_accumulatin
     game->ClientCommand(player, 1, (cstring_t[]){"unequip"});
     T_EQ(wc->attack_power, power);
     T_EQ(wc->armor, armor);
+    game->Shutdown();
+}
+
+TEST(wow_game, professions_and_spell_ranks_cannot_be_bought_remotely) {
+    struct game_export *game = init_game();
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 27600;
+    game->RunFrame();
+    uint32_t copper = local->copper;
+    wc->profession.skill = 50;
+    game->ClientCommand(player, 1, (cstring_t[]){"crafting"});
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_learn"});
+    game->ClientCommand(player, 1, (cstring_t[]){"firstaid_train"});
+    game->ClientCommand(player, 1, (cstring_t[]){"spellbook_train_fireball"});
+    game->ClientCommand(player, 2, (cstring_t[]){"train_spell", "5"});
+    T_EQ(wc->profession.cap, 75);
+    T_EQ(local->copper, copper);
+    T_ASSERT(!Wow_PlayerKnowsSpell(player, WOW_SPELL_FIREBALL_RANK2));
+    game->Shutdown();
+}
+
+TEST(wow_game, crafting_cancellation_preserves_materials_and_skill) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wc->inventory[6] = (wowHudIcon_t){"cloth", "Linen Cloth", 2, 2589};
+    game->ClientCommand(player, 1, (cstring_t[]){"crafting"});
+    game->ClientCommand(player, 2, (cstring_t[]){"craft", "3275"});
+    game->RunFrame();
+    T_EQ(wc->inventory[6].count, 2);
+    game->ClientCommand(player, 1, (cstring_t[]){"craft_cancel"});
+    for (unsigned i = 0; i < 40; ++i) game->RunFrame();
+    T_EQ(wc->inventory[6].count, 2);
+    T_EQ(wc->profession.skill, 1);
+    game->Shutdown();
+}
+
+TEST(wow_game, all_playable_classes_have_tiered_talents_and_rank_training) {
+    static uint8_t const classes[] = {1, 2, 3, 4, 5, 7, 8, 9, 11};
+    FOR_LOOP(i, sizeof(classes)) {
+        uint32_t n = 0;
+        FOR_LOOP(j, WOW_SPELL_COUNT) if (Wow_SpellKnown(classes[i], j)) ++n;
+        T_ASSERT(n >= 3);
+        T_NOT_NULL(Wow_TalentName(classes[i], 4));
+    }
+}
+
+TEST(wow_game, spell_ranks_validate_classes_levels_prerequisites_and_effects) {
+    static uint8_t const classes[] = {1, 2, 3, 4, 5, 7, 8, 9, 11};
+    static uint8_t const rank1[] = {6, 8, 10, 12, 14, 16, 1, 18, 20};
+    static uint8_t const rank2[] = {7, 9, 11, 13, 15, 17, 5, 19, 21};
+    struct game_export *game = init_game();
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\1");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 200000;
+    local->copper = 10000;
+    game->RunFrame();
+
+    FOR_LOOP(i, sizeof(classes)) {
+        wc->character_class = classes[i];
+        wc->learned_spells = 0;
+        T_ASSERT(Wow_PlayerKnowsSpell(player, rank1[i]));
+        T_ASSERT(!Wow_PlayerKnowsSpell(player, rank2[i]));
+        T_ASSERT(Wow_LearnSpell(player, rank2[i]));
+        T_ASSERT(Wow_PlayerKnowsSpell(player, rank2[i]));
+        T_ASSERT(Wow_LearnedSpellsValid(wc->learned_spells, classes[i], 20));
+    }
+    wc->character_class = WOW_CLASS_MAGE;
+    wc->learned_spells = 0;
+    local->experience = 0; local->copper = 10000;
+    T_ASSERT(!Wow_LearnSpell(player, WOW_SPELL_FIREBALL_RANK2));
+    local->experience = 200000; local->copper = 99;
+    T_ASSERT(!Wow_LearnSpell(player, WOW_SPELL_FIREBALL_RANK2));
+    T_ASSERT(!Wow_LearnedSpellsValid(1u << 31, WOW_CLASS_MAGE, 60));
+
+    wc->character_class = 3;
+    edict_t *target = Wow_Spawn();
+    T_NOT_NULL(target);
+    wowEntityLocal_t *victim = Wow_EntityLocal(target);
+    target->svflags |= SVF_MONSTER;
+    target->s.flags |= EF_HOSTILE;
+    target->s.origin = player->s.origin;
+    target->s.origin2 = player->s.origin2;
+    victim->hostile = true; victim->health = 100;
+    wc->selected_entity = target->s.number;
+    game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "10"});
+    game->RunFrame();
+    T_ASSERT(victim->health < 100);
+
+    wc->character_class = WOW_CLASS_PALADIN;
+    wc->selected_entity = 0;
+    local->gcd_time = 0;
+    local->health = 1;
+    game->ClientCommand(player, 2, (cstring_t[]){"spellbook_cast", "8"});
+    game->RunFrame();
+    T_ASSERT(local->health > 1);
+    game->Shutdown();
+}
+
+#include "wow_test_trades.h"
+
+TEST(wow_game, trainer_spawns_and_class_lessons_share_one_cooldown_per_spell) {
+    struct game_export *game = init_game();
+    test_vendor_fixture = true;
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\8");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0], *npc = NULL;
+    wowClient_t *wc = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 27600;
+    game->RunFrame();
+    game->ClientBegin(player);
+    player->s.origin = (vec3_t){-8851.57f, -188.234f, 89.4958f};
+    player->s.origin2 = (vec2_t){player->s.origin.x, player->s.origin.y};
+    Wow_SpawnVendors(&player->s.origin2);
+    Wow_SpawnVendors(&player->s.origin2);
+    unsigned copies = 0;
+    for (uint32_t i = MAX_CLIENTS; i < (uint32_t)globals.num_edicts; i++) {
+        if (!wow_edicts[i].inuse || Wow_EntityLocal(&wow_edicts[i])->creature_entry != 198) continue;
+        copies++;
+        npc = &wow_edicts[i];
+    }
+    T_EQ(copies, 1);
+    if (!npc) { game->Shutdown(); return; }
+    test_ui_frame_count = 0;
+    wow_trade_interact(game, player, npc);
+    T_ASSERT(wow_test_button("train_spell 23"));
+    uint32_t copper = local->copper;
+    wow_trade_command(game, player, "train_spell", WOW_SPELL_MAGE_FIREBLAST_R2);
+    T_EQ(wc->action_spells[6], WOW_SPELL_MAGE_FIREBLAST_R2);
+    T_EQ(local->copper, copper - 300);
+    T_ASSERT(Wow_PlayerKnowsSpell(player, WOW_SPELL_FIRE_BLAST));
+    edict_t *target = first_creature();
+    T_NOT_NULL(target);
+    target->s.origin2 = player->s.origin2;
+    target->s.origin = player->s.origin;
+    Wow_EntityLocal(target)->health = 100;
+    wc->selected_entity = target->s.number;
+    local->mana = 100;
+    wow_trade_command(game, player, "wow_action", 6);
+    T_EQ(local->mana, 45);
+    T_EQ(Wow_EntityLocal(target)->health, 65);
+    local->gcd_time = 0;
+    wow_trade_command(game, player, "spellbook_cast", WOW_SPELL_FIRE_BLAST);
+    T_EQ(local->mana, 45);
+    T_EQ(Wow_EntityLocal(target)->health, 65);
+    game->Shutdown();
+}
+
+TEST(wow_game, talent_builds_reload_with_independent_points_and_live_bonuses) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 200000;
+    game->RunFrame();
+    uint32_t base = Wow_MaxHealth(player);
+    wow_trade_command(game, player, "talent", 3);
+    T_EQ(wc->talents.ranks[0][3], 0);
+    FOR_LOOP(i, 5) wow_trade_command(game, player, "talent", 0);
+    wow_trade_command(game, player, "talent", 3);
+    T_ASSERT(Wow_MaxHealth(player) > base);
+    wow_trade_command(game, player, "spec", 2);
+    T_EQ(Wow_MaxHealth(player), base);
+    wow_trade_command(game, player, "talent", 1);
+    char path[512];
+    snprintf(path, sizeof(path), "%s", Test_TempPath("wow-dual-build.sav"));
+    T_ASSERT(Wow_CharacterSavePath(path, wc, local));
+    wc->talents.ranks[0][0] = 0;
+    T_ASSERT(!Wow_CharacterSavePath(path, wc, local)); /* invalid inactive build */
+    wc->talents = (wowTalents_t){0};
+    T_EQ(Wow_CharacterLoadPath(path, wc, local), 1);
+    T_EQ(wc->talents.active_spec, 1);
+    T_EQ(wc->talents.ranks[0][3], 1);
+    T_EQ(wc->talents.ranks[1][1], 1);
+    game->ClientCommand(player, 2, (cstring_t[]){"talent", "reset"});
+    T_EQ(wc->talents.ranks[1][1], 0);
+    wow_trade_command(game, player, "spec", 1);
+    T_ASSERT(Wow_MaxHealth(player) > base);
+    T_EQ(Wow_TalentMeleeDamage(player, NULL, 12, 4), 24);
+    remove(path);
+    game->Shutdown();
+}
+
+TEST(wow_game, craft_interrupts_on_damage_movement_and_material_change) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wc->inventory[6] = (wowHudIcon_t){"cloth", "Linen Cloth", 1, 2589};
+    game->ClientCommand(player, 1, (cstring_t[]){"crafting"});
+    wow_trade_command(game, player, "craft", 3275);
+    T_ASSERT(wc->craft_ms);
+    Wow_ApplyDamage(player, NULL, 1);
+    T_EQ(wc->craft_ms, 0);
+    T_EQ(wc->inventory[6].count, 1);
+    wow_trade_command(game, player, "craft", 3275);
+    T_ASSERT(wc->craft_ms);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "1", "0", "328", "8.5"});
+    game->RunFrame();
+    T_EQ(wc->craft_ms, 0);
+    game->ClientCommand(player, 5, (cstring_t[]){"move", "0", "0", "328", "8.5"});
+    wow_trade_command(game, player, "craft", 3275);
+    T_ASSERT(wc->craft_ms);
+    T_ASSERT(Wow_InventoryRemove(wc, 6, 1));
+    FOR_LOOP(i, WOW_CRAFT_TIME / FRAMETIME) game->RunFrame();
+    T_EQ(wc->craft_ms, 0);
+    T_EQ(wc->profession.skill, 1);
+    FOR_LOOP(i, WOW_UI_INVENTORY_SLOTS) T_ASSERT(wc->inventory[i].item_id != 1251);
+    game->Shutdown();
+}
+
+TEST(wow_game, trainer_rank_and_casting_talent_change_damage_cost_and_time) {
+    struct game_export *game = init_game();
+    snprintf(test_playerinfo, sizeof(test_playerinfo), "\\race\\Human\\sex\\Male\\class\\5");
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wowEntityLocal_t *local = Wow_EntityLocal(player);
+    local->experience = 200000;
+    game->RunFrame();
+    T_NOT_NULL(test_visit_trainer(game, player, 375));
+    wow_trade_command(game, player, "train_spell", WOW_SPELL_PRIEST_SMITE_R2);
+    T_EQ(wc->action_spells[2], WOW_SPELL_PRIEST_SMITE_R2);
+    FOR_LOOP(i, 5) wow_trade_command(game, player, "talent", 1);
+    FOR_LOOP(i, 2) wow_trade_command(game, player, "talent", 2);
+    edict_t *target = first_creature();
+    T_NOT_NULL(target);
+    target->s.origin = player->s.origin;
+    target->s.origin2 = player->s.origin2;
+    wowEntityLocal_t *victim = Wow_EntityLocal(target);
+    victim->health = 100;
+    wc->selected_entity = target->s.number;
+    local->mana = 100;
+    wow_trade_command(game, player, "wow_action", 2);
+    T_EQ(local->cast_duration, 1400);
+    T_EQ(victim->health, 100);
+    T_EQ(local->mana, 100);
+    wow_trade_command(game, player, "spec", 2);
+    T_EQ(wc->talents.active_spec, 0);
+    FOR_LOOP(i, 1400 / FRAMETIME) game->RunFrame();
+    T_EQ(victim->health, 92);
+    T_EQ(local->mana, 89);
+    game->Shutdown();
+}
+
+TEST(wow_game, light_armor_kit_follows_the_reinforced_chest_item) {
+    struct game_export *game = init_game();
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    edict_t *player = &wow_edicts[0];
+    wowClient_t *wc = &wow_clients[0];
+    wc->inventory[6] = (wowHudIcon_t){"kit", "Light Armor Kit", 2, 2304};
+    wc->inventory[7] = (wowHudIcon_t){"vest", "Tattered Cloth Vest", 1, 193};
+    wc->inventory[8] = wc->inventory[7];
+    wow_trade_command(game, player, "bag_use", 6);
+    T_EQ(wc->inventory[6].count, 2);
+    game->ClientCommand(player, 3, (cstring_t[]){"equip", "7", "chest"});
+    uint32_t base = wc->armor;
+    wow_trade_command(game, player, "bag_use", 6);
+    wow_trade_command(game, player, "bag_use", 6);
+    T_EQ(wc->inventory[6].count, 1);
+    T_EQ(wc->armor, base + 8);
+    game->ClientCommand(player, 3, (cstring_t[]){"equip", "8", "chest"});
+    T_EQ(wc->armor, base);
+    game->ClientCommand(player, 3, (cstring_t[]){"equip", "8", "chest"});
+    T_EQ(wc->armor, base + 8);
     game->Shutdown();
 }

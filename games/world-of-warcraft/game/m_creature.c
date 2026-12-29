@@ -4,8 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define WOW_AMBIENT_CREATURE_COUNT 64
-#define WOW_QUEST_LOCATION_BUDGET  32
 /* WOW_CREATURE_DISPLAY_* constants live in g_wow_local.h (shared with loot table). */
 
 /* World markers are M2 models; GossipFrame BLPs are only dialog-list icons. */
@@ -403,14 +401,90 @@ void Wow_SpawnAmbientCreatures(vec2_t const *origin) {
     fprintf(stderr, "WoW spawned %u ambient creatures from %u DBC display types\n", (unsigned)spawned, (unsigned)(sizeof(wow_ambient_creature_types) / sizeof(wow_ambient_creature_types[0])));
 }
 
+/* Quest-independent service NPCs share the same model and interaction path. */
+static bool Wow_SpawnService(wowVendorSpawn_t const *v, bool trainer) {
+    wowCreature_t const *creature = Wow_CreatureByEntry(v->entry);
+    wowCreatureModel_t const *model = Wow_CreaturePrimaryModel(creature);
+    PATHSTR path;
+    float scale = 1.0f, radius = 1.0f;
+    edict_t *ent;
+    wowEntityLocal_t *local;
+    if (!model || !Wow_CachedCreatureModel(model->display_id, path, sizeof(path), &scale, &radius)) return false;
+    ent = Wow_Spawn();
+    if (!ent) return false;
+    ent->s.model = G_RegisterModel(path);
+    if (!ent->s.model) { ent->inuse = false; return false; }
+    local = Wow_EntityLocal(ent);
+    local->creature_entry = v->entry;
+    local->trainer_spawn = trainer;
+    local->service_spawn = !trainer;
+    local->display_id = model->display_id;
+    local->home = (vec2_t){ v->position.x, v->position.y };
+    local->yaw = (float)RAD2DEG(v->orientation);
+    local->health = 1;
+    local->idle = Wow_AIIdle;
+    local->think = Wow_RunCreatureFrame;
+    ent->s.origin = v->position;
+    ent->s.origin2 = local->home;
+    ent->s.scale = scale * model->display_scale;
+    ent->s.radius = radius;
+    ent->s.player = 2;
+    ent->s.class_id = model->display_id;
+    ent->s.name = Wow_StoreName(creature->name);
+    ent->s.angle = v->orientation;
+    ent->s.flags = EF_GROUND_ANCHOR;
+    ent->svflags |= SVF_MONSTER;
+    Wow_SetStandMove(ent);
+    return true;
+}
+
+/* Keep only the nearest instructor for each useful service. Retire a distant
+ * instructor before filling the slot so travel cannot strand a full pool. */
+static void Wow_SpawnTrainers(vec2_t const *origin) {
+    wowVendorSpawn_t const *nearest[WOW_TRAINER_BUDGET] = {0};
+    float best[WOW_TRAINER_BUDGET] = {0};
+    uint32_t map = CM_WowGetMapId(), count = 0;
+    wowVendorSpawn_t const *v;
+    for (uint32_t i = 0; (v = Wow_TrainerSpawn(i)); i++) {
+        if (v->map != map) continue;
+        float dx = v->position.x - origin->x, dy = v->position.y - origin->y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 > 150 * 150) continue;
+        int role = 1 + Wow_TrainerKind(Wow_CreatureByEntry(v->entry), wow_clients[0].character_class);
+        if (role < 0 || (nearest[role] && d2 >= best[role])) continue;
+        nearest[role] = v;
+        best[role] = d2;
+    }
+    for (uint32_t i = MAX_CLIENTS; i < (uint32_t)globals.num_edicts; i++) {
+        edict_t *ent = &wow_edicts[i];
+        if (!ent->inuse) continue;
+        wowEntityLocal_t *local = Wow_EntityLocal(ent);
+        bool keep = false;
+        FOR_LOOP(j, sizeof(nearest) / sizeof(*nearest)) {
+            v = nearest[j];
+            if (!v || v->entry != local->creature_entry || Vector3_distance(&v->position, &ent->s.origin) > 1) continue;
+            nearest[j] = NULL;
+            keep = true;
+        }
+        if (local->trainer_spawn && !keep && !local->quest_id) {
+            if (gi.UnlinkEntity) gi.UnlinkEntity(ent);
+            ent->inuse = false;
+        } else count++;
+    }
+    FOR_LOOP(i, sizeof(nearest) / sizeof(*nearest)) {
+        if (count + MAX_CLIENTS + WOW_DYNAMIC_RESERVE >= (uint32_t)globals.max_edicts) break;
+        if (nearest[i] && Wow_SpawnService(nearest[i], true)) count++;
+    }
+}
+
 /* Imported vendor-only NPCs complement quest givers. Keep eight edicts free for
  * projectiles and corpses, and do not spawn another copy of a quest giver. */
 void Wow_SpawnVendors(vec2_t const *origin) {
-    enum { VENDOR_BUDGET = 8, VENDOR_RESERVE = 8 };
-    wowGiverSort_t nearest[VENDOR_BUDGET];
+    wowGiverSort_t nearest[WOW_VENDOR_BUDGET];
     uint32_t count = 0, spawned = 0, active = 0, occupied = 0;
     bool closed = false;
     if (!origin) return;
+    Wow_SpawnTrainers(origin);
     for (uint32_t i = MAX_CLIENTS; i < (uint32_t)globals.num_edicts; i++) {
         edict_t *ent = &wow_edicts[i];
         wowEntityLocal_t *local = Wow_EntityLocal(ent);
@@ -463,45 +537,15 @@ void Wow_SpawnVendors(vec2_t const *origin) {
         if (duplicate) continue;
         pos = 0;
         while (pos < count && nearest[pos].dist2 <= d2) pos++;
-        if (pos >= VENDOR_BUDGET) continue;
-        if (count < VENDOR_BUDGET) count++;
+        if (pos >= WOW_VENDOR_BUDGET) continue;
+        if (count < WOW_VENDOR_BUDGET) count++;
         memmove(&nearest[pos + 1], &nearest[pos], (count - pos - 1) * sizeof(nearest[0]));
         nearest[pos] = (wowGiverSort_t){ d2, i };
     }
     for (uint32_t i = 0; i < count; i++) {
         wowVendorSpawn_t const *v = Wow_VendorSpawn(nearest[i].idx);
-        wowCreature_t const *creature = Wow_CreatureByEntry(v->entry);
-        wowCreatureModel_t const *model = Wow_CreaturePrimaryModel(creature);
-        PATHSTR path;
-        float scale = 1.0f, radius = 1.0f;
-        edict_t *ent;
-        wowEntityLocal_t *local;
-        if (active >= VENDOR_BUDGET || occupied + MAX_CLIENTS >= (uint32_t)globals.max_edicts - VENDOR_RESERVE) break;
-        if (!model || !Wow_CachedCreatureModel(model->display_id, path, sizeof(path), &scale, &radius)) continue;
-        ent = Wow_Spawn();
-        if (!ent) break;
-        ent->s.model = G_RegisterModel(path);
-        if (!ent->s.model) { ent->inuse = false; continue; }
-        local = Wow_EntityLocal(ent);
-        local->creature_entry = v->entry;
-        local->service_spawn = true;
-        local->display_id = model->display_id;
-        local->home = (vec2_t){ v->position.x, v->position.y };
-        local->yaw = (float)RAD2DEG(v->orientation);
-        local->health = 1;
-        local->idle = Wow_AIIdle;
-        local->think = Wow_RunCreatureFrame;
-        ent->s.origin = v->position;
-        ent->s.origin2 = local->home;
-        ent->s.scale = scale * model->display_scale;
-        ent->s.radius = radius;
-        ent->s.player = 2;
-        ent->s.class_id = model->display_id;
-        ent->s.name = Wow_StoreName(creature->name);
-        ent->s.angle = v->orientation;
-        ent->s.flags = EF_GROUND_ANCHOR;
-        ent->svflags |= SVF_MONSTER;
-        Wow_SetStandMove(ent);
+        if (active >= WOW_VENDOR_BUDGET || occupied + MAX_CLIENTS >= (uint32_t)globals.max_edicts - WOW_DYNAMIC_RESERVE) break;
+        if (!Wow_SpawnService(v, false)) continue;
         spawned++;
         active++;
         occupied++;

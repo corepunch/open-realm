@@ -1,6 +1,6 @@
 # Equipment and attacks
 
-Open **Character** to see XP, [attributes](attributes.md), weapon damage, timing, armor and remaining durability. In the [backpack](backpack.md), select an item and choose **Equip**. The starter weapon depends on class. [Merchants](merchants.md) carry a dagger, a shortbow, a buckler and four pieces of Tattered Cloth.
+Open **Character** to see XP, [attributes](attributes.md), weapon damage, timing, armor and remaining durability. In the [backpack](backpack.md), select an item and choose **Equip**. The starter weapon depends on class. [Leatherworking](crafting.md#skinning-and-leatherworking) makes boots and armor kits. A chest piece retains its reinforcement through exchanges, bank storage and buyback. [Merchants](merchants.md) carry a dagger, a shortbow, a buckler and four pieces of Tattered Cloth.
 
 | Console command | Action |
 | --- | --- |

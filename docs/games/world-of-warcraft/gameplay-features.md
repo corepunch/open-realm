@@ -8,17 +8,17 @@ The `openwow` game module owns gameplay and sends UI state to the generic client
 |------|---------------|--------|
 | Creatures and combat | Bounded imported spawn data, melee timing, several class spells, damage/death states, loot and corpse decay. | `game/g_ai.c`, `game/g_wow.c`, `game/m_creature.c`, `game/g_gameobject.c` |
 | Quests | Server-owned quest state, giver dialogs, paged journal, kill objectives, tracking and one-time XP/copper rewards. | [Quest UI and server data](quest-ui.md) |
-| Character setup and saves | Race/class/appearance creation, character IDs, and versioned per-character saves for inventory/bank, copper/XP, quest state, learned Fireball rank, taxi discovery, explored areas and class-valid action bindings. | [Character display](m2-and-character-display.md), [character progress](character-progress.md) |
+| Character setup and saves | Race, class, appearance and character identity. Version 4 saves both talent builds, learned ranks, profession skills, recipes, equipment, contacts and world progress. | [Character progress](character-progress.md) |
 | Backpack and bank | Sixteen slots each with moves, splits, known-item stacking, consumables, bandages and validated whole-stack bank transfers. The item catalog is intentionally small. | [Backpack](backpack.md), [bank](bank.md) |
-| Spellbook and action bar | A short server-authored class spell list, casts through shared validation, twelve bindable slots, cooldown state and one learnable Fireball rank. | [Spellbook](spellbook.md) |
+| Spellbook and action bar | Nine class lists, 24 spell entries, trainer purchases and twelve bindable slots. A learned upgrade replaces bound copies of its previous rank. | [Spellbook](spellbook.md) |
 | Merchants | Nearby imported service NPCs expose shared stock, buy/sell, twelve-entry session buyback, repairs and personal bank access. | [Merchants](merchants.md), [bank](bank.md) |
 | Flight paths | DBC-backed directed routes through discovered nodes, fare validation and server-driven movement along route points. | [Flight paths](taxi.md) |
-| First Aid | Linen and Heavy Linen Bandages, interruptible healing, skill gains, recipe learning and Journeyman training. | [Crafting](crafting.md) |
+| Professions | First Aid through Expert, Skinning, Leatherworking, timed crafting, skill gains and trainer lessons. | [Crafting](crafting.md) |
 | XP and levels | Hostile kills and quest rewards advance the character through level 60. Base attributes and combat values reflect race, class, level and equipped items. | [Character progress](character-progress.md), [attributes](attributes.md) |
 | Equipment | Seven slots, proficiency checks, cloth and shields, visible weapons, independent off-hand swings, ranged attacks, death wear and repairs. | [Equipment](equipment.md), [weapon rules](weapon-rules.md) |
 | Consumables | Healing potions have a cooldown. Eating restores health over time and can be interrupted. | [Consumables](consumables.md) |
 | Player death | Release at a friendly graveyard and return to the body to reclaim it. | [Spirit recovery](spirit.md) |
-| Talents | Warriors and Mages can learn, rank up and reset two talents each. | [Talents](talents.md) |
+| Talents | Each of nine classes has six choices across three tiers and two independently saved builds. | [Talents](talents.md) |
 | Social | Local friends and ignored names, notes, session status and dice rolls. | [Social commands](social.md) |
 | World map and exploration | Current zone/continent views, zone list, landmarks, quest pins, player marker and character-owned subzone discovery. | [World map](world-map.md) |
 | Terrain movement and water | Server-side ground/WMO queries plus Classic MCLQ and MH2O water surfaces. The game switches from wading to swimming as depth increases. | [Terrain and world rendering](terrain-and-world-rendering.md) |
@@ -61,9 +61,9 @@ To add a new creature type: add a `wowLootEntry_t` row to `wow_loot_table[]` and
 | Area | Current limit |
 |------|---------------|
 | Items and stats | Expand armor types, slots and item effects. Weapon master training, skill ratings and ammunition remain open. See [equipment](equipment.md). |
-| Spell progression | The spellbook and first-tier [talents](talents.md) cover a subset of classes and spells. Multi-tier prerequisites and dual specialization remain open. |
-| Professions and trainers | [First Aid](crafting.md) supports two linen recipes. NPC trainers, crafting cast times, other trades and later materials remain open. |
-| Service coverage | Merchant prices/catalog are shared prototype data, and imported service spawn positions currently cover map 0. Taxi travel excludes map-changing legs and has no mount presentation. See [merchants](merchants.md) and [flight paths](taxi.md). |
+| Spell progression | The current [catalog](spellbook.md) stops at rank 2. [Talents](talents.md) cover six choices per class. Additional abilities, ranks and branches remain open. |
+| Professions and trainers | [First Aid](crafting.md) stops at skill 225. Skinning and Leatherworking stop at 75. More trades, resource types, recipes and batch crafting remain open. |
+| Service coverage | Merchant prices/catalog are shared prototype data, with merchant positions on map 0 and instructor positions on maps 0 and 1. Taxi travel excludes map-changing legs and has no mount presentation. See [merchants](merchants.md) and [flight paths](taxi.md). |
 | Map and liquid scope | Map selection uses installed Classic area bounds. Party markers and interactive map objects remain open. Water/ocean surfaces support swimming, while magma/slime and their effects are outside the current liquid path. See [world map](world-map.md) and [terrain rendering](terrain-and-world-rendering.md). |
 | Gestures and community | Contacts are local. Chat delivery, remote presence, whispers, guilds, parties, PvP queues and protocol login remain open. |
 | Progression and death | Extend training beyond the current choices. Corpse recovery currently requires a graveyard on the same map and ends with the session. |

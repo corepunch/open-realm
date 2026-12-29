@@ -158,6 +158,7 @@ void Wow_PlayerDied(edict_t *player) {
     client->loot_generation = 0;
     client->loot_snap_count = 0;
     memset(client->loot_snap, 0, sizeof(client->loot_snap));
+    Wow_CancelCraft(client);
     Wow_ConsumableInterrupt(player);
 }
 

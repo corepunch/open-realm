@@ -101,6 +101,7 @@ void Wow_ApplyDamage(edict_t *target, edict_t *attacker, uint32_t damage) {
     if (target->client && ((wowClient_t *)target->client)->taxi_flying) return;
 
     Wow_ConsumableInterrupt(target);
+    if (target->client) Wow_CancelCraft((wowClient_t *)target->client);
     target_local->bandage_ticks = 0; /* damage interrupts First Aid */
     actual = MIN(damage, target_local->health);
     /* Push damage flash events to player client (entity 0). */

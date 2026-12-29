@@ -124,12 +124,16 @@ static wowItemDef_t const wow_item_defs[] = {
     { 1251, "Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20 },
     { 2581, "Heavy Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20 },
     { 2589,  "Linen Cloth",       "Interface\\Icons\\INV_Fabric_Linen_01.blp", 20 },
-    { 4234,  "Light Leather",     "Interface\\Icons\\INV_Misc_Leather_01.blp", 20 },
+    { 2592, "Wool Cloth", "Interface\\Icons\\INV_Fabric_Wool_01.blp", 20 },
+    { 4306, "Silk Cloth", "Interface\\Icons\\INV_Fabric_Silk_01.blp", 20 },
+    { 4338, "Mageweave Cloth", "Interface\\Icons\\INV_Fabric_Mageweave_01.blp", 20 },
+    { 2304, "Light Armor Kit", "Interface\\Icons\\INV_Misc_ArmorKit_17.blp", 10 },
+    { 2318,  "Light Leather",     "Interface\\Icons\\INV_Misc_Leather_01.blp", 20 },
     { 12208, "Raw Boar Ribs",     "Interface\\Icons\\INV_Misc_Food_11.blp", 20 },
     { 6083,  "Kobold Candle",     "Interface\\Icons\\INV_Misc_Candle_01.blp", 20 },
     { 7974,  "Murloc Eye",        "Interface\\Icons\\INV_Misc_MonsterScales_01.blp", 20 },
     { 811,   "Stringy Wolf Meat", "Interface\\Icons\\INV_Misc_Food_52.blp", 20 },
-    { 2318,  "Wolf Pelt",         "Interface\\Icons\\INV_Misc_Pelt_Wolf_01.blp", 20 },
+    { 4234,  "Heavy Leather",         "Interface\\Icons\\INV_Misc_Pelt_Wolf_01.blp", 20 },
     { 5504,  "Boar Tusk",         "Interface\\Icons\\INV_Misc_BoneTusk_02.blp", 20 },
 };
 #define WOW_ITEM_DEF_COUNT (sizeof(wow_item_defs) / sizeof(wow_item_defs[0]))
@@ -146,14 +150,12 @@ typedef struct {
 static wowLootEntry_t const wow_loot_table[] = {
     { WOW_CREATURE_DISPLAY_WOLF, 10, 40, {
         { 811,  80, 1, 2 }, /* Stringy Wolf Meat — common food drop */
-        { 2318, 40, 1, 1 }, /* Wolf Pelt — leather source */
-        { 4234, 30, 1, 1 }, /* Light Leather */
-    }, 3 },
+        { 2318, 40, 1, 1 }, /* Light Leather */
+    }, 2 },
     { WOW_CREATURE_DISPLAY_BOAR, 10, 40, {
         { 12208, 80, 1, 2 }, /* Raw Boar Ribs */
         { 5504,  35, 1, 1 }, /* Boar Tusk — quest/vendor item */
-        { 4234,  25, 1, 1 }, /* Light Leather */
-    }, 3 },
+    }, 2 },
     { WOW_CREATURE_DISPLAY_KOBOLD, 5, 25, {
         { 2589, 70, 1, 4 }, /* Linen Cloth — humanoid standard drop */
         { 6083, 25, 1, 1 }, /* Kobold Candle — flavor item */
@@ -179,6 +181,7 @@ void Wow_RollLoot(edict_t *ent) {
     wowLootEntry_t const *tmpl = NULL;
 
     if (!local) return;
+    local->skinned = false;
     local->loot_generation = ++wow_loot_generation;
     local->loot_count = 0;
     local->loot_copper = 0;
@@ -739,6 +742,13 @@ bool Wow_IsAttackTarget(edict_t const *caster, edict_t const *target) {
 #define WOW_MANA_MAX            100
 #define WOW_MANA_REGEN_PER_SEC  3
 
+static uint32_t Wow_SpellPowerDamage(edict_t *caster, uint32_t damage) {
+    return damage + Wow_TalentEffect(caster, WOW_TALENT_EFFECT_SPELL_POWER);
+}
+static uint32_t Wow_SpellHealing(edict_t *caster, uint32_t amount) {
+    return amount + Wow_TalentEffect(caster, WOW_TALENT_EFFECT_HEALING);
+}
+
 /* Spell definition table: each spell is a row with function pointers.
  * Pattern follows Quake 2's gitem_t itemlist[] — data-driven, no enum switch. */
 
@@ -749,36 +759,221 @@ static void Wow_SpellAttack(edict_t *caster, edict_t *target) {
 }
 static void Wow_FireFireballRank(edict_t *caster, edict_t *target, uint32_t damage);
 static void Wow_SpellFireball(edict_t *caster, edict_t *target) { Wow_FireFirebolt(caster, target); }
-static void Wow_SpellFireballRank2(edict_t *caster, edict_t *target) { Wow_FireFireballRank(caster, target, 31 + (uint32_t)(rand() % 15)); }
+static void Wow_SpellFireballRank2(edict_t *caster, edict_t *target) {
+    uint32_t damage = 31 + (uint32_t)(rand() % 15);
+    Wow_FireFireballRank(caster, target, Wow_SpellPowerDamage(caster, damage));
+}
 static void Wow_SpellFrostbolt(edict_t *caster, edict_t *target) { Wow_FireFrostbolt(caster, target); }
 static void Wow_SpellFireBlast(edict_t *caster, edict_t *target) {
     wowEntityLocal_t *cl = Wow_EntityLocal(caster);
     if (!cl || !target) return;
-    cl->mana -= wow_spells[WOW_SPELL_FIRE_BLAST].mana_cost;
     /* Spell.dbc rank 1: base points 23 plus a 1–9 roll. */
-    Wow_ApplyDamage(target, caster, 24 + (uint32_t)(rand() % 9));
+    Wow_ApplyDamage(target, caster, Wow_SpellPowerDamage(caster, 24 + (uint32_t)(rand() % 9)));
 }
-static void Wow_SpellHealingTouch(edict_t *caster, edict_t *target) { (void)target; Wow_HealingTouch(caster); }
+static void Wow_SpellHealingTouch(edict_t *caster, edict_t *target);
+static void Wow_FireFrostboltRank(edict_t *caster, edict_t *target, uint32_t damage);
+static void Wow_SpellFrostboltR2(edict_t *c, edict_t *t) { Wow_FireFrostboltRank(c, t, Wow_SpellPowerDamage(c, 6)); }
 
 wowSpellDef_t const wow_spells[WOW_SPELL_COUNT] = {
-    [WOW_SPELL_ATTACK]        = { "Attack",        Wow_SpellAttack,           0,    0,  5.0f, NULL,                NULL,               0, 0 },
-    [WOW_SPELL_FIREBOLT]      = { "Fireball",      Wow_SpellFireball,      1500,   10, 30.0f, "SpellCastDirected", "ReadySpellDirected", 133, 0 },
-    [WOW_SPELL_FROSTBOLT]     = { "Frostbolt",     Wow_SpellFrostbolt,     2500,   15, 30.0f, "SpellCastDirected", "ReadySpellDirected", 116, 0 },
-    [WOW_SPELL_HEALING_TOUCH] = { "Healing Touch", Wow_SpellHealingTouch,      0,    WOW_HEALING_TOUCH_MANA_COST,  0.0f, NULL, NULL, 0, 0 },
-    [WOW_SPELL_FIRE_BLAST]    = { "Fire Blast", Wow_SpellFireBlast, 0, 40, 20.0f, NULL, NULL, 2136, 8000 },
-    [WOW_SPELL_FIREBALL_RANK2] = { "Fireball (Rank 2)", Wow_SpellFireballRank2, 2000, 45, 30.0f, "SpellCastDirected", "ReadySpellDirected", 143, 0 },
+    [WOW_SPELL_ATTACK] = {
+        .name = "Attack", .cast = Wow_SpellAttack, .range = 5,
+        .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_FIREBOLT] = {
+        .name = "Fireball", .cast = Wow_SpellFireball, .cast_time = 1500,
+        .mana_cost = 10, .range = 30, .cast_anim = "SpellCastDirected",
+        .ready_anim = "ReadySpellDirected", .spell_dbc_id = 133,
+        .class_id = WOW_CLASS_MAGE, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_FROSTBOLT] = {
+        .name = "Frostbolt", .cast = Wow_SpellFrostbolt, .cast_time = 2500,
+        .mana_cost = 15, .range = 30, .cast_anim = "SpellCastDirected",
+        .ready_anim = "ReadySpellDirected", .spell_dbc_id = 116,
+        .class_id = WOW_CLASS_MAGE, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_HEALING_TOUCH] = {
+        .name = "Healing Touch", .cast = Wow_SpellHealingTouch,
+        .mana_cost = WOW_HEALING_TOUCH_MANA_COST, .innate = 1,
+        .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_FIRE_BLAST] = {
+        .name = "Fire Blast", .cast = Wow_SpellFireBlast, .mana_cost = 40,
+        .range = 20, .spell_dbc_id = 2136, .cooldown_ms = 8000,
+        .cooldown_group = WOW_COOLDOWN_FIRE_BLAST,
+        .class_id = WOW_CLASS_MAGE, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_FIREBALL_RANK2] = {
+        .name = "Fireball (Rank 2)", .cast = Wow_SpellFireballRank2,
+        .cast_time = 2000, .mana_cost = 45, .range = 30,
+        .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .spell_dbc_id = 143, .class_id = WOW_CLASS_MAGE, .required_level = 2,
+        .prerequisite = WOW_SPELL_FIREBOLT, .learn_cost = 100
+    },
+    [WOW_SPELL_WARRIOR_STRIKE] = {
+        .name = "Throw", .power = 5, .range = 25,
+        .class_id = WOW_CLASS_WARRIOR, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_WARRIOR_STRIKE_R2] = {
+        .name = "Throw (Rank 2)", .power = 9, .range = 25,
+        .class_id = WOW_CLASS_WARRIOR, .required_level = 4,
+        .prerequisite = WOW_SPELL_WARRIOR_STRIKE, .learn_cost = 100
+    },
+    [WOW_SPELL_PALADIN_LIGHT] = {
+        .name = "Holy Light", .power = 5, .mana_cost = 8,
+        .class_id = WOW_CLASS_PALADIN, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_PALADIN_LIGHT_R2] = {
+        .name = "Holy Light (Rank 2)", .power = 10, .mana_cost = 14,
+        .class_id = WOW_CLASS_PALADIN, .required_level = 4,
+        .prerequisite = WOW_SPELL_PALADIN_LIGHT, .learn_cost = 100
+    },
+    [WOW_SPELL_HUNTER_SHOT] = {
+        .name = "Arcane Shot", .power = 4, .mana_cost = 3,
+        .range = 30, .class_id = WOW_CLASS_HUNTER, .innate = 1,
+        .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_HUNTER_SHOT_R2] = {
+        .name = "Arcane Shot (Rank 2)", .power = 8, .mana_cost = 6,
+        .range = 30, .class_id = WOW_CLASS_HUNTER, .required_level = 4,
+        .prerequisite = WOW_SPELL_HUNTER_SHOT, .learn_cost = 100
+    },
+    [WOW_SPELL_ROGUE_STRIKE] = {
+        .name = "Poisoned Throw", .power = 6, .range = 25,
+        .class_id = WOW_CLASS_ROGUE, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_ROGUE_STRIKE_R2] = {
+        .name = "Poisoned Throw (Rank 2)", .power = 11, .range = 25,
+        .class_id = WOW_CLASS_ROGUE, .required_level = 4,
+        .prerequisite = WOW_SPELL_ROGUE_STRIKE, .learn_cost = 100
+    },
+    [WOW_SPELL_PRIEST_SMITE] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Smite", .power = 4, .mana_cost = 6, .range = 30,
+        .class_id = WOW_CLASS_PRIEST, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_PRIEST_SMITE_R2] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Smite (Rank 2)", .power = 8, .mana_cost = 11,
+        .range = 30, .class_id = WOW_CLASS_PRIEST, .required_level = 4,
+        .prerequisite = WOW_SPELL_PRIEST_SMITE, .learn_cost = 100
+    },
+    [WOW_SPELL_SHAMAN_BOLT] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Lightning Bolt", .power = 5, .mana_cost = 7,
+        .range = 30, .class_id = WOW_CLASS_SHAMAN, .innate = 1,
+        .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_SHAMAN_BOLT_R2] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Lightning Bolt (Rank 2)", .power = 10, .mana_cost = 13,
+        .range = 30, .class_id = WOW_CLASS_SHAMAN, .required_level = 4,
+        .prerequisite = WOW_SPELL_SHAMAN_BOLT, .learn_cost = 100
+    },
+    [WOW_SPELL_WARLOCK_BOLT] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Shadow Bolt", .power = 6, .mana_cost = 8,
+        .range = 30, .class_id = WOW_CLASS_WARLOCK, .innate = 1,
+        .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_WARLOCK_BOLT_R2] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Shadow Bolt (Rank 2)", .power = 12, .mana_cost = 14,
+        .range = 30, .class_id = WOW_CLASS_WARLOCK, .required_level = 4,
+        .prerequisite = WOW_SPELL_WARLOCK_BOLT, .learn_cost = 100
+    },
+    [WOW_SPELL_DRUID_WRATH] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Wrath", .power = 5, .mana_cost = 6, .range = 30,
+        .class_id = WOW_CLASS_DRUID, .innate = 1, .prerequisite = WOW_SPELL_COUNT
+    },
+    [WOW_SPELL_DRUID_WRATH_R2] = {
+        .cast_time = 1500, .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .name = "Wrath (Rank 2)", .power = 10, .mana_cost = 11,
+        .range = 30, .class_id = WOW_CLASS_DRUID, .required_level = 4,
+        .prerequisite = WOW_SPELL_DRUID_WRATH, .learn_cost = 100
+    },
+    [WOW_SPELL_MAGE_FROSTBOLT_R2] = {
+        .name = "Frostbolt (Rank 2)", .cast = Wow_SpellFrostboltR2,
+        .cast_time = 2500, .mana_cost = 24, .range = 30,
+        .cast_anim = "SpellCastDirected", .ready_anim = "ReadySpellDirected",
+        .class_id = WOW_CLASS_MAGE, .required_level = 6,
+        .prerequisite = WOW_SPELL_FROSTBOLT, .learn_cost = 200
+    },
+    [WOW_SPELL_MAGE_FIREBLAST_R2] = {
+        .name = "Fire Blast (Rank 2)", .power = 35, .mana_cost = 55,
+        .range = 20, .cooldown_ms = 8000,
+        .cooldown_group = WOW_COOLDOWN_FIRE_BLAST, .class_id = WOW_CLASS_MAGE,
+        .required_level = 8, .prerequisite = WOW_SPELL_FIRE_BLAST, .learn_cost = 300
+    },
 };
 uint32_t const wow_spell_count = sizeof(wow_spells) / sizeof(wow_spells[0]);
 
 bool Wow_SpellKnown(uint32_t class_id, uint32_t spell) {
-    if (spell == WOW_SPELL_ATTACK || spell == WOW_SPELL_HEALING_TOUCH) return true;
-    return class_id == WOW_CLASS_MAGE && (spell == WOW_SPELL_FIREBOLT ||
-        spell == WOW_SPELL_FROSTBOLT || spell == WOW_SPELL_FIRE_BLAST || spell == WOW_SPELL_FIREBALL_RANK2);
+    return spell < wow_spell_count && (!wow_spells[spell].class_id || wow_spells[spell].class_id == class_id);
 }
 
 bool Wow_PlayerKnowsSpell(edict_t *ent, uint32_t spell) {
-    if (!ent || !ent->client || !Wow_SpellKnown(Wow_GetPlayerClass(), spell)) return false;
-    return spell != WOW_SPELL_FIREBALL_RANK2 || ((wowClient_t *)ent->client)->fireball_rank2_learned;
+    wowClient_t *wc = ent && ent->client ? (wowClient_t *)ent->client : NULL;
+    return wc && Wow_SpellKnown(wc->character_class, spell) &&
+        (wow_spells[spell].innate || (wc->learned_spells & (1u << spell)));
+}
+
+bool Wow_LearnedSpellsValid(uint32_t learned, uint32_t class_id, uint32_t level) {
+    _Static_assert(WOW_SPELL_COUNT < 32, "Learned spell mask exhausted");
+    if (learned >> WOW_SPELL_COUNT) return false;
+    for (uint32_t i = 0; i < wow_spell_count; i++) if (learned & (1u << i)) {
+        wowSpellDef_t const *d = &wow_spells[i];
+        if (d->innate || !Wow_SpellKnown(class_id, i) || !d->required_level || level < d->required_level ||
+            d->prerequisite >= wow_spell_count || !Wow_SpellKnown(class_id, d->prerequisite) ||
+            (!wow_spells[d->prerequisite].innate && !(learned & (1u << d->prerequisite)))) return false;
+    }
+    return true;
+}
+
+bool Wow_LearnSpell(edict_t *ent, uint32_t spell) {
+    wowClient_t *wc = ent && ent->client ? (wowClient_t *)ent->client : NULL;
+    wowEntityLocal_t *cl = Wow_EntityLocal(ent);
+    wowProgressionState_t progress;
+    wowSpellDef_t const *d;
+    if (!wc || !cl || spell >= wow_spell_count || !Wow_SpellKnown(wc->character_class, spell)) return false;
+    d = &wow_spells[spell];
+    Wow_ProgressionState(cl->experience, &progress);
+    if (d->innate || !d->required_level || progress.level < d->required_level ||
+        d->prerequisite >= wow_spell_count || !Wow_PlayerKnowsSpell(ent, d->prerequisite) ||
+        (wc->learned_spells & (1u << spell)) || cl->copper < d->learn_cost) return false;
+    cl->copper -= d->learn_cost;
+    wc->learned_spells |= 1u << spell;
+    return true;
+}
+
+cstring_t Wow_SpellDescription(uint32_t spell) {
+    static cstring_t const descriptions[WOW_SPELL_COUNT] = {
+        "Attack the selected enemy with your weapon.",
+        "Launch a fire projectile at an enemy for 2 damage.",
+        "Launch a frost projectile for 3 damage and slow the enemy for 2 seconds.",
+        "Restore 2 health to yourself.",
+        "Blast an enemy instantly for 24 to 32 damage.",
+        "Launch a fire projectile for 31 to 45 damage.",
+        "Throw a weapon at an enemy for 5 damage.",
+        "Throw a weapon at an enemy for 9 damage.",
+        "Restore 5 health to yourself.",
+        "Restore 10 health to yourself.",
+        "Shoot an enemy for 4 damage.",
+        "Shoot an enemy for 8 damage.",
+        "Throw a poisoned weapon for 6 damage.",
+        "Throw a poisoned weapon for 11 damage.",
+        "Smite an enemy for 4 damage.",
+        "Smite an enemy for 8 damage.",
+        "Strike an enemy with lightning for 5 damage.",
+        "Strike an enemy with lightning for 10 damage.",
+        "Strike an enemy with shadow for 6 damage.",
+        "Strike an enemy with shadow for 12 damage.",
+        "Strike an enemy with nature for 5 damage.",
+        "Strike an enemy with nature for 10 damage.",
+        "Launch a frost projectile for 6 damage.",
+        "Blast an enemy instantly for 35 damage."
+    };
+    return spell < wow_spell_count ? descriptions[spell] : "";
 }
 
 cstring_t Wow_SpellIcon(uint32_t spell) {
@@ -788,7 +983,16 @@ cstring_t Wow_SpellIcon(uint32_t spell) {
         "Interface\\Icons\\Spell_Frost_FrostBolt02.blp",
         "Interface\\Icons\\Spell_Nature_HealingTouch.blp",
         "Interface\\Icons\\Spell_Fire_Fireball.blp",
-        "Interface\\Icons\\Spell_Fire_FireBolt02.blp"
+        "Interface\\Icons\\Spell_Fire_FireBolt02.blp",
+        "Interface\\Icons\\Ability_Warrior_Cleave.blp", "Interface\\Icons\\Ability_Warrior_Cleave.blp",
+        "Interface\\Icons\\Spell_Holy_HolyBolt.blp", "Interface\\Icons\\Spell_Holy_HolyBolt.blp",
+        "Interface\\Icons\\Ability_Hunter_SteadyShot.blp", "Interface\\Icons\\Ability_Hunter_SteadyShot.blp",
+        "Interface\\Icons\\Ability_Backstab.blp", "Interface\\Icons\\Ability_Backstab.blp",
+        "Interface\\Icons\\Spell_Holy_HolySmite.blp", "Interface\\Icons\\Spell_Holy_HolySmite.blp",
+        "Interface\\Icons\\Spell_Nature_Lightning.blp", "Interface\\Icons\\Spell_Nature_Lightning.blp",
+        "Interface\\Icons\\Spell_Shadow_ShadowBolt.blp", "Interface\\Icons\\Spell_Shadow_ShadowBolt.blp",
+        "Interface\\Icons\\Spell_Nature_AbolishMagic.blp", "Interface\\Icons\\Spell_Nature_AbolishMagic.blp",
+        "Interface\\Icons\\Spell_Frost_FrostBolt02.blp", "Interface\\Icons\\Spell_Fire_Fireball.blp"
     };
     return spell < WOW_SPELL_COUNT ? icons[spell] : "";
 }
@@ -951,6 +1155,20 @@ static void Wow_CancelSpellCast(edict_t *caster) {
     /* Mana is NOT consumed on cancel; movement/interrupt refunds the cost */
 }
 
+/* Cast-time and instant ranks must charge the same catalog cost exactly once.
+ * Simple directed and self effects use the row's power. Projectiles and other
+ * actions use their specific callbacks. */
+static void Wow_ResolveSpell(edict_t *caster, edict_t *target, uint32_t spell) {
+    wowSpellDef_t const *def = &wow_spells[spell];
+    wowEntityLocal_t *local = Wow_EntityLocal(caster);
+    if (def->mana_cost > local->mana || (def->range > 0 && (!target || !target->inuse))) return;
+    local->mana -= def->mana_cost;
+    if (def->cooldown_ms) local->spell_cooldown[def->cooldown_group] = def->cooldown_ms;
+    if (def->cast) def->cast(caster, target);
+    else if (def->range > 0) Wow_ApplyDamage(target, caster, Wow_SpellPowerDamage(caster, def->power));
+    else local->health = MIN(local->health + Wow_SpellHealing(caster, def->power), Wow_MaxHealth(caster));
+}
+
 static void Wow_CompleteSpellCast(edict_t *caster) {
     wowEntityLocal_t *cl = Wow_EntityLocal(caster);
     if (!cl || cl->cast_spell == SPELL_NONE) return;
@@ -964,17 +1182,7 @@ static void Wow_CompleteSpellCast(edict_t *caster) {
         if (Wow_SetEntityMoveFirstAnimation(caster, &wow_move_cast, release_anims) && cl->animation)
             cl->cast_release_time = cl->animation->interval[1] - cl->animation->interval[0];
     }
-    /* Mana consumed on completion; no cost if interrupted or cancelled */
-    if (spell < wow_spell_count) {
-        wowSpellDef_t const *def = &wow_spells[spell];
-        cl->spell_cooldown[spell] = def->cooldown_ms;
-        if (def->mana_cost)
-            cl->mana = cl->mana >= def->mana_cost ? cl->mana - def->mana_cost : 0;
-        if (def->cast && target && target->inuse)
-            def->cast(caster, target);
-        else if (!target || def->range == 0.0f)
-            def->cast(caster, NULL);  /* self-targeted or instant */
-    }
+    if (spell < wow_spell_count) Wow_ResolveSpell(caster, target, spell);
     cl->cast_target = 0;
     if (spell < wow_spell_count && wow_spells[spell].cooldown_ms && caster->client &&
         caster->client->ps.client_ui_state == CLIENT_UI_GAME)
@@ -1081,7 +1289,7 @@ void Wow_RunProjectile(edict_t *ent) {
 }
 
 void Wow_FireFirebolt(edict_t *caster, edict_t *target) {
-    Wow_FireFireballRank(caster, target, WOW_FIREBOLT_DAMAGE);
+    Wow_FireFireballRank(caster, target, Wow_SpellPowerDamage(caster, WOW_FIREBOLT_DAMAGE));
 }
 
 static void Wow_FireFireballRank(edict_t *caster, edict_t *target, uint32_t damage) {
@@ -1225,6 +1433,10 @@ uint32_t Wow_FrostboltImpactModel(void) {
 
 /* Fire a Frostbolt: like Firebolt but slower, hits harder, and slows the target. */
 void Wow_FireFrostbolt(edict_t *caster, edict_t *target) {
+    Wow_FireFrostboltRank(caster, target, Wow_SpellPowerDamage(caster, WOW_FROSTBOLT_DAMAGE));
+}
+
+static void Wow_FireFrostboltRank(edict_t *caster, edict_t *target, uint32_t damage) {
     wowEntityLocal_t *caster_local, *pl;
     edict_t *proj;
     float yaw;
@@ -1249,7 +1461,7 @@ void Wow_FireFrostbolt(edict_t *caster, edict_t *target) {
     pl->projectile_target = target->s.number;
     pl->projectile_caster = caster->s.number;
     pl->projectile_speed  = WOW_FROSTBOLT_SPEED;
-    pl->projectile_damage = WOW_FROSTBOLT_DAMAGE;
+    pl->projectile_damage = damage;
     pl->projectile_yaw    = yaw;
     pl->projectile_pitch  = 0.0f;
     {
@@ -1284,7 +1496,13 @@ void Wow_HealingTouch(edict_t *caster) {
 
     if (local->mana < WOW_HEALING_TOUCH_MANA_COST) return;
     local->mana -= WOW_HEALING_TOUCH_MANA_COST;
-    local->health = MIN(local->health + WOW_HEALING_TOUCH_HEAL, Wow_MaxHealth(caster));
+    Wow_SpellHealingTouch(caster, NULL);
+}
+
+static void Wow_SpellHealingTouch(edict_t *caster, edict_t *target) {
+    (void)target;
+    wowEntityLocal_t *local = Wow_EntityLocal(caster);
+    local->health = MIN(local->health + Wow_SpellHealing(caster, WOW_HEALING_TOUCH_HEAL), Wow_MaxHealth(caster));
     /* Play a cast animation if available. */
     static cstring_t const heal_anims[] = { "SpellCastOmni", "Cast", "Attack1H", NULL };
     Wow_SetEntityMoveFirstAnimation(caster, &wow_move_cast, heal_anims);
@@ -1640,6 +1858,8 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
     wc->character_class = class_id;
     wc->race_id = Wow_RaceNumber(race);
     wc->body = wc->left_hand = wc->ranged_target = NULL;
+    Wow_CancelCraft(wc);
+    wc->trainer_serial = 0;
     wc->shot_ms = wc->offhand_ms = 0;
     ent->inuse = true;
     ent->s.number = 0;
@@ -1683,6 +1903,14 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
         if (!wow_character_same) FOR_LOOP(i, WOW_UI_ACTION_SLOTS) {
             wow_clients[0].actions[i] = actions[i].icon;
             wow_clients[0].action_spells[i] = actions[i].icon.icon[0] ? actions[i].spell : SPELL_NONE;
+        }
+        if (!wow_character_same && class_id != WOW_CLASS_MAGE) {
+            for (uint32_t i = 0; i < wow_spell_count; ++i) {
+                if (wow_spells[i].class_id == class_id && wow_spells[i].innate) {
+                    Wow_BindSpell(wc, 2, i);
+                    break;
+                }
+            }
         }
         Wow_EntityLocal(ent)->copper = 1234; /* starting copper balance */
         fprintf(stderr, "WoW: action bar initialized for class %u\n", (unsigned)class_id);
@@ -2209,6 +2437,7 @@ static void Wow_RunFrame(void) {
         Wow_SpawnVendors(&ent->s.origin2);
     }
 
+    if (((wowClient_t *)ent->client)->craft_ms) Wow_CraftFrame(ent, Wow_PlayerIsMoving());
     if (Wow_TaxiStep(ent)) goto process_entities;
     wowClient_t *active = (wowClient_t *)ent->client;
     wowEntityLocal_t *actor = Wow_EntityLocal(ent);
@@ -2273,8 +2502,9 @@ static void Wow_RunFrame(void) {
                                 cl->enemy != NULL);
             if (cl->gcd_time > 0)
                 cl->gcd_time -= cl->gcd_time > FRAMETIME ? FRAMETIME : cl->gcd_time;
-            FOR_LOOP(i, WOW_SPELL_COUNT)
-                cl->spell_cooldown[i] -= cl->spell_cooldown[i] > FRAMETIME ? FRAMETIME : cl->spell_cooldown[i];
+            for (unsigned i = 1; i < WOW_COOLDOWN_COUNT; ++i) {
+                if (cl->spell_cooldown[i]) cl->spell_cooldown[i] -= MIN(FRAMETIME, cl->spell_cooldown[i]);
+            }
         }
     }
     bool casting = Wow_RunSpellCast(ent);
@@ -2383,13 +2613,14 @@ static cstring_t Wow_GetThemeValue(cstring_t filename) {
     return filename ? filename : "";
 }
 
-static bool Wow_PlayerIsMoving(void) { return wow_move.flags & BZ_WOW_MOVE_MASK; }
+bool Wow_PlayerIsMoving(void) { return wow_move.flags & BZ_WOW_MOVE_MASK; }
 
 static void Wow_SelectEntity(edict_t *ent, edict_t *target) {
     wowClient_t *wc = (wowClient_t *)ent->client;
     uint32_t old = wc->selected_entity;
     edict_t *old_target = old ? Wow_EdictByNumber(old) : NULL;
 
+    if (old_target != target) wc->trainer_serial = 0;
     if (old_target && old_target != target)
         old_target->selected &= ~(1 << ent->client->ps.number);
     if (target && target != ent && target->inuse) {
@@ -2642,6 +2873,30 @@ static bool Wow_CanLootCorpse(edict_t *ent, edict_t *corpse) {
     return delta.x * delta.x + delta.y * delta.y <= WOW_LOOT_RANGE * WOW_LOOT_RANGE;
 }
 
+/* Allow a second interaction only after looting has finished. The gathering
+ * marker and skill gain commit together with a successful bag insertion. */
+bool Wow_SkinCorpse(edict_t *player, edict_t *corpse) {
+    if (!Wow_CanLootCorpse(player, corpse)) return false;
+    wowEntityLocal_t *body = Wow_EntityLocal(corpse);
+    wowClient_t *wc = (wowClient_t *)player->client;
+    wowCreature_t const *creature = Wow_CreatureByEntry(body->creature_entry);
+    if (!body->dead || body->skinned || body->loot_count || body->loot_copper || !creature ||
+        creature->type != 1 || !creature->skin_loot_id || wc->craft_ms || wc->taxi_flying ||
+        !Wow_SkinningCanGather(&wc->profession, creature->min_level)) return false;
+    wowItemDef_t const *hide = Wow_ItemByEntry(2318);
+    wowHudIcon_t leather = {.count = 1, .item_id = hide->entry};
+    strlcpy(leather.icon, hide->icon, sizeof(leather.icon));
+    strlcpy(leather.name, hide->name, sizeof(leather.name));
+    if (!Wow_InventoryAdd(wc, &leather)) {
+        Wow_CommandPrintf(player, "Make room in your backpack before skinning.");
+        return false;
+    }
+    body->skinned = true;
+    Wow_ProfessionGain(&wc->profession, WOW_PROFESSION_SKINNING, 25, 50, 75, rand() % 100);
+    Wow_CommandPrintf(player, "Collected Light Leather. Skinning skill %u.", wc->profession.skinning);
+    return true;
+}
+
 static void Wow_CloseLoot(wowClient_t *client) {
     client->loot_target = 0;
     client->loot_generation = 0;
@@ -2670,6 +2925,10 @@ static void Wow_RefreshLootSnapshot(wowClient_t *client, wowEntityLocal_t const 
 uint32_t Wow_InventoryStackLimit(uint32_t item_id) {
     wowItemDef_t const *def = Wow_ItemByEntry(item_id);
     if (def) return def->stack_limit;
+    FOR_LOOP(i, Wow_RecipeCount()) {
+        wowRecipe_t const *recipe = Wow_Recipe(i);
+        if (recipe->result == item_id && recipe->profession == WOW_PROFESSION_FIRST_AID) return 20;
+    }
     return item_id && (Wow_ArmorByEntry(item_id) || Wow_WeaponByEntry(item_id)) ? 1 : 0;
 }
 
@@ -2750,17 +3009,32 @@ static bool Wow_InventoryUse(edict_t *ent, uint32_t slot) {
     wowClient_t *client = (wowClient_t *)ent->client;
     wowEntityLocal_t *local = Wow_EntityLocal(ent);
     wowHudIcon_t *item = &client->inventory[slot];
-    if (!local || local->dead || !local->health || !item->count) return false;
+    if (!local || local->dead || !local->health || client->craft_ms || !item->count) return false;
+    if (item->item_id == 2304) {
+        wowWeaponSlots_t *gear = &client->equipment;
+        if (!gear->clothing[WOW_CLOTH_CHEST] || gear->reinforced_chest || Wow_GearBroken(gear, WOW_EQUIP_CHEST) ||
+            Wow_EntityAffectingCombat(ent) || client->taxi_flying || client->ranged_target || local->attack_time ||
+            local->cast_spell != SPELL_NONE || local->cast_release_time || !Wow_InventoryRemove(client, slot, 1))
+            return false;
+        gear->reinforced_chest = 1;
+        Wow_RebuildStats(ent, false);
+        return true;
+    }
     if (item->item_id == 117 && (Wow_PlayerIsMoving() || Wow_EntityAffectingCombat(ent) || client->ranged_target ||
         local->bandage_ticks || local->cast_spell != SPELL_NONE || local->cast_release_time)) return false;
     if (item->item_id == 117 || item->item_id == 118) return Wow_ConsumableUse(ent, slot);
     if (local->health >= Wow_MaxHealth(ent)) return false;
-    if (item->item_id == 1251 || item->item_id == 2581) {
+    static struct { uint16_t item; uint8_t amount, seconds; } const bandages[] = {
+        {1251, 11, 6}, {2581, 19, 6}, {3530, 27, 7}, {3531, 43, 7},
+        {6450, 50, 8}, {6451, 80, 8}, {8544, 100, 8}, {8545, 138, 8}
+    };
+    FOR_LOOP(i, sizeof(bandages) / sizeof(*bandages)) {
+        if (item->item_id != bandages[i].item) continue;
         if (local->recently_bandaged_ms || local->bandage_ticks || local->cast_spell != SPELL_NONE ||
             local->cast_release_time || Wow_PlayerIsMoving()) return false;
         Wow_ConsumableInterrupt(ent);
-        local->bandage_heal = item->item_id == 1251 ? 11 : 19;
-        local->bandage_ticks = 6;
+        local->bandage_heal = bandages[i].amount;
+        local->bandage_ticks = bandages[i].seconds;
         local->bandage_tick_ms = 1000;
         local->recently_bandaged_ms = 60000;
         Wow_InventoryRemove(client, slot, 1);
@@ -2900,6 +3174,11 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             return;
         }
         if (!Wow_QuestGiverValid(ent, quest_id)) return;
+        if (client->trainer_serial) {
+            client->trainer_serial = 0;
+            client->crafting_open = client->spellbook_open = false;
+            Wow_CancelCraft(client);
+        }
         client->quest_id = quest_id;
         client->quest_journal_detail = false;
         client->quest_open = true;
@@ -3116,25 +3395,6 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         Wow_InventoryMove((wowClient_t *)ent->client, from, to, !strcasecmp(argv[0], "bag_split"));
         ((wowClient_t *)ent->client)->backpack_selected = 0;
         UI_WriteWowHud(ent);
-    } else if (argc == 2 && !strcasecmp(argv[0], "craft")) {
-        char *end;
-        if (!argv[1] || argv[1][0] < '0' || argv[1][0] > '9') return;
-        unsigned long spell = strtoul(argv[1], &end, 10);
-        if (*end || spell > UINT32_MAX) return;
-        Wow_Craft(ent, (uint32_t)spell);
-        UI_WriteWowHud(ent);
-    } else if (argc == 1 && !strcasecmp(argv[0], "spellbook_train_fireball")) {
-        wowClient_t *client = (wowClient_t *)ent->client;
-        wowEntityLocal_t *local = Wow_EntityLocal(ent);
-        if (Wow_GetPlayerClass() != WOW_CLASS_MAGE || !local || local->experience < 400 || client->fireball_rank2_learned) return;
-        client->fireball_rank2_learned = true;
-        for (uint32_t i = 0; i < WOW_UI_ACTION_SLOTS; ++i) {
-            if (client->action_spells[i] != WOW_SPELL_FIREBOLT) continue;
-            client->action_spells[i] = WOW_SPELL_FIREBALL_RANK2;
-            snprintf(client->actions[i].name, sizeof(client->actions[i].name), "%s", wow_spells[WOW_SPELL_FIREBALL_RANK2].name);
-        }
-        client->spellbook_selected = WOW_SPELL_FIREBALL_RANK2;
-        UI_WriteWowHud(ent);
     } else if (argc == 2 && !strcasecmp(argv[0], "spellbook_select")) {
         char *end; unsigned long spell;
         if (!argv[1] || argv[1][0] < '0' || argv[1][0] > '9') return;
@@ -3149,16 +3409,12 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         slot = strtoul(argv[1], &end, 10);
         if (*end || slot >= WOW_UI_ACTION_SLOTS) return;
         if (!strcmp(argv[2], "clear")) {
-            client->action_spells[slot] = SPELL_NONE;
-            memset(&client->actions[slot], 0, sizeof(client->actions[slot]));
+            Wow_BindSpell(client, slot, SPELL_NONE);
         } else {
             if (argv[2][0] < '0' || argv[2][0] > '9') return;
             spell = strtoul(argv[2], &end, 10);
             if (*end || spell >= wow_spell_count || !Wow_PlayerKnowsSpell(ent, (uint32_t)spell)) return;
-            client->action_spells[slot] = (uint32_t)spell;
-            snprintf(client->actions[slot].icon, sizeof(client->actions[slot].icon), "%s", Wow_SpellIcon((uint32_t)spell));
-            snprintf(client->actions[slot].name, sizeof(client->actions[slot].name), "%s", wow_spells[spell].name);
-            client->actions[slot].count = 1;
+            Wow_BindSpell(client, slot, (uint32_t)spell);
         }
         UI_WriteWowHud(ent);
     } else if (argc >= 1 && !strcasecmp(argv[0], "backpack")) {
@@ -3285,7 +3541,10 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         Wow_SelectEntity(ent, target && target != ent ? target : NULL);
         if (target_local && target_local->think == Wow_RunCorpseFrame) {
             /* Right-clicked a corpse: open loot window. */
-            Wow_OpenLootTarget(ent, target);
+            if (target_local->loot_count || target_local->loot_copper) Wow_OpenLootTarget(ent, target);
+            else if (Wow_SkinCorpse(ent, target)) UI_WriteWowHud(ent);
+        } else if (target_local && Wow_TrainerOpen(ent, target)) {
+            UI_WriteWowHud(ent);
         } else if (target_local && Wow_TaxiOpenNpc(ent, target)) {
             /* Flight-master interaction opens a server-validated route list. */
         } else if (target_local && Wow_BankOpen(ent, target)) {
@@ -3362,12 +3621,11 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         if (*end || !ent->client || (book_cast ? parsed >= wow_spell_count : parsed >= WOW_UI_ACTION_SLOTS)) return;
         uint32_t slot = book_cast ? 255 : (uint32_t)parsed;
         uint32_t spell = book_cast ? (uint32_t)parsed : ((wowClient_t *)ent->client)->action_spells[slot];
-        if (book_cast && !Wow_PlayerKnowsSpell(ent, spell)) return;
-        if (spell >= wow_spell_count) return;
+        if (spell >= wow_spell_count || !Wow_PlayerKnowsSpell(ent, spell)) return;
         wowSpellDef_t const *def = &wow_spells[spell];
         wowEntityLocal_t *cl = Wow_EntityLocal(ent);
-
-        if (!cl || cl->dead || !cl->health || (cl->cast_spell != SPELL_NONE) || cl->cast_release_time || cl->gcd_time > 0 || cl->spell_cooldown[spell] > 0) return;
+        if (!cl || cl->dead || !cl->health || owner->craft_ms || cl->cast_spell != SPELL_NONE ||
+            cl->cast_release_time || cl->gcd_time || cl->spell_cooldown[Wow_CooldownSlot(spell)]) return;
 
         if (def->cast_time > 0 && Wow_PlayerIsMoving()) {
             fprintf(stderr, "WoW: %s — cannot cast while moving\n", def->name);
@@ -3400,8 +3658,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             Wow_BeginSpellCast(ent, spell, target ? target->s.number : 0);
         } else {
             cl->gcd_time = WOW_GCD_MS;
-            cl->spell_cooldown[spell] = def->cooldown_ms;
-            if (def->cast) def->cast(ent, target);
+            Wow_ResolveSpell(ent, target, spell);
         }
         if (ent->client->ps.client_ui_state == CLIENT_UI_GAME)
             UI_WriteWowActionBar(ent);

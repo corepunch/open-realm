@@ -107,7 +107,7 @@ $(BIN_DIR)/m2tool$(EXE_EXT): tools/m2tool.c $(TOOL_DEPS) $(CLIENT_HEADERS) $(COM
 
 # Generated serverdata — pattern rule covers all tables; quests gets an extra dep
 $(WOW_GENERATED_DIR)/g_quests.c: $(WOW_DIR)/serverdata/quest_spawns.csv
-$(WOW_GENERATED_DIR)/g_vendor_spawns.c: $(WOW_GENERATOR) $(WOW_DIR)/serverdata/creature_spawns.csv $(WOW_DIR)/serverdata/creatures.csv
+$(WOW_GENERATED_DIR)/g_vendor_spawns.c: $(WOW_GENERATOR) $(WOW_DIR)/serverdata/creature_spawns.csv $(WOW_DIR)/serverdata/trainer_spawns.csv $(WOW_DIR)/serverdata/creatures.csv
 	@mkdir -p $(@D)
 	@python3 $(WOW_GENERATOR) --only vendor_spawns --output-dir $(WOW_GENERATED_DIR)
 
@@ -162,6 +162,7 @@ $(eval $(call test_schema,test-wow-abilities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CF
 WOW_GAME_TESTS := $(addprefix $(WOW_TEST_DIR)/test_wow_,game.c progression.c equipment.c profession.c talents.c \
     quest_items.c social.c water.c emote.c taxi.c exploration.c attributes.c proficiency.c durability.c consumables.c)
 $(BIN_DIR)/test_wow_game$(EXE_EXT) $(BIN_DIR)/test_wow_entities$(EXE_EXT): $(WOW_TEST_DIR)/wow_test_weapon_dbc.h
+$(BIN_DIR)/test_wow_game$(EXE_EXT): $(WOW_TEST_DIR)/wow_test_trades.h
 $(eval $(call test_schema,test-wow-game,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_game$(EXE_EXT),tests/test_runner.c $(WOW_GAME_TESTS) $(WOW_FEATURE_SRCS) $(WOW_DIR)/game/g_ui.c $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 $(eval $(call test_schema,test-wow-entities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_entities$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_entities.c $(WOW_FEATURE_SRCS) $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 $(eval $(call test_schema,test-wow-menu,$(LUA_LIB),$(WOW_MENU_TEST_CFLAGS),$(BIN_DIR)/test_wow_ui$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_ui.c $(WOW_DIR)/menu/menu_main.c $(WOW_DIR)/menu/menu_lua.c $(WOW_DIR)/menu/menu_dbc.c $(WOW_DIR)/menu/menu_loading.c $(WOW_DIR)/menu/menu_xml.c common/mpq.c,-lshared -llua -lm -lz,,test-wow-assets))
