@@ -14,6 +14,7 @@ enum {
     SC2_CMD_BUTTON = 1u<<0, SC2_CMD_BUTTON_STATE = 1u<<1,
     SC2_CMD_REQUIREMENTS = 1u<<2
 };
+enum { SC2_MAG_EXTERNAL=1u<<0, SC2_MAG_AUTO_BUILD=1u<<1, SC2_MAG_AUTO_BUILD_ON=1u<<2, SC2_MAG_LEASH_RETARGET=1u<<3 };
 
 static int sc2_tech_resource_index(cstring_t name) {
     if (sc2_streqi(name,"Minerals")) return SC2_TECH_RESOURCE_MINERALS;
@@ -191,12 +192,16 @@ static sc2CatalogReqNode_t *sc2_catalog_requirement_node(sc2Catalog_t *catalog,c
     return row;
 }
 static sc2TechCompare_t sc2_tech_compare_for_class(cstring_t tag) {
-    if (strcasestr(tag,"Eq")) return SC2_TECH_COMPARE_EQ;
-    if (strcasestr(tag,"Ne")) return SC2_TECH_COMPARE_NE;
-    if (strcasestr(tag,"Le")) return SC2_TECH_COMPARE_LE;
-    if (strcasestr(tag,"Lt")) return SC2_TECH_COMPARE_LT;
-    if (strcasestr(tag,"Ge")) return SC2_TECH_COMPARE_GE;
-    if (strcasestr(tag,"Gt")) return SC2_TECH_COMPARE_GT;
+    cstring_t suffix=strcasestr(tag,"CRequirement");
+    if (!suffix) return SC2_TECH_COMPARE_NONE;
+    suffix+=strlen("CRequirement");
+    if (!strncasecmp(suffix,"Node",4)) suffix+=4;
+    if (!strcasecmp(suffix,"Eq")) return SC2_TECH_COMPARE_EQ;
+    if (!strcasecmp(suffix,"Ne")) return SC2_TECH_COMPARE_NE;
+    if (!strcasecmp(suffix,"Le")) return SC2_TECH_COMPARE_LE;
+    if (!strcasecmp(suffix,"Lt")) return SC2_TECH_COMPARE_LT;
+    if (!strcasecmp(suffix,"Ge")) return SC2_TECH_COMPARE_GE;
+    if (!strcasecmp(suffix,"Gt")) return SC2_TECH_COMPARE_GT;
     return SC2_TECH_COMPARE_NONE;
 }
 static void sc2_parse_requirement_data_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
@@ -385,6 +390,20 @@ static sc2CatalogAbilityCommand_t *sc2_catalog_ability_command_get(sc2Catalog_t 
     memset(row,0,sizeof(*row)); row->ability_index=ability_index; snprintf(row->slot,sizeof(row->slot),"%s",slot);
     return row;
 }
+static bool sc2_catalog_ability_behavior_add(sc2Catalog_t *catalog,uint32_t ability_index,cstring_t behavior) {
+    FOR_LOOP(i,catalog->ability_behavior_links_count)
+        if (catalog->ability_behavior_links[i].ability_index==ability_index && !strcasecmp(catalog->ability_behavior_links[i].behavior,behavior)) return true;
+    if (catalog->ability_behavior_links_count==catalog->ability_behavior_links_capacity) {
+        uint32_t capacity=catalog->ability_behavior_links_capacity ? catalog->ability_behavior_links_capacity*2 : 32;
+        if (capacity>4096) return false;
+        void *memory=realloc(catalog->ability_behavior_links,(size_t)capacity*sizeof(*catalog->ability_behavior_links));
+        if (!memory) return false;
+        catalog->ability_behavior_links=memory; catalog->ability_behavior_links_capacity=capacity;
+    }
+    sc2CatalogAbilityBehavior_t *row=&catalog->ability_behavior_links[catalog->ability_behavior_links_count++];
+    row->ability_index=ability_index; snprintf(row->behavior,sizeof(row->behavior),"%s",behavior);
+    return true;
+}
 static void sc2_catalog_ability_slot_set(sc2Catalog_t *catalog,cstring_t class_name,cstring_t slot,uint32_t command_index) {
     FOR_LOOP(i,catalog->ability_slots_count) if (!strcasecmp(catalog->ability_slots[i].class_name,class_name) && !strcasecmp(catalog->ability_slots[i].slot,slot)) {
         catalog->ability_slots[i].command_index=command_index; return;
@@ -483,6 +502,10 @@ static bool sc2_parse_ability_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                     info->output_count=0; snprintf(info->outputs[0],sizeof(info->outputs[0]),"%s",value);
                     info->quantity[0]=1; info->quantity_mask|=1u; info->output_count=1; info->fields|=SC2_INFO_OUTPUTS;
                 }
+                if (sc2_xml_attr(child,"CountStart",value,sizeof(value))) info->count_start=(uint16_t)MAX(0,atoi(value));
+                if (sc2_xml_attr(child,"CountMax",value,sizeof(value))) info->count_max=(uint16_t)MAX(0,atoi(value));
+                sc2_xml_attr(child,"Manage",info->manage,sizeof(info->manage));
+                if (sc2_xml_attr(child,"LeashRetarget",value,sizeof(value))) { info->leash_retarget=atoi(value)!=0; info->magazine_flags|=SC2_MAG_LEASH_RETARGET; }
                 if (sc2_xml_attr(child,"Upgrade",value,sizeof(value))) sc2_parse_abil_info_scalar(info,"Upgrade",value);
                 if (sc2_xml_attr(child,"Time",value,sizeof(value))) sc2_parse_abil_info_scalar(info,"Time",value);
                 sc2_parse_abil_info_sections(info,child);
@@ -520,6 +543,22 @@ static bool sc2_parse_ability_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                             if (!sc2_catalog_add_requirement_name(info->requirements,&info->requirement_count,raw)) info->requirement_overflow=true;
                             else if (info->requirement_count) info->fields|=SC2_INFO_REQUIREMENTS;
                         }
+                    } else if (sc2_streqi((cstring_t)sub->name,"EffectArray") && sc2_xml_attr(sub,"index",index,sizeof(index)) && sc2_xml_attr(sub,"value",raw,sizeof(raw))) {
+                        if (!strcmp(index,"Death")) snprintf(info->death_effect,sizeof(info->death_effect),"%s",raw);
+                        else if (!strcmp(index,"Release")) snprintf(info->release_effect,sizeof(info->release_effect),"%s",raw);
+                    } else if (sc2_streqi((cstring_t)sub->name,"Charge")) {
+                        sc2_xml_attr(sub,"Link",info->charge_ability,sizeof(info->charge_ability));
+                        if (sc2_xml_attr(sub,"Location",raw,sizeof(raw))) {
+                            if (!strcmp(raw,"Unit")) info->charge_location=SC2_MAGAZINE_LOCATION_UNIT;
+                            else if (!strcmp(raw,"Point")) info->charge_location=SC2_MAGAZINE_LOCATION_POINT;
+                        }
+                    } else if (sc2_streqi((cstring_t)sub->name,"LeashRetarget") && sc2_xml_attr(sub,"value",raw,sizeof(raw))) {
+                        info->leash_retarget=atoi(raw)!=0; info->magazine_flags|=SC2_MAG_LEASH_RETARGET;
+                    } else if (sc2_streqi((cstring_t)sub->name,"Flags") && sc2_xml_attr(sub,"index",index,sizeof(index)) && sc2_xml_attr(sub,"value",raw,sizeof(raw))) {
+                        bool enabled=atoi(raw)!=0;
+                        if (!strcmp(index,"External")) { info->external=enabled; info->magazine_flags|=SC2_MAG_EXTERNAL; }
+                        else if (!strcmp(index,"AutoBuild")) { info->auto_build=enabled; info->magazine_flags|=SC2_MAG_AUTO_BUILD; }
+                        else if (!strcmp(index,"AutoBuildOn")) { info->auto_build_on=enabled; info->magazine_flags|=SC2_MAG_AUTO_BUILD_ON; }
                     }
                 }
             } else if (sc2_streqi((cstring_t)child->name,"CmdButtonArray")) {
@@ -540,6 +579,13 @@ static bool sc2_parse_ability_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                 }
             } else if (sc2_streqi((cstring_t)child->name,"QueueSize") && sc2_xml_attr(child,"value",value,sizeof(value))) {
                 ability->queue_capacity=(uint32_t)MAX(0,atoi(value)); ability->fields|=SC2_ABIL_QUEUE_SIZE;
+            } else if (sc2_streqi((cstring_t)child->name,"BehaviorArray") && sc2_xml_attr(child,"value",value,sizeof(value)) && *value) {
+                if (!sc2_catalog_ability_behavior_add(catalog,(uint32_t)(ability-catalog->abilities),value)) {
+                    fprintf(stderr,"SC2 ability '%s': BehaviorArray catalog capacity exceeded\n",ability->id);
+                    return false;
+                }
+            } else if (sc2_streqi((cstring_t)child->name,"External") && sc2_xml_attr(child,"value",value,sizeof(value))) {
+                ability->external=atoi(value)!=0;
             } else if (sc2_streqi((cstring_t)child->name,"PeonMaintained") && sc2_xml_attr(child,"value",value,sizeof(value))) {
                 ability->peon_maintained=atoi(value)!=0; ability->fields|=SC2_ABIL_PEON_MAINTAINED;
             } else if (sc2_streqi((cstring_t)child->name,"PeonHide") && sc2_xml_attr(child,"value",value,sizeof(value))) {
@@ -558,6 +604,8 @@ static bool sc2_parse_ability_doc(sc2Catalog_t *catalog,xmlDoc *doc) {
                 else if (sc2_streqi(parent,"PeonKillFinish")) { ability->peon_kill_finish=enabled; ability->fields|=SC2_ABIL_PEON_KILL_FINISH; }
                 else if (sc2_streqi(parent,"KillOnCancel")) { ability->kill_on_cancel=enabled; ability->fields|=SC2_ABIL_KILL_ON_CANCEL; }
                 else if (sc2_streqi(parent,"KillOnFinish")) { ability->kill_on_finish=enabled; ability->fields|=SC2_ABIL_KILL_ON_FINISH; }
+                else if (sc2_streqi(parent,"External")) ability->external=enabled;
+                else if (sc2_streqi(parent,"Toggle")) { ability->toggle=enabled; ability->toggle_present=true; }
             } else if (sc2_streqi((cstring_t)child->name,"Refund") && sc2_xml_attr(child,"index",parent,sizeof(parent)) && sc2_xml_attr(child,"value",value,sizeof(value))) {
                 if (sc2_streqi(parent,"Minerals")) { ability->refund_minerals=strtof(value,NULL); ability->fields|=SC2_ABIL_REFUND_MINERALS; }
                 if (sc2_streqi(parent,"Vespene")) { ability->refund_vespene=strtof(value,NULL); ability->fields|=SC2_ABIL_REFUND_VESPENE; }

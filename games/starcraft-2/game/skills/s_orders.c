@@ -1,6 +1,7 @@
 /* Basic CAbilMove/CAbilStop/CAbilAttack orders own their persistent behavior. */
 #include "../g_sc2_local.h"
 #include "../hud/hud.h"
+#include "s_ability_toggle.h"
 #include "games/starcraft-2/common/sc2_minimap.h"
 
 static struct { cstring_t ability, command; sc2OrderKind_t kind; } const sc2_order_commands[]={
@@ -16,6 +17,7 @@ static sc2OrderKind_t sc2_order_kind(cstring_t ability, cstring_t command) {
 bool SC2_CommandSupported(edict_t const *producer,cstring_t ability,cstring_t command) {
     if (!ability || !command) return false;
     if (sc2_order_kind(ability,command)!=SC2_ORDER_NONE) return true;
+    if (producer && SC2_AbilityToggleCommandSupported(producer,ability,command)) return true;
     if (!producer || !producer->unit.initialized) return false;
     sc2TechAction_t const *action=NULL;
     sc2TechLookupStatus_t const status=SC2_MapTechActionByAbilCmd(producer->unit.type,ability,command,&action);
@@ -45,7 +47,15 @@ bool SC2_CommandEnabled(edict_t const *unit, cstring_t abilcmd, sc2OrderKind_t *
         SC2_UnitHidden(&unit->unit) || (unit->unit.states & (1u<<SC2_UNIT_PAUSED))) return false;
     char ability[64], command[64];
     if (sscanf(abilcmd,"%63[^,],%63s",ability,command)!=2) return false;
+    if (SC2_AbilityToggleCommandSupported(unit,ability,command)) {
+        if (!SC2_AbilityToggleCommandEnabled(unit,ability,command)) return false;
+        if (order_kind) *order_kind=SC2_ORDER_NONE;
+        return true;
+    }
     sc2OrderKind_t kind=sc2_order_kind(ability,command);
+    cstring_t ability_class=SC2_MapAbilityClass(ability);
+    if (kind==SC2_ORDER_NONE && !strcmp(command,"Execute") && ability_class && !strcmp(ability_class,"CAbilAttack"))
+        kind=SC2_ORDER_ATTACK;
     sc2TechLookupStatus_t action_status=SC2_TECH_LOOKUP_MISSING;
     sc2TechAction_t const *action=sc2_order_action(unit,ability,command,&action_status);
     if (action_status==SC2_TECH_LOOKUP_UNRESOLVED || action_status==SC2_TECH_LOOKUP_AMBIGUOUS) return false;
@@ -58,7 +68,7 @@ bool SC2_CommandEnabled(edict_t const *unit, cstring_t abilcmd, sc2OrderKind_t *
         if (!strcmp(command,"Return") && unit->harvest.carried<=0.0f) return false;
     } else if (action_status==SC2_TECH_LOOKUP_FOUND) {
         if (kind==SC2_ORDER_NONE || !SC2_TechTreeActionAllowsForProducer(unit,action)) return false;
-    } else if (kind==SC2_ORDER_NONE) return false;
+    } else if (kind==SC2_ORDER_NONE && !SC2_AbilityToggleCommandEnabled(unit,ability,command)) return false;
     for (uint32_t i=0;i<unit->unit.abil_n;i++) {
         sc2UnitAbil_t const *abil=&unit->unit.abils[i];
         if (strcmp(abil->link,ability)) continue;
@@ -116,11 +126,29 @@ edict_t *SC2_SelectedUnit(edict_t const *client) {
         (edicts[i].selected & (1u<<client->client->ps.number)) && !SC2_UnitHidden(&edicts[i].unit)) return &edicts[i];
     return NULL;
 }
+bool SC2_AttackCommandEnabled(edict_t const *unit) {
+    if (!unit || !unit->unit.initialized) return false;
+    if (SC2_CommandEnabled(unit,"attack,Execute",NULL)) return true;
+    for (uint32_t i=0;i<unit->unit.abil_n;i++) {
+        cstring_t ability=unit->unit.abils[i].link;
+        cstring_t class=SC2_MapAbilityClass(ability);
+        if (!class || strcmp(class,"CAbilAttack")) continue;
+        char command[128]; snprintf(command,sizeof(command),"%s,Execute",ability);
+        if (SC2_CommandEnabled(unit,command,NULL)) return true;
+    }
+    return false;
+}
 static bool sc2_order_enemy(edict_t const *unit, edict_t const *target) {
-    if (!target->inuse || !target->unit.initialized || !SC2_UnitAlive(&target->unit) ||
-        SC2_UnitHidden(&target->unit) || (target->unit.states & (1u<<SC2_UNIT_INVULNERABLE))) return false;
+    if (!target->inuse || !target->unit.initialized || !SC2_UnitAlive(&target->unit)) return false;
     uint32_t player=unit->s.player,other=target->s.player;
     return other && player<32 && other<32 && player!=other && !(sc2_players[player].alliances[other]&1u);
+}
+static bool sc2_order_has_targetable_weapon(edict_t const *unit,edict_t const *target) {
+    for (uint32_t i=0;i<unit->unit.weapon_n;i++) {
+        sc2WeaponCombatView_t combat;
+        if (SC2_WeaponSlotCanTarget(unit,target,i,&combat)) return true;
+    }
+    return false;
 }
 void SC2_CommandButton(edict_t *client, cstring_t abilcmd) {
     edict_t *selected=SC2_SelectedUnit(client),*edicts=globals.edicts;
@@ -131,6 +159,22 @@ void SC2_CommandButton(edict_t *client, cstring_t abilcmd) {
     client->client->pending_producer=0;
     char ability[64],command[64];
     if (sscanf(abilcmd,"%63[^,],%63s",ability,command)==2) {
+        if (SC2_AbilityToggleCommandEnabled(selected,ability,command)) {
+            bool changed=false;
+            for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
+                edict_t *unit=&edicts[i];
+                if (!sc2_order_selected(client,unit) || !SC2_AbilityToggleCommandEnabled(unit,ability,command)) continue;
+                changed|=SC2_AbilityToggleCommand(unit,ability,command);
+                SC2_UnitChanged(unit);
+            }
+            if (changed) {
+                client->client->pending_order=0;
+                client->client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS]=0;
+                client->client->ps.stats[UI_PLAYERSTAT_CURSOR_INTERACTION]=0;
+                SC2_HUD_WriteConsolePanel(client);
+            }
+            return;
+        }
         sc2TechLookupStatus_t status=SC2_TECH_LOOKUP_MISSING;
         sc2TechAction_t const *action=sc2_order_action(selected,ability,command,&status);
         if (status==SC2_TECH_LOOKUP_FOUND) {
@@ -216,11 +260,13 @@ bool SC2_CommandPoint(edict_t *client, vec2_t const *point) {
     uint32_t kind=client->client->pending_order;
     if (!kind) return false;
     edict_t *edicts=globals.edicts;
-    cstring_t command=kind==SC2_ORDER_ATTACK ? "attack,Execute" : kind==SC2_ORDER_PATROL ? "move,Patrol" : "move,Move";
+    cstring_t command=kind==SC2_ORDER_PATROL ? "move,Patrol" : "move,Move";
     for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
         edict_t *unit=&edicts[i];
-        sc2OrderKind_t resolved_kind;
-        if (!sc2_order_selected(client,unit) || !SC2_CommandEnabled(unit,command,&resolved_kind) || resolved_kind!=kind) continue;
+        sc2OrderKind_t resolved_kind=SC2_ORDER_NONE;
+        bool enabled=sc2_order_selected(client,unit) &&
+            (kind==SC2_ORDER_ATTACK ? SC2_AttackCommandEnabled(unit) : SC2_CommandEnabled(unit,command,&resolved_kind));
+        if (!enabled || (kind!=SC2_ORDER_ATTACK && resolved_kind!=kind)) continue;
         SC2_HarvestCancel(unit);
         unit->order.kind=kind; unit->order.target=0;
         unit->order.origin=unit->s.origin2; unit->order.destination=*point; unit->order.returning=false;
@@ -264,7 +310,9 @@ bool SC2_CommandTarget(edict_t *client, uint32_t number) {
     for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
         edict_t *unit=&edicts[i];
         sc2OrderKind_t attack_kind;
-        if (!sc2_order_selected(client,unit) || !sc2_order_enemy(unit,target) || !SC2_CommandEnabled(unit,"attack,Execute",&attack_kind) || attack_kind!=SC2_ORDER_ATTACK) continue;
+        if (!sc2_order_selected(client,unit) || !sc2_order_enemy(unit,target) ||
+            !sc2_order_has_targetable_weapon(unit,target) ||
+            !SC2_AttackCommandEnabled(unit) || (SC2_CommandEnabled(unit,"attack,Execute",&attack_kind) && attack_kind!=SC2_ORDER_ATTACK)) continue;
         SC2_HarvestCancel(unit);
         unit->order.kind=SC2_ORDER_ATTACK; unit->order.target=number;
         unit->order.destination=target->s.origin2;
@@ -276,7 +324,8 @@ bool SC2_CommandTarget(edict_t *client, uint32_t number) {
 
 void SC2_RunOrders(edict_t *unit) {
     if (!unit->unit.initialized || !SC2_UnitAlive(&unit->unit) ||
-        SC2_UnitHidden(&unit->unit) || (unit->unit.states & (1u<<SC2_UNIT_PAUSED))) return;
+        (SC2_UnitHidden(&unit->unit) && !(unit->unit.target_flags&(1ull<<SC2_TARGET_BURIED))) ||
+        (unit->unit.states & (1u<<SC2_UNIT_PAUSED))) return;
     uint32_t kind=unit->order.kind;
     if (kind==SC2_ORDER_NONE || kind==SC2_ORDER_MOVE) return;
     sc2WeaponPresentation_t weapon={0};
@@ -285,22 +334,25 @@ void SC2_RunOrders(edict_t *unit) {
     edict_t *edicts=globals.edicts,*target=NULL;
     edict_t *explicit_target=unit->order.target<globals.num_edicts && unit->order.target ? &edicts[unit->order.target] : NULL;
     if (explicit_target && !sc2_order_enemy(unit,explicit_target)) explicit_target=NULL;
-    bool auto_target=!explicit_target && SC2_CommandEnabled(unit,"attack,Execute",NULL);
-    float best_score=INFINITY;
+    bool auto_target=!explicit_target && SC2_AttackCommandEnabled(unit);
+    bool best_in_range=false;
+    float best_gap=INFINITY,best_distance=INFINITY;
     for (uint32_t w=0;w<unit->unit.weapon_n;w++) {
-        if (unit->unit.weapons[w].disabled) continue;
-        sc2WeaponCombatView_t combat;
-        if (!SC2_MapWeaponCombat(unit->unit.weapons[w].link,&combat)) continue;
+        sc2WeaponCombatView_t combat={0};
         uint32_t first=explicit_target ? explicit_target->s.number : globals.max_clients;
         uint32_t last=explicit_target ? first+1 : (auto_target ? globals.num_edicts : first);
         for (uint32_t i=first;i<last;i++) {
             edict_t *candidate=explicit_target ? explicit_target : &edicts[i];
-            if (!sc2_order_enemy(unit,candidate) || !SC2_WeaponCanTarget(unit,candidate,&combat)) continue;
+            bool targetable=auto_target ? SC2_WeaponSlotCanAcquire(unit,candidate,w,&combat) :
+                SC2_WeaponSlotCanTarget(unit,candidate,w,&combat);
+            if (!sc2_order_enemy(unit,candidate) || !targetable) continue;
             float distance=MAX(0.0f,Vector2_distance(&unit->s.origin2,&candidate->s.origin2)-unit->unit.radius-candidate->unit.radius);
-            if (auto_target && distance>combat.weapon.range) continue;
-            float score=distance<=combat.weapon.range ? distance : 1000.0f+distance-combat.weapon.range;
-            if (score<best_score) {
-                best_score=score; target=candidate; weapon=combat.weapon;
+            bool in_range=distance>=combat.weapon.minimum_range && distance<=combat.weapon.range;
+            if (auto_target && !in_range) continue;
+            float gap=in_range ? 0.0f : distance<combat.weapon.minimum_range ? combat.weapon.minimum_range-distance : distance-combat.weapon.range;
+            if (!target || (in_range && !best_in_range) ||
+                (in_range==best_in_range && (gap<best_gap || (gap==best_gap && distance<best_distance)))) {
+                best_in_range=in_range; best_gap=gap; best_distance=distance; target=candidate; weapon=combat.weapon;
                 weapon_link=unit->unit.weapons[w].link; armed=true;
                 unit->order.turreted=*unit->unit.weapons[w].turret!=0;
             }
@@ -308,9 +360,24 @@ void SC2_RunOrders(edict_t *unit) {
         if (!explicit_target && !auto_target) break;
     }
     if (!unit->order.turreted) unit->s.hover_value=0;
+    if (explicit_target && !target) return;
     if (target && armed) {
         if (explicit_target) unit->order.target=target->s.number;
         float distance=MAX(0.0f,Vector2_distance(&unit->s.origin2,&target->s.origin2)-unit->unit.radius-target->unit.radius);
+        if (distance<weapon.minimum_range) {
+            if (kind==SC2_ORDER_ATTACK && unit->move.mobile) {
+                vec2_t away={unit->s.origin2.x-target->s.origin2.x,unit->s.origin2.y-target->s.origin2.y};
+                float length=Vector2_len(&away);
+                if (length>0.0001f) {
+                    float center_distance=weapon.minimum_range+unit->unit.radius+target->unit.radius;
+                    vec2_t point={target->s.origin2.x+away.x/length*center_distance,
+                                  target->s.origin2.y+away.y/length*center_distance};
+                    if (!unit->move.moving || Vector2_distance(&unit->move.target,&point)>0.01f)
+                        SC2_OrderMove(unit,&point);
+                }
+            }
+            return;
+        }
         if (distance>weapon.range) {
             if (kind!=SC2_ORDER_HOLD && kind!=SC2_ORDER_STOP &&
                 (!unit->move.moving || Vector2_distance(&unit->move.target,&target->s.origin2)>0.5f)) SC2_OrderMove(unit,&target->s.origin2);
@@ -324,7 +391,7 @@ void SC2_RunOrders(edict_t *unit) {
             SC2_SetUnitAnimation(unit,"Attack");
             unit->order.next_attack=gi.GetTime()+(uint32_t)(weapon.period*1000);
             SC2_WeaponFire(unit,target,weapon_link);
-            if (target->inuse && SC2_UnitAlive(&target->unit) && !target->order.kind && SC2_CommandEnabled(target,"attack,Execute",NULL)) {
+            if (target->inuse && SC2_UnitAlive(&target->unit) && !target->order.kind && SC2_AttackCommandEnabled(target)) {
                 target->order.kind=SC2_ORDER_ATTACK; target->order.target=unit->s.number;
                 target->order.destination=unit->s.origin2;
             }

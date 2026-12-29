@@ -4,6 +4,7 @@
 #include "server/routing.h"
 #include "games/starcraft-2/common/sc2_map.h"
 #include "games/starcraft-2/game/hud/hud.h"
+#include "games/starcraft-2/game/skills/s_magazine.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -892,6 +893,7 @@ static void SC2_RunFrame(void) {
         sc2_edicts[i].s.sound = 0;
     }
     SC2_CombatTick();
+    SC2_MagazineTick();
     /* Tick Galaxy VM — runs pending coroutines (cutscene waits, camera pans). */
     if (sc2_level.vm && sc2_level.scriptsStarted)
         galaxy_tick(sc2_level.vm);
@@ -1265,6 +1267,8 @@ struct game_export *GetGameAPI(struct game_import *import) {
 #include "tests/t_production.h"
 #include "tests/t_unit_actions.h"
 #include "tests/t_retail_weapons.h"
+#include "tests/t_retail_effects.h"
+#include "tests/t_retail_magazines.h"
 #include "tests/t_retail_economy_actions.h"
 #include "tests/t_retail_hud_card.h"
 #include "tests/t_campaign.h"

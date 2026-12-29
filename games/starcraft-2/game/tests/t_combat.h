@@ -1,6 +1,550 @@
 /* Focused combat/catalog regressions driven through the production game path. */
 #include "shared/test.h"
 
+static uint32_t sc2_runtime_combat_no_box(box2_t const *area,edict_t **list,uint32_t maxcount,bool (*pred)(edict_t const *)) {
+    (void)area; (void)list; (void)maxcount; (void)pred; return 0;
+}
+
+typedef struct {
+    struct game_import imports;
+    struct game_export globals;
+    sc2Level_t level;
+    edict_t edicts[5];
+    struct client_s client;
+    sc2PlayerState_t players[32];
+    uint32_t time;
+} sc2RuntimeCombatSaved_t;
+
+static void sc2_runtime_combat_begin(sc2RuntimeCombatSaved_t *saved) {
+    saved->imports=gi; saved->globals=globals; saved->level=sc2_level;
+    memcpy(saved->edicts,sc2_edicts,sizeof(saved->edicts)); saved->client=sc2_clients[0];
+    memcpy(saved->players,sc2_players,sizeof(saved->players)); saved->time=sc2_test_time;
+    SC2_CombatReset();
+    gi.GetTime=sc2_test_clock; gi.LinkEntity=sc2_test_link; gi.UnlinkEntity=sc2_test_link;
+    gi.Write=sc2_test_write; gi.unicast=sc2_test_unicast; gi.BoxEdicts=sc2_runtime_combat_no_box;
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
+    T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
+    memset(&sc2_level,0,sizeof(sc2_level)); memset(sc2_edicts,0,sizeof(saved->edicts));
+    memset(sc2_players,0,sizeof(saved->players)); sc2_clients[0]=(struct client_s){0};
+    sc2_clients[0].ps.number=1; sc2_edicts[0]=(edict_t){.client=&sc2_clients[0]};
+    globals.edicts=sc2_edicts; globals.max_clients=0; globals.num_edicts=3; globals.max_edicts=SC2_MAX_EDICTS;
+    sc2_test_time=100;
+}
+static void sc2_runtime_combat_end(sc2RuntimeCombatSaved_t const *saved) {
+    SC2_CombatReset(); SC2_MapShutdown();
+    gi=saved->imports; globals=saved->globals; sc2_level=saved->level;
+    memcpy(sc2_edicts,saved->edicts,sizeof(saved->edicts)); sc2_clients[0]=saved->client;
+    memcpy(sc2_players,saved->players,sizeof(saved->players)); sc2_test_time=saved->time;
+}
+static bool sc2_runtime_combat_unit(edict_t *ent,cstring_t type,uint32_t number,
+                                    uint32_t player,float x,float y) {
+    sc2MapObject_t object;
+    if (!SC2_MapResolveUnit(type,&object)) return false;
+    *ent=(edict_t){.inuse=true,.s={.number=number,.player=player,.model=1,
+                                  .origin2={x,y},.scale=1}};
+    SC2_UnitInit(ent,&object); ent->s.radius=SC2_ObjectRadius(&object);
+    ent->collision=SC2_ObjectCollisionRadius(&object,ent->s.radius);
+    ent->move.mobile=SC2_ObjectIsMobile(&object); ent->move.flying=!strcasecmp(object.mover,"Fly");
+    ent->move.speed=ent->unit.speed; ent->move.height=object.move_height;
+    return true;
+}
+static void sc2_runtime_combat_set_weapon(edict_t *unit,cstring_t weapon) {
+    unit->unit.weapon_n=1; unit->unit.weapons[0]=(sc2UnitWeapon_t){0};
+    snprintf(unit->unit.weapons[0].link,sizeof(unit->unit.weapons[0].link),"%s",weapon);
+}
+
+TEST(sc2_control, effect_switch_uses_ordered_validator_cases_and_default) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    sc2_runtime_combat_set_weapon(source,"RuntimeSwitchWeapon");
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeSwitchWeapon",&combat));
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeStructureType",2,2,12,10));
+    target->unit.radius=1.0f;
+    float before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_ASSERT(SC2_WeaponCanTarget(source,target,&combat));
+    SC2_WeaponFire(source,target,"RuntimeSwitchWeapon");
+    T_FEQ(before-(target->unit.vitals[0].value+target->unit.vitals[2].value),15.0f,0.001f);
+
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeStructureType",2,2,12,10));
+    T_ASSERT(target->unit.vitals[0].max_value>11.0f);
+    target->unit.radius=2.0f; before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_ASSERT(SC2_WeaponCanTarget(source,target,&combat));
+    SC2_WeaponFire(source,target,"RuntimeSwitchWeapon");
+    T_FEQ(before-(target->unit.vitals[0].value+target->unit.vitals[2].value),4.0f,0.001f);
+
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    target->unit.radius=2.0f; before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_ASSERT(SC2_WeaponCanTarget(source,target,&combat));
+    SC2_WeaponFire(source,target,"RuntimeSwitchWeapon");
+    T_ASSERT(before>target->unit.vitals[0].value+target->unit.vitals[2].value);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, enum_area_scans_ground_targets_with_unit_radius) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*center=&sc2_edicts[2],*neighbor=&sc2_edicts[3],*friend=&sc2_edicts[4];
+    globals.num_edicts=5;
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    sc2_runtime_combat_set_weapon(source,"RuntimeAreaWeapon");
+    T_ASSERT(sc2_runtime_combat_unit(center,"Marine",2,2,12,10));
+    T_ASSERT(sc2_runtime_combat_unit(neighbor,"Marine",3,2,12.8f,10));
+    T_ASSERT(sc2_runtime_combat_unit(friend,"Marine",4,1,12.8f,10));
+    float center_before=center->unit.vitals[0].value+center->unit.vitals[2].value;
+    float neighbor_before=neighbor->unit.vitals[0].value+neighbor->unit.vitals[2].value;
+    float friend_before=friend->unit.vitals[0].value+friend->unit.vitals[2].value;
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeAreaWeapon",&combat));
+    T_ASSERT(SC2_WeaponCanTarget(source,center,&combat));
+    SC2_WeaponFire(source,center,"RuntimeAreaWeapon");
+    T_FEQ(center_before-(center->unit.vitals[0].value+center->unit.vitals[2].value),11.0f,0.001f);
+    T_FEQ(neighbor_before-(neighbor->unit.vitals[0].value+neighbor->unit.vitals[2].value),11.0f,0.001f);
+    T_FEQ(friend->unit.vitals[0].value+friend->unit.vitals[2].value,friend_before,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, enum_area_arc_and_search_filters_preserve_direction) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*center=&sc2_edicts[2],*forward=&sc2_edicts[3],*ally=&sc2_edicts[4],*off_axis=&sc2_edicts[5];
+    globals.num_edicts=6;
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(center,"Marine",2,2,12,10));
+    T_ASSERT(sc2_runtime_combat_unit(forward,"Marine",3,2,13,10));
+    T_ASSERT(sc2_runtime_combat_unit(ally,"Marine",4,1,13,10.5f));
+    T_ASSERT(sc2_runtime_combat_unit(off_axis,"Marine",5,2,12,12));
+    float center_before=center->unit.vitals[0].value+center->unit.vitals[2].value;
+    float forward_before=forward->unit.vitals[0].value+forward->unit.vitals[2].value;
+    float ally_before=ally->unit.vitals[0].value+ally->unit.vitals[2].value;
+    float off_axis_before=off_axis->unit.vitals[0].value+off_axis->unit.vitals[2].value;
+    sc2CombatEffect_t const *effects=NULL; uint32_t effect_count=0;
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeConeArea",&effects,&effect_count));
+    sc2WeaponCombatView_t view={.effects=effects,.effect_count=effect_count};
+    T_ASSERT(SC2_CombatRunEffect(source,center,center,&view,"RuntimeConeArea",gi.GetTime()));
+    T_ASSERT(center->unit.vitals[0].value+center->unit.vitals[2].value<center_before);
+    T_ASSERT(forward->unit.vitals[0].value+forward->unit.vitals[2].value<forward_before);
+    T_FEQ(ally->unit.vitals[0].value+ally->unit.vitals[2].value,ally_before,0.001f);
+    T_FEQ(off_axis->unit.vitals[0].value+off_axis->unit.vitals[2].value,off_axis_before,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, enum_area_respects_outer_target_identity) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*center=&sc2_edicts[2],*outer=&sc2_edicts[3];
+    globals.num_edicts=4;
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(center,"Marine",2,2,12,10));
+    T_ASSERT(sc2_runtime_combat_unit(outer,"Marine",3,2,13,10));
+    float const center_before=center->unit.vitals[0].value+center->unit.vitals[2].value;
+    float const outer_before=outer->unit.vitals[0].value+outer->unit.vitals[2].value;
+    sc2CombatEffect_t const *effects=NULL; uint32_t count=0;
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeOuterTargetArea",&effects,&count));
+    sc2WeaponCombatView_t view={.effects=effects,.effect_count=count};
+    T_ASSERT(SC2_CombatRunEffect(source,center,outer,&view,"RuntimeOuterTargetArea",gi.GetTime()));
+    T_ASSERT(center->unit.vitals[0].value+center->unit.vitals[2].value<center_before);
+    T_FEQ(outer->unit.vitals[0].value+outer->unit.vitals[2].value,outer_before,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, launch_missile_spawns_targetable_flight_edict) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2WeaponCombatView_t missile_weapon={0},interceptor={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileWeapon",&missile_weapon));
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileInterceptWeapon",&interceptor));
+    uint32_t const before_edicts=globals.num_edicts;
+    SC2_WeaponFire(source,target,"RuntimeMissileWeapon");
+    T_EQ(SC2_CombatProjectileCount(),1u);
+    T_ASSERT(globals.num_edicts>before_edicts);
+    edict_t *missile=NULL;
+    for (uint32_t i=before_edicts;i<globals.num_edicts;i++)
+        if (sc2_edicts[i].inuse && (sc2_edicts[i].unit.target_flags&(1ull<<SC2_TARGET_MISSILE))) missile=&sc2_edicts[i];
+    T_ASSERT(missile!=NULL);
+    if (missile) T_ASSERT(SC2_WeaponCanTarget(source,missile,&interceptor));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, unit_behavior_expire_effect_runs_after_authored_duration) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *unit=&sc2_edicts[1];
+    T_ASSERT(sc2_runtime_combat_unit(unit,"RuntimeExpiringUnit",1,1,10,10));
+    T_ASSERT(SC2_UnitAlive(&unit->unit));
+    T_EQ(unit->unit.behavior_n,1u);
+    T_FEQ(unit->unit.behaviors[0].duration,0.2f,0.001f);
+    SC2_RunFrame();
+    T_ASSERT(SC2_UnitAlive(&unit->unit));
+    sc2_test_time=150; SC2_RunFrame();
+    T_ASSERT(SC2_UnitAlive(&unit->unit));
+    sc2_test_time=200; SC2_RunFrame();
+    T_ASSERT(SC2_UnitAlive(&unit->unit));
+    sc2_test_time=250; SC2_RunFrame();
+    T_ASSERT(!SC2_UnitAlive(&unit->unit));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, create_unit_effect_spawns_and_runs_spawn_effect) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2_players[1].properties[SC2_PLAYER_PROP_SUPPLY_CAP]=200.0f;
+    float const target_before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    sc2WeaponCombatView_t create={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeCreateUnitWeapon",&create));
+    SC2_WeaponFire(source,target,"RuntimeCreateUnitWeapon");
+    edict_t *spawned=NULL;
+    for (uint32_t i=3;i<globals.num_edicts;i++) if (sc2_edicts[i].inuse && sc2_edicts[i].unit.initialized &&
+        !strcmp(sc2_edicts[i].unit.type,"RuntimeChild")) { spawned=&sc2_edicts[i]; break; }
+    T_ASSERT(spawned!=NULL);
+    T_ASSERT(target->unit.vitals[0].value+target->unit.vitals[2].value<target_before);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, authored_generated_ammo_uses_mover_flight_without_dummy_unit) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeGeneratedAmmoWeapon",&combat));
+    SC2_WeaponFire(source,target,"RuntimeGeneratedAmmoWeapon");
+    T_EQ(SC2_CombatProjectileCount(),0u);
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_before,0.001f);
+    sc2_test_time=216; SC2_CombatTick();
+    T_EQ(SC2_CombatTestImpactCount(),0u);
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_before,0.001f);
+    sc2_test_time=217; SC2_CombatTick();
+    T_EQ(SC2_CombatTestImpactCount(),1u);
+    T_ASSERT(target->unit.vitals[0].value+target->unit.vitals[2].value<target_before);
+    sc2CombatImpactObservation_t impact={0};
+    T_ASSERT(SC2_CombatTestLastImpact(&impact));
+    T_EQ(impact.source,source->s.number); T_EQ(impact.target,target->s.number); T_EQ(impact.due,217u);
+    T_ASSERT(!strcmp(impact.effect_id,"RuntimeHit"));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, missile_arrival_runs_damage_free_impact_event) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_ASSERT(SC2_CombatTestImpactCount()==0);
+    SC2_WeaponFire(source,target,"RuntimeEventMissileWeapon");
+    T_EQ(SC2_CombatProjectileCount(),1u);
+    sc2_test_time=299; SC2_CombatTick();
+    T_EQ(SC2_CombatTestImpactCount(),0u);
+    T_EQ(SC2_CombatProjectileCount(),1u);
+    sc2_test_time=300; SC2_CombatTick();
+    T_EQ(SC2_CombatTestImpactCount(),1u);
+    T_EQ(SC2_CombatProjectileCount(),0u);
+    sc2CombatImpactObservation_t impact={0};
+    T_ASSERT(SC2_CombatTestLastImpact(&impact));
+    T_EQ(impact.source,source->s.number);
+    T_EQ(impact.target,target->s.number);
+    T_EQ(impact.due,300u);
+    T_ASSERT(!strcmp(impact.effect_id,"RuntimeEventOnlyImpact"));
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_before,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, impactless_missile_lives_for_authored_flight_time) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeUtilityWeapon");
+    T_EQ(SC2_CombatProjectileCount(),1u);
+    sc2_test_time=299; SC2_CombatTick();
+    T_EQ(SC2_CombatProjectileCount(),1u);
+    sc2_test_time=300; SC2_CombatTick();
+    T_EQ(SC2_CombatProjectileCount(),0u);
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_health,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, modify_unit_applies_marker_hide_and_vital_delta) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    source->unit.vitals[1].max_value=100.0f; source->unit.vitals[1].value=50.0f;
+    SC2_WeaponFire(source,target,"RuntimeEnergyDrainWeapon");
+    T_FEQ(source->unit.vitals[1].value,40.0f,0.001f);
+    SC2_WeaponFire(source,target,"RuntimeModifyUnitWeapon");
+    T_ASSERT(SC2_UnitHidden(&source->unit));
+    T_ASSERT(SC2_UnitAlive(&target->unit));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, missile_only_weapon_intercepts_live_projectile) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2WeaponCombatView_t launch={0},intercept={0},active_gate={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileWeapon",&launch));
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeNullifyTargetWeapon",&intercept));
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeMissileActiveGateWeapon",&active_gate));
+    float const target_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeMissileWeapon");
+    edict_t *missile=NULL;
+    for (uint32_t i=3;i<globals.num_edicts;i++)
+        if (sc2_edicts[i].inuse && (sc2_edicts[i].unit.target_flags&(1ull<<SC2_TARGET_MISSILE))) missile=&sc2_edicts[i];
+    T_ASSERT(missile!=NULL);
+    if (missile) {
+        T_ASSERT(SC2_WeaponCanTarget(source,missile,&intercept));
+        float missile_before=missile->unit.vitals[0].value+missile->unit.vitals[2].value;
+        SC2_WeaponFire(source,missile,"RuntimeMissileActiveGateWeapon");
+        T_ASSERT(missile->unit.vitals[0].value+missile->unit.vitals[2].value<missile_before);
+        SC2_WeaponFire(source,missile,"RuntimeNullifyTargetWeapon");
+        T_ASSERT(!SC2_UnitAlive(&missile->unit));
+    }
+    sc2_test_time=300; SC2_CombatTick();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_health,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, missile_cancels_when_target_edict_is_reused) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeMissileWeapon");
+    T_ASSERT(globals.num_edicts>3);
+    SC2_UnitRemove(target);
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2_test_time=300; SC2_CombatTick();
+    T_EQ(SC2_CombatTestImpactCount(),0u);
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_health,0.001f);
+    bool missile_remains=false;
+    for (uint32_t i=3;i<globals.num_edicts;i++) missile_remains|=sc2_edicts[i].inuse && (sc2_edicts[i].unit.target_flags&(1ull<<SC2_TARGET_MISSILE));
+    T_ASSERT(!missile_remains);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, launched_missile_finishes_after_source_removal) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeMissileWeapon");
+    uint32_t missile_number=0;
+    for (uint32_t i=3;i<globals.num_edicts;i++) if (sc2_edicts[i].inuse &&
+        (sc2_edicts[i].unit.target_flags&(1ull<<SC2_TARGET_MISSILE))) missile_number=i;
+    T_ASSERT(missile_number>0);
+    SC2_UnitRemove(source);
+    sc2_test_time=300; SC2_CombatTick();
+    T_ASSERT(target->unit.vitals[0].value+target->unit.vitals[2].value<target_health);
+    T_EQ(SC2_CombatTestImpactCount(),1u);
+    sc2CombatImpactObservation_t impact={0};
+    T_ASSERT(SC2_CombatTestLastImpact(&impact));
+    T_EQ(impact.source,missile_number);
+    T_EQ(impact.target,target->s.number);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, persistent_expire_enters_through_real_run_frame) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    source->unit.behavior_n=0; target->unit.behavior_n=0;
+    source->unit.weapon_n=0; target->unit.weapon_n=0;
+    target->unit.vitals[0].regen=0; target->unit.vitals[2].regen=0;
+    float const total=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeExpiryWeapon");
+    SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,total,0.001f);
+    sc2_test_time=999; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,total,0.001f);
+    sc2_test_time=1000; SC2_RunFrame();
+    T_FEQ(total-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, persistent_expire_effect_uses_authored_deadline) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2_runtime_combat_set_weapon(source,"RuntimeExpiryWeapon");
+    float const before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeExpiryWeapon",&combat));
+    SC2_WeaponFire(source,target,"RuntimeExpiryWeapon");
+    SC2_CombatTick();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,before,0.001f);
+    sc2_test_time=999; SC2_CombatTick();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,before,0.001f);
+    sc2_test_time=1000; SC2_CombatTick();
+    T_FEQ(before-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, persistent_bursts_follow_initial_and_cumulative_periods) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    sc2WeaponCombatView_t combat={0};
+    float const total0=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeTimedBurstWeapon",&combat));
+    SC2_WeaponFire(source,target,"RuntimeTimedBurstWeapon");
+    sc2_test_time=399; SC2_CombatTick();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,total0,0.001f);
+    sc2_test_time=400; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_test_time=699; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_test_time=700; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),20.0f,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, persistent_zero_period_runs_after_initial_delay) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const total0=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeZeroInitialBurstWeapon");
+    sc2_test_time=299; SC2_CombatTick();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,total0,0.001f);
+    sc2_test_time=300; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_test_time=599; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_test_time=600; SC2_CombatTick();
+    T_FEQ(total0-(target->unit.vitals[0].value+target->unit.vitals[2].value),20.0f,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, persistent_periodic_validator_gates_each_authored_pulse) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    target->move.flying=true;
+    float const before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    SC2_WeaponFire(source,target,"RuntimeBurstWeapon");
+    T_FEQ(before-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_test_time=380; SC2_CombatTick();
+    T_FEQ(before-(target->unit.vitals[0].value+target->unit.vitals[2].value),11.0f,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, alternate_attack_ability_class_enables_attack_order) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *unit=&sc2_edicts[1];
+    T_ASSERT(sc2_runtime_combat_unit(unit,"Marine",1,1,10,10));
+    unit->unit.abil_n=1;
+    snprintf(unit->unit.abils[0].link,sizeof(unit->unit.abils[0].link),"RuntimeAlternateAttack");
+    sc2OrderKind_t kind=SC2_ORDER_NONE;
+    T_ASSERT(SC2_CommandEnabled(unit,"RuntimeAlternateAttack,Execute",&kind));
+    T_EQ(kind,SC2_ORDER_ATTACK);
+    T_ASSERT(SC2_AttackCommandEnabled(unit));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, authored_source_kill_targets_source_and_runs_death_lifecycle) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    float const target_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    sc2CombatEffect_t const *effects=NULL; uint32_t count=0;
+    T_ASSERT(SC2_MapCombatEffectGraph("RuntimeSelfKill",&effects,&count));
+    sc2WeaponCombatView_t view={.effects=effects,.effect_count=count};
+    T_ASSERT(SC2_CombatRunEffect(source,target,target,&view,"RuntimeSelfKill",gi.GetTime()));
+    T_ASSERT(!SC2_UnitAlive(&source->unit));
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,target_health,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, active_behavior_passive_flag_filters_weapon_target) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"Marine",2,2,12,10));
+    target->unit.behavior_n=1;
+    snprintf(target->unit.behaviors[0].link,sizeof(target->unit.behaviors[0].link),"RuntimePassiveBehavior");
+    target->unit.behaviors[0].count=1;
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimePassiveFilterWeapon",&combat));
+    T_ASSERT(combat.weapon.target_excluded&(1ull<<SC2_TARGET_PASSIVE));
+    T_ASSERT(target->unit.behavior_n>0);
+    sc2UnitBehaviorRuntime_t const *runtime=SC2_MapBehaviorRuntime("RuntimePassiveBehavior");
+    T_ASSERT(runtime && (runtime->state_flags&SC2_BEHAVIOR_STATE_PASSIVE));
+    T_ASSERT(!SC2_WeaponCanTarget(source,target,&combat));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, active_behavior_filter_cycles_fail_closed_without_hiding_independent_flags) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("RuntimeRequiresPassiveWeapon",&combat));
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeSelfFilteredTarget",2,2,12,10));
+    T_ASSERT(!SC2_WeaponCanTarget(source,target,&combat));
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeIndependentPassiveTarget",2,2,12,10));
+    T_ASSERT(SC2_WeaponCanTarget(source,target,&combat));
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, combined_and_behavior_count_validators_select_authored_cases) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *source=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_runtime_combat_unit(source,"Marine",1,1,10,10));
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeStructureType",2,2,12,10));
+    target->unit.radius=1.0f;
+    float before=target->unit.vitals[0].value;
+    SC2_WeaponFire(source,target,"RuntimeCombinedWeapon");
+    T_FEQ(before-target->unit.vitals[0].value,11.0f,0.001f);
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeStructureType",2,2,12,10));
+    target->unit.behavior_n=1;
+    snprintf(target->unit.behaviors[0].link,sizeof(target->unit.behaviors[0].link),"RuntimePassiveBehavior");
+    target->unit.behaviors[0].count=1;
+    before=target->unit.vitals[0].value;
+    SC2_WeaponFire(source,target,"RuntimeBehaviorCountWeapon");
+    T_FEQ(before-target->unit.vitals[0].value,11.0f,0.001f);
+    T_ASSERT(sc2_runtime_combat_unit(target,"RuntimeStructureType",2,2,12,10));
+    before=target->unit.vitals[0].value;
+    SC2_WeaponFire(source,target,"RuntimeBehaviorCountWeapon");
+    T_FEQ(target->unit.vitals[0].value,before,0.001f);
+    sc2_runtime_combat_end(&saved);
+}
+
+TEST(sc2_control, authored_behavior_effects_apply_and_remove_unit_state) {
+    sc2RuntimeCombatSaved_t saved; sc2_runtime_combat_begin(&saved);
+    edict_t *unit=&sc2_edicts[1];
+    T_ASSERT(sc2_runtime_combat_unit(unit,"Marine",1,1,10,10));
+    uint32_t before_n=unit->unit.behavior_n;
+    int32_t before_index=-1;
+    for (uint32_t i=0;i<before_n;i++) if (!strcmp(unit->unit.behaviors[i].link,"RuntimeAttackBehavior")) before_index=(int32_t)i;
+    int32_t before_count=before_index>=0 ? unit->unit.behaviors[before_index].count : 0;
+    SC2_WeaponFire(unit,unit,"RuntimeApplyBehaviorWeapon");
+    int32_t applied=-1;
+    for (uint32_t i=0;i<unit->unit.behavior_n;i++) if (!strcmp(unit->unit.behaviors[i].link,"RuntimeAttackBehavior")) applied=(int32_t)i;
+    T_ASSERT(applied>=0);
+    if (applied>=0) {
+        T_EQ(unit->unit.behaviors[applied].count,before_count+1);
+        T_FEQ(unit->unit.behaviors[applied].duration,4.0f,0.001f);
+    }
+    SC2_WeaponFire(unit,unit,"RuntimeRemoveBehaviorWeapon");
+    int32_t remaining=0;
+    for (uint32_t i=0;i<unit->unit.behavior_n;i++) if (!strcmp(unit->unit.behaviors[i].link,"RuntimeAttackBehavior")) remaining=unit->unit.behaviors[i].count;
+    T_EQ(remaining,before_count);
+    sc2_runtime_combat_end(&saved);
+}
+
 TEST(sc2_control, catalog_plural_shields_resolve) {
     SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
     T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));

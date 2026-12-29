@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Catalog>
+    <CEffectLaunchMissile default="1"><AmmoUnit value="##id##Weapon"/><ValidatorArray value="##id##TargetFilters"/><Flags index="ValidateWeapon" value="1"/></CEffectLaunchMissile>
+    <CEffectCreateUnit default="1"><SpawnCount value="1"/><WhichLocation Value="TargetUnit"/><CreateFlags index="Birth" value="1"/><CreateFlags index="DropOff" value="1"/><CreateFlags index="OffsetByRadius" value="1"/><CreateFlags index="Placement" value="1"/><CreateFlags index="ProvideFood" value="1"/><CreateFlags index="TechComplete" value="1"/><CreateFlags index="UseFood" value="1"/><CreateFlags index="NormalizeSpawnOffset" value="1"/><SpawnRange value="500"/></CEffectCreateUnit>
+    <CEffectCreatePersistent default="1"><WhichLocation Value="TargetPoint"/><TimeScaleSource Value="Global"/></CEffectCreatePersistent>
+    <CEffectRemoveBehavior default="1"><BehaviorLink value="##id##"/><ValidatorArray value="##id##TargetFilters"/><WhichUnit Value="Target"/></CEffectRemoveBehavior>
+    <CEffectTransferBehavior default="1"><LaunchUnit Value="Target"/><ImpactUnit Value="Target"/></CEffectTransferBehavior>
+    <CEffectIssueOrder default="1"><Target Value="Unknown"/></CEffectIssueOrder>
+    <CEffectRemoveBehavior default="1"><BehaviorLink value="##id##"/><WhichUnit Value="Target"/></CEffectRemoveBehavior>
     <CEffectDamage id="TemplateWeapon"><Amount value="7"/></CEffectDamage>
     <CEffectDamage id="ZeroPeriodWeapon"><Amount value="9"/></CEffectDamage>
     <CEffectDamage id="NoLegacyEffect"><Amount value="11"/></CEffectDamage>
@@ -28,16 +35,96 @@
     <CEffectSet id="CycleSet"><EffectArray value="CycleSet"/></CEffectSet>
     <CEffectDamage id="BadValidator" parent="TestBlast"><ValidatorArray index="0" value="MissingValidator"/></CEffectDamage>
     <CEffectDamage id="PartialBands" parent="TestBlast"><AreaArray index="0" Fraction="0.6"/><AreaArray index="1" Radius="1.0"/></CEffectDamage>
-    <CEffectDamage id="RuntimeHit"><Amount value="11"/></CEffectDamage>
+    <CEffectDamage id="RuntimeHit"><Amount value="11"/><SearchFlags index="SameCliff" value="1"/><ExcludeArray Value="Outer"/><ExcludeArray Value="Target"/></CEffectDamage>
+    <CEffectSet id="RuntimeDeep00"><EffectArray value="RuntimeDeep01"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep01"><EffectArray value="RuntimeDeep02"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep02"><EffectArray value="RuntimeDeep03"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep03"><EffectArray value="RuntimeDeep04"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep04"><EffectArray value="RuntimeDeep05"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep05"><EffectArray value="RuntimeDeep06"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep06"><EffectArray value="RuntimeDeep07"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep07"><EffectArray value="RuntimeDeep08"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep08"><EffectArray value="RuntimeDeep09"/></CEffectSet>
+    <CEffectSet id="RuntimeDeep09"><EffectArray value="RuntimeHit"/></CEffectSet>
     <CValidatorUnitFilters id="RuntimeNotHidden"><SearchFilters value="-;Hidden"/></CValidatorUnitFilters>
     <CEffectDamage id="RuntimeFilteredHit"><ValidatorArray value="RuntimeNotHidden"/><Amount value="4"/></CEffectDamage>
+    <CEffectDamage id="RuntimeGeneratedFilterHit"><ValidatorArray value="RuntimeGeneratedFilterWeaponTargetFilters"/><Amount value="7"/></CEffectDamage>
+    <CEffectDamage id="RuntimeUnrelatedFilterHit"><ValidatorArray value="OtherWeaponTargetFilters"/><Amount value="7"/></CEffectDamage>
+    <CEffectDamage id="RuntimeSelfKill"><ImpactLocation Value="SourceUnit"/><Flags index="Kill" value="1"/><Flags index="NoKillCredit" value="1"/></CEffectDamage>
+    <CEffectModifyUnit id="RuntimeModifyUnit"><ImpactUnit Value="Caster"/><ModifyFlags index="Hide" value="1"/><ModifyFlags index="NullifyMissile" value="1"/><Marker Link="Weapon/RuntimeMark"><MatchFlags index="Link" value="1"/></Marker></CEffectModifyUnit>
+    <CEffectModifyUnit id="RuntimeNullifyTarget"><ImpactUnit Value="Target"/><ModifyFlags index="NullifyMissile" value="1"/><Marker Link="Weapon/RuntimeMissileInterceptWeapon"><MatchFlags index="Link" value="1"/></Marker></CEffectModifyUnit>
+    <CEffectModifyUnit id="RuntimeEnergyDrain"><ImpactUnit Value="Caster"/><VitalArray index="Energy"><Change value="-10"/></VitalArray></CEffectModifyUnit>
+    <CEffectCreateUnit id="RuntimeCreateUnit"><SpawnUnit value="RuntimeChild"/><SpawnEffect value="RuntimeHit"/><SpawnRange value="4"/><CreateFlags index="Birth" value="0"/><CreateFlags index="SetFacing" value="1"/></CEffectCreateUnit>
+    <CEffectTransferBehavior id="RuntimeTransfer"><Behavior value="RuntimePassiveBehavior"/><LaunchUnit Effect="RuntimeHit" Value="Source"/><ImpactUnit Value="Target"/></CEffectTransferBehavior>
+    <CEffectTransferBehavior id="RuntimeMissingTransferRef"><Behavior value="RuntimePassiveBehavior"/><LaunchUnit Effect="MissingTransferTarget" Value="Source"/><ImpactUnit Value="Target"/></CEffectTransferBehavior>
+    <CEffectIssueOrder id="RuntimeIssueOrder"><Abil value="attack"/><WhichUnit Value="Source"/><Target Effect="RuntimeHit" Value="TargetUnitOrPoint"/></CEffectIssueOrder>
+    <CEffectRemoveBehavior id="RuntimeRemoveTemplateFilter"><Behavior value="RuntimePassiveBehavior"/></CEffectRemoveBehavior>
+    <CEffectRemoveBehavior id="RuntimeRemoveTemplateOnly"><Behavior value="RuntimePassiveBehavior"/></CEffectRemoveBehavior>
+    <CEffectEnumArea id="RuntimeEventOnlyImpact"><ImpactLocation Value="TargetUnit"/></CEffectEnumArea>
+    <CEffectLaunchMissile id="RuntimeEventMissile"><AmmoUnit value="RuntimeAmmo"/><FlightTime value="0.2"/><ImpactEffect value="RuntimeEventOnlyImpact"/></CEffectLaunchMissile>
+    <CValidatorLocationCompareCliffLevel id="RuntimeCliffValidator"><WhichLocation Value="TargetUnit"/><OtherLocation Effect="RuntimeArcArea" Value="TargetPoint"/><Compare value="GE"/><Value value="1"/></CValidatorLocationCompareCliffLevel>
+    <CValidatorUnitMissileNullified id="RuntimeMissileActiveValidator"/>
+    <CEffectSet id="RuntimeMissileActiveGate"><ValidatorArray value="RuntimeMissileActiveValidator"/><EffectArray value="RuntimeHit"/></CEffectSet>
+    <CEffectEnumArea id="RuntimeConeArea"><ImpactLocation Value="TargetUnit"/><SearchFilters value="Ground;Player,Ally,Hidden"/><AreaArray Effect="RuntimeHit" Radius="3" Arc="90"/></CEffectEnumArea>
+    <CEffectEnumArea id="RuntimeAreaTemplateFilter"><ValidatorArray value="RuntimeAreaTemplateFilterTargetFilters"/><SearchFilters value="Ground;Hidden"/><AreaArray Effect="RuntimeHit" Radius="2"/></CEffectEnumArea>
+    <CEffectEnumArea id="RuntimeOuterTargetArea"><ImpactLocation Value="TargetUnit"/><SearchFilters value="Ground;Player,Ally,Hidden"/><ExcludeArray Value="Outer"/><AreaArray Effect="RuntimeHit" Radius="3"/></CEffectEnumArea>
+    <CEffectSet id="RuntimeCliffGate"><ValidatorArray value="RuntimeCliffValidator"/><EffectArray value="RuntimeHit"/></CEffectSet>
     <CEffectCreatePersistent id="RuntimeBurst">
+        <WhichLocation Value="TargetUnit"/><TimeScaleSource Value="Caster"/><Flags index="EffectFailure" value="1"/><PeriodicValidator value="RuntimeBehaviorValidator"/>
         <InitialEffect value="RuntimeHit"/><PeriodCount value="2"/>
         <PeriodicEffectArray index="0" value="RuntimeFilteredHit"/>
         <PeriodicPeriodArray index="0" value="0"/><PeriodicPeriodArray index="1" value="0.28"/>
         <Flags index="Channeled" value="1"/>
     </CEffectCreatePersistent>
     <CEffectLaunchMissile id="RuntimeLaunch"><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeGeneratedAmmoLaunch"><Movers Link="RuntimeMover" IfRangeLTE="5"/><Flags index="ValidateWeapon" value="0"/><ImpactEffect value="RuntimeHit"/><FinishEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeTemplateFilterLaunch"><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeNamedValidatorLaunch"><ValidatorArray index="0" value="RuntimeNotHidden"/><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeUnknownValidatorLaunch"><ValidatorArray index="0" value="MissingEnergyGate"/><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeExplicitMissingAmmoLaunch"><AmmoUnit value="RuntimeMissingAmmo"/><Movers Link="RuntimeMover" IfRangeLTE="5"/><Flags index="ValidateWeapon" value="0"/><ImpactEffect value="RuntimeHit"/><FinishEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeEmptyValidatorLaunch"><ValidatorArray index="0" value=""/><AmmoUnit value="RuntimeAmmo"/><ImpactEffect value="RuntimeHit"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeUtilityLaunch"><AmmoUnit value="RuntimeAmmo"/><Speed value="10"/></CEffectLaunchMissile>
+    <CEffectLaunchMissile id="RuntimeBallisticLaunch"><AmmoUnit value="RuntimeBallisticAmmo"/></CEffectLaunchMissile>
+    <CValidatorUnitCompareField id="RuntimeRadiusLT"><WhichUnit Value="Target"/><Field value="Radius"/><Compare value="LT"/><Value value="1.25"/></CValidatorUnitCompareField>
+    <CValidatorUnitType id="RuntimeStructure"><Value value="RuntimeStructureType"/></CValidatorUnitType>
+    <CValidatorCombine id="RuntimeCombinedValidator"><Type value="And"/><CombineArray value="RuntimeRadiusLT"/><CombineArray value="RuntimeStructure"/></CValidatorCombine>
+    <CValidatorUnitCompareBehaviorCount id="RuntimeHasPassive"><WhichUnit Value="Target"/><Value value="1"/><Behavior value="RuntimePassiveBehavior"/></CValidatorUnitCompareBehaviorCount>
+    <CValidatorPlayerRequirement id="RuntimeRequirementValidator"><Find value="1"/><Value value="RuntimeBehaviorRequirement"/></CValidatorPlayerRequirement>
+    <CValidatorLocationCompareRange id="RuntimeRangeValidator"><WhichLocation Value="TargetUnit"/><Range value="8"/><Compare value="LE"/></CValidatorLocationCompareRange>
+    <CValidatorUnitCompareVital id="RuntimeEnergyValidator"><WhichUnit Value="Caster"/><Vital value="Energy"/><Compare value="LT"/><Value value="50"/></CValidatorUnitCompareVital>
+    <CValidatorUnitCompareMarkerCount id="RuntimeMarkerValidator"><WhichUnit Effect="RuntimeHit"/><Compare value="EQ"/><Value value="0"/></CValidatorUnitCompareMarkerCount>
+    <CValidatorUnitFilters id="RuntimeBehaviorValidator"><WhichUnit Value="Target"/><Filters value="Ground;Hidden"/></CValidatorUnitFilters>
+    <CValidatorUnitFilters id="RuntimeRequirePassiveValidator"><WhichUnit Value="Target"/><Filters value="Ground,Passive;"/></CValidatorUnitFilters>
+    <CEffectSet id="RuntimeBranches"><EffectArray value="RuntimeHit"/></CEffectSet>
+    <CEffectSwitch id="RuntimeSwitch">
+        <CaseArray Validator="RuntimeRadiusLT" Effect="RuntimeHit" FallThrough="1"/>
+        <CaseArray Validator="RuntimeStructure" Effect="RuntimeFilteredHit"/>
+        <CaseDefault value="RuntimeBranches"/>
+    </CEffectSwitch>
+    <CValidatorUnitCompareField id="RuntimeRadiusGT"><WhichUnit Value="Target"/><Field value="Radius"/><Compare value="GT"/><Value value="1.25"/></CValidatorUnitCompareField>
+    <CEffectSwitch id="RuntimeFallThroughSwitch">
+        <CaseArray Effect="RuntimeHit" FallThrough="1"/>
+        <CaseArray Validator="RuntimeRadiusGT" Effect="RuntimeFilteredHit"/>
+    </CEffectSwitch>
+    <CEffectSwitch id="RuntimeCombinedSwitch"><CaseArray Validator="RuntimeCombinedValidator" Effect="RuntimeHit"/></CEffectSwitch>
+    <CEffectSwitch id="RuntimeBehaviorCountSwitch"><CaseArray Validator="RuntimeHasPassive" Effect="RuntimeHit"/></CEffectSwitch>
+    <CEffectSwitch id="RuntimeTypedPredicateSwitch"><CaseArray Validator="RuntimeRequirementValidator" Effect="RuntimeHit"/><CaseArray Validator="RuntimeRangeValidator" Effect="RuntimeHit"/><CaseArray Validator="RuntimeEnergyValidator" Effect="RuntimeHit"/><CaseArray Validator="RuntimeMarkerValidator" Effect="RuntimeHit"/></CEffectSwitch>
+    <CEffectEnumArea id="RuntimeEnumArea">
+        <SearchFilters value="Ground;Player,Ally,Hidden"/><SearchFlags index="ExtendByUnitRadius" value="1"/>
+        <MaxCount value="4294967295"/><AreaArray Radius="0.75" Effect="RuntimeHit" MaxCount="4294967295"/>
+    </CEffectEnumArea>
+    <CEffectCreatePersistent id="RuntimeExpirePersistent">
+        <InitialDelay value="0.2"/><InitialOffset value="1,2,3"/><Duration value="0.3"/><ExpireDelay value="0.4"/><FinalEffect value="RuntimeFilteredHit"/><ExpireEffect value="RuntimeHit"/>
+    </CEffectCreatePersistent>
+    <CEffectCreatePersistent id="RuntimeDefaultPersistent"><PeriodCount value="1"/></CEffectCreatePersistent>
+    <CEffectCreatePersistent id="RuntimeTimedBurst"><InitialDelay value="0.1"/><PeriodCount value="2"/><PeriodicEffectArray index="0" value="RuntimeHit"/><PeriodicPeriodArray index="0" value="0.2"/><PeriodicPeriodArray index="1" value="0.3"/></CEffectCreatePersistent>
+    <CEffectCreatePersistent id="RuntimeZeroInitialBurst"><InitialDelay value="0.2"/><PeriodCount value="2"/><PeriodicEffectArray index="0" value="RuntimeHit"/><PeriodicPeriodArray index="0" value="0"/><PeriodicPeriodArray index="1" value="0.3"/></CEffectCreatePersistent>
+    <CEffectCreatePersistent id="RuntimeLongBurst"><PeriodCount value="10"/><PeriodicEffectArray index="0" value="RuntimeHit"/><PeriodicPeriodArray index="0" value="0.1"/><PeriodicPeriodArray index="9" value="0.9"/><PeriodicOffsetArray index="9" value="0,-9,0"/></CEffectCreatePersistent>
+    <CEffectUseMagazine id="RuntimeUseMagazine"><TargetLocation Effect="RuntimeBranches" Value="TargetPoint"/><AmmoEffect value="RuntimeHit"/></CEffectUseMagazine>
+    <CEffectReleaseMagazine id="RuntimeReleaseMagazine"><WhichUnit Value="Source"/></CEffectReleaseMagazine>
+    <CEffectApplyBehavior id="RuntimeApplyBehavior"><WhichUnit Value="Target"/><Behavior value="RuntimeAttackBehavior"/></CEffectApplyBehavior>
+    <CEffectRemoveBehavior id="RuntimeRemoveBehavior"><ValidatorArray index="0" value=""/><WhichUnit Value="Caster"/><BehaviorLink value="RuntimeAttackBehavior"/></CEffectRemoveBehavior>
+    <CEffectRemoveBehavior id="RuntimeDefaultRemove"/>
     <CEffectCreatePersistent id="RuntimeTemplate"><PeriodCount value="3"/><PeriodicEffectArray index="0" value="RuntimeHit"/><PeriodicPeriodArray index="0" value="0.1"/></CEffectCreatePersistent>
     <CEffectCreatePersistent id="RuntimeOverride" parent="RuntimeTemplate"><PeriodCount value="4"/><PeriodicPeriodArray index="0" value="0.25"/></CEffectCreatePersistent>
     <CEffectSet id="RuntimeMissingLink"><EffectArray value="MissingRuntimeEffect"/></CEffectSet>

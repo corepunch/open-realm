@@ -142,24 +142,39 @@ can add validators to multiplayer effects such as `CrucioShockCannon`. When the
 runtime does not support one of those validators, the affected slot remains an
 explicit unresolved result instead of borrowing the multiplayer effect graph.
 
-Against the supplied retail 5.0.17.98310 export, the latest report enumerates
-170 weapon slots across Terran 92, Protoss 29, and Zerg 49. It observes damage
-on 116 slots, with Terran 64/92, Protoss 21/29, and Zerg 31/49. The other 54
-include 43 unresolved catalog/effect graphs, 9 attack dispatch rejections, and
-2 accepted fires with no damage. Delayed graphs advance in 100 ms scheduler
-ticks until damage or a 30 second bound. This includes sequential persistent
-periods followed by missile travel, as in Leviathan's six-period attack. Each
-candidate is enabled for isolation while sibling slots are disabled. The map
-weapon API does not expose a pre-disabled catalog state. The target exits
-nonzero while any slot remains unresolved or unobserved.
+Against the supplied retail 5.0.17.98310 export, the latest full Liberty run
+enumerates 170 weapon slots across Terran 92, Protoss 29, and Zerg 49, from 416
+candidate unit and structure types. The run observes damage on 137 slots. The
+other 33 are reported by row in `combat/weapons.tsv`: 10 authored-disabled
+slots, 7 dispatch rejections, 6 slots without a compatible target, 4 missing
+weapon definitions, 3 incomplete effect graphs, and 3 accepted attacks without
+damage. The seven dispatch rejections also have independent evidence that the
+unit has no enabled attack command. The companion `combat/gate-activation.tsv`
+contains 10 positive rows: six upgrade or buff activations, three Civilian
+native activations, and one Baneling On/Off command. Six activation hits also
+appear in the main weapon report. The report checker compares every slot
+against the original 54-key baseline and requires all 54 keys to remain
+represented. It does not treat the other rows as successful attacks.
+
+Delayed graphs advance in 100 ms scheduler ticks until damage or a 30 second
+bound. Each slot is issued through the production attack order and frame
+scheduler with sibling slots isolated. Ten slots are authored disabled at
+baseline and tested separately through their applicable behavior, upgrade, or
+script activation. Liberty is the default profile and its campaign layer can
+add validators unavailable to the multiplayer interpreter, including
+validators on `CrucioShockCannon`. Expansion weapon definitions are tested as
+separate profiles and are not merged into this 170-slot denominator. The
+target exits nonzero while any strict damage slot remains unobserved.
 
 Focused timing tests record Zealot hits at 0 ms and 280 ms, reducing vitality
 from 45 to 37 and then 29. They also verify 20 damage from a Photon Cannon
-impact. Further combat follow-up is tracked in
-[issue 735](https://github.com/corepunch/open-realm/issues/735).
+impact. Remaining combat follow-up is tracked in
+[issue 739](https://github.com/corepunch/open-realm/issues/739).
 
 ```sh
-make test-sc2-retail-weapons SC2_ROSTER_DATA=/path/to/StarCraft2
+make test-sc2-retail-weapons \
+  SC2_ROSTER_DATA=/path/to/StarCraft2 \
+  SC2_COMBAT_REPORT_DIR=build/reports/sc2-retail-98310/combat-acceptance
 ```
 
 The SCV, Probe, and Drone Gather/Return paths now complete in the economy

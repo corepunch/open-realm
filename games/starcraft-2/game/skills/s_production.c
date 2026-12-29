@@ -1,5 +1,6 @@
 #include "games/starcraft-2/game/g_sc2_local.h"
 #include "games/starcraft-2/common/sc2_target_filter.h"
+#include "s_magazine.h"
 
 #include <float.h>
 #include <math.h>
@@ -385,9 +386,14 @@ uint32_t SC2_ProductionCountRequirement(uint32_t player,sc2TechReqNode_t const *
                                         sc2TechCountMode_t mode,edict_t const *producer) {
     if (player>=SC2_TECHTREE_MAX_PLAYERS || !node || node->kind!=SC2_TECH_NODE_COUNT_UNIT ||
         !node->link[0] || (int)mode<0 || mode>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;
-    bool const at_unit=!strcmp(node->state,"CompleteOnlyAtUnit");
+    size_t state_length=strlen(node->state),suffix_length=strlen("AtUnit");
+    bool const at_unit=state_length>suffix_length && !strcmp(node->state+state_length-suffix_length,"AtUnit");
     if (at_unit && (!producer || !producer->inuse || !producer->construction_complete)) return 0;
     if (at_unit) {
+        bool const include_queued=mode==SC2_TECH_COUNT_QUEUED_ONLY || mode==SC2_TECH_COUNT_QUEUED_OR_BETTER ||
+            mode==SC2_TECH_COUNT_IN_PROGRESS_ONLY || mode==SC2_TECH_COUNT_IN_PROGRESS_OR_BETTER;
+        uint32_t const magazine_count=SC2_MagazineCountAtUnit(producer,node->link,include_queued);
+        if (magazine_count!=UINT32_MAX) return magazine_count;
         uint32_t count=0;
         for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
             edict_t const *unit=&globals.edicts[i];

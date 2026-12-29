@@ -32,6 +32,9 @@ bool SC2_TechTreeUpgradeApplyLevel(uint32_t player, cstring_t upgrade_id, int32_
 uint32_t SC2_TechTreeUpgradeCount(uint32_t player, cstring_t upgrade_id, int32_t count_type);
 bool SC2_TechTreeRequirementAllows(uint32_t player, cstring_t requirement_id,
                                    sc2TechRequirementKind_t kind);
+bool SC2_TechTreeRequirementAllowsForProducer(struct edict_s const *producer,
+                                              cstring_t requirement_id,
+                                              sc2TechRequirementKind_t kind);
 bool SC2_TechTreeActionAllows(uint32_t player, sc2TechAction_t const *action);
 bool SC2_TechTreeActionAllowsForProducer(struct edict_s const *producer,
                                          sc2TechAction_t const *action);

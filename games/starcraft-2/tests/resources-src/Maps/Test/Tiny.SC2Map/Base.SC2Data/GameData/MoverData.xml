@@ -3,4 +3,7 @@
     <CMoverMissile id="RuntimeMover" parent="MissingDefault">
         <MotionPhases index="0"><Driver value="Guidance"/><MaxSpeed value="17"/></MotionPhases>
     </CMoverMissile>
+    <CMoverMissile id="RuntimeBallisticMover" parent="MissingDefault">
+        <MotionPhases index="0" Driver="Ballistic" Gravity="12" FlightTime="0.875"/>
+    </CMoverMissile>
 </Catalog>

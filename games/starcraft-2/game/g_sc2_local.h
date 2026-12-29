@@ -108,6 +108,7 @@ bool         G_TestModelHasAnimations(uint32_t modelindex);
 typedef enum { SC2_ORDER_NONE, SC2_ORDER_MOVE, SC2_ORDER_STOP, SC2_ORDER_HOLD, SC2_ORDER_PATROL, SC2_ORDER_ATTACK } sc2OrderKind_t;
 bool SC2_CommandSupported(struct edict_s const *producer, cstring_t ability, cstring_t command);
 bool SC2_CommandEnabled(edict_t const *unit, cstring_t abilcmd, sc2OrderKind_t *order_kind);
+bool SC2_AttackCommandEnabled(edict_t const *unit);
 void SC2_CommandButton(edict_t *client, cstring_t abilcmd);
 void SC2_CommandCardButton(edict_t *client, uint32_t slot);
 bool SC2_CommandPoint(edict_t *client, vec2_t const *point);
@@ -123,10 +124,34 @@ edict_t *SC2_SelectedUnit(edict_t const *client);
 
 void SC2_WeaponDamage(edict_t *unit, edict_t *target, sc2WeaponPresentation_t const *weapon);
 void SC2_WeaponFire(edict_t *unit, edict_t *target, cstring_t weapon_link);
+bool SC2_CombatRunEffect(edict_t *source, edict_t *target, edict_t *outer_target,
+                         sc2WeaponCombatView_t const *view, cstring_t effect_id, uint32_t due_time);
 bool SC2_WeaponCanTarget(edict_t const *unit, edict_t const *target,
                          sc2WeaponCombatView_t const *combat);
+bool SC2_WeaponCanAcquire(edict_t const *unit, edict_t const *target,
+                          sc2WeaponCombatView_t const *combat);
+bool SC2_WeaponSlotCanTarget(edict_t const *unit,edict_t const *target,uint32_t slot,
+                             sc2WeaponCombatView_t *combat);
+bool SC2_WeaponSlotCanAcquire(edict_t const *unit,edict_t const *target,uint32_t slot,
+                              sc2WeaponCombatView_t *combat);
+bool SC2_CombatBehaviorSet(edict_t *unit,cstring_t behavior_id,bool enabled);
+bool SC2_CombatBehaviorCanApply(edict_t const *unit,cstring_t behavior_id);
+bool SC2_AbilityToggleCommandSupported(edict_t const *unit,cstring_t ability_id,cstring_t command);
+bool SC2_AbilityToggleCommandEnabled(edict_t const *unit,cstring_t ability_id,cstring_t command);
+bool SC2_AbilityToggleCommand(edict_t *unit,cstring_t ability_id,cstring_t command);
+bool SC2_WeaponSlotEnabled(edict_t const *unit, uint32_t slot);
 void SC2_CombatTick(void);
 void SC2_CombatReset(void);
+uint32_t SC2_CombatProjectileCount(void);
+#ifdef BZ_TESTS
+typedef struct { uint32_t count,source,target,first_due,due; char effect_id[64]; } sc2CombatImpactObservation_t;
+typedef struct { uint32_t projectile,source,target,launch,due; char ammo_unit[64]; } sc2CombatProjectileObservation_t;
+uint32_t SC2_CombatTestImpactCount(void);
+bool SC2_CombatTestLastImpact(sc2CombatImpactObservation_t *out);
+uint32_t SC2_CombatTestLaunchCount(void);
+uint32_t SC2_CombatTestProjectileCount(void);
+bool SC2_CombatTestProjectileAt(uint32_t index,sc2CombatProjectileObservation_t *out);
+#endif
 bool SC2_ProductionIsBuilding(edict_t const *unit);
 bool SC2_ProductionTransformUnit(edict_t *unit,cstring_t new_type);
 void SC2_UnitRemove(void *unit);

@@ -4,5 +4,9 @@
         <NodeArray index="Use" Link="AndFixture"/>
         <NodeArray index="Show" Link="AllowUnitMarine"/>
     </CRequirement>
+    <CRequirement id="RuntimeBehaviorRequirement"><NodeArray index="Use" Link="RuntimeRequirementTrue"/></CRequirement>
+    <CRequirement id="RuntimeMagazineRequirement"><NodeArray index="Use" Link="RuntimeCountCap"/></CRequirement>
+    <CRequirement id="RuntimeMagazineNoCapRequirement"><NodeArray index="Use" Link="RuntimeCountNotCap"/></CRequirement>
+    <CRequirement id="RuntimeMagazineEqualRequirement"><NodeArray index="Use" Link="RuntimeCountEqual"/></CRequirement>
     <CRequirement id="LongRequirement"><NodeArray index="Use" Link="LongRequirementNode012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"/></CRequirement>
 </Catalog>

@@ -14,7 +14,7 @@ typedef struct {
     sc2RadiusTest_t validators[SC2_DAMAGE_VALIDATORS];
     uint64_t required, excluded;
     uint8_t area_count, validator_count;
-    bool exclude_target, offset_by_radius;
+    bool exclude_target, exclude_outer, offset_by_radius, kill, no_kill_credit;
 } sc2DamageEffect_t;
 
 #endif

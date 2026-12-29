@@ -1,5 +1,6 @@
 /* SC2 unit lifecycle. Like WC3 m_unit.c, this owns vitals and the inverse paths;
  * Galaxy wrappers only resolve handles and call the owner. */
+#include "skills/s_magazine.h"
 static uint32_t SC2_EdictNumber(edict_t const *ent);
 static void SC2_UnitAnimation(edict_t *ent,cstring_t name);
 static void SC2_LinkUnit(edict_t *ent);
@@ -15,7 +16,11 @@ static void SC2_UnitInitLinks(sc2UnitState_t *u) {
     for (int i=0;i<u->abil_n;i++) { strlcpy(u->abils[i].link,links[i],sizeof(u->abils[i].link)); u->abils[i].level=1; }
     u->weapon_n=(uint8_t)SC2_MapUnitWeapons(u->type,u->weapons,SC2_UNIT_WEAPONS);
     u->behavior_n=(uint8_t)SC2_MapUnitLinks(u->type,SC2_LINK_BEHAVIOR,links,SC2_UNIT_BEHAVIORS);
-    for (int i=0;i<u->behavior_n;i++) { strlcpy(u->behaviors[i].link,links[i],sizeof(u->behaviors[i].link)); u->behaviors[i].count=1; }
+    for (int i=0;i<u->behavior_n;i++) {
+        strlcpy(u->behaviors[i].link,links[i],sizeof(u->behaviors[i].link)); u->behaviors[i].count=1;
+        sc2UnitBehaviorRuntime_t const *runtime=SC2_MapBehaviorRuntime(links[i]);
+        if (runtime) u->behaviors[i].duration=runtime->duration;
+    }
 }
 static void SC2_UnitInit(edict_t *ent,sc2MapObject_t const *object) {
     sc2UnitState_t *u=&ent->unit;
@@ -37,6 +42,7 @@ static void SC2_UnitInit(edict_t *ent,sc2MapObject_t const *object) {
     for (int i=0;i<u->weapon_n;i++) if (*u->weapons[i].turret) ent->order.turreted=true;
     ent->order.turret_angle=ent->s.angle;
     ent->s.hover_value=ent->order.turreted ? SC2_PackTurretAngle(ent->s.angle) : 0;
+    SC2_MagazineInit(ent);
 }
 static void SC2_UnitChanged(void *ptr) {
     edict_t *ent=ptr; sc2UnitState_t *u=SC2_UnitState(ent);
@@ -70,13 +76,14 @@ static void SC2_UnitChanged(void *ptr) {
 void SC2_UnitRemove(void *ptr) {
     edict_t *ent=ptr;
     if (SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse) return;
+    SC2_MagazineForget(ent);
     SC2_ProductionCancel(ent,false);
     SC2_HarvestEntityRemoved(ent);
     if (ent->economy.accounted && !SC2_EconomyUnaccountUnit(ent))
         fprintf(stderr,"SC2 UnitRemove: supply accounting failed for unit %u owner %u\n",
                 ent->s.number,ent->economy.player);
     sc2_level.selection_dirty|=ent->selected;
-    gi.UnlinkEntity(ent); ent->inuse=false; ent->selected=0;
+    gi.UnlinkEntity(ent); ent->inuse=false; ent->selected=0; ent->combat_identity=0;
     memset(&ent->move,0,sizeof(ent->move));
     memset(&ent->unit,0,sizeof(ent->unit));
 }
