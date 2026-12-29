@@ -41,6 +41,10 @@ void G_M2AnimationName(uint16_t id, string_t out, uint32_t out_size) {
         case 40: name = "Fall";           break;
         case 41: name = "SwimIdle";       break;
         case 42: name = "Swim";           break;
+        case 46: name = "AttackBow";      break;
+        case 49: name = "AttackRifle";    break;
+        case 87: name = "AttackOff";      break;
+        case 107: name = "AttackThrown";  break;
         case 53: name = "ReadySpellDirected"; break;
         case 54: name = "ReadySpellOmni";     break;
         case 55: name = "SpellCastDirected";  break;

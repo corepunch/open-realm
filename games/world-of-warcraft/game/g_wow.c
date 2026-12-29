@@ -5,6 +5,8 @@
 #include "g_wow_local.h"
 #include "g_character_save.h"
 #include "g_progression.h"
+#include "g_durability.h"
+#include "g_proficiency.h"
 #include "../common/wow_config.h"
 #include "../common/wow_view.h"
 #include "common/stb_dbc.h"
@@ -54,12 +56,6 @@ static wowPendingTeleport_t wow_pending_teleport;
 #define WOW_MAX_AREA_TRIGS 256
 static wowAreatrig_t wow_area_trigs[WOW_MAX_AREA_TRIGS];
 static uint32_t       wow_area_trig_count;
-enum {
-    WOW_PLAYER_EQUIPMENT_UPPER_BODY = 1,
-    WOW_PLAYER_EQUIPMENT_LOWER_BODY = 1,
-    WOW_PLAYER_EQUIPMENT_HANDS = 1,
-    WOW_PLAYER_EQUIPMENT_FEET = 1
-};
 /* The active move identifies the lifetime. The selected model owns the sequence. */
 static wowMove_t wow_emote_once, wow_emote_loop;
 static wowMove_t wow_move_cast = { "SpellCastDirected", NULL, NULL };
@@ -121,20 +117,20 @@ static wowActionDef_t const wow_actions_mage[WOW_UI_ACTION_SLOTS] = {
  * Items use real WoW 1.12 entry IDs and icon paths from the MPQ archives.
  * Icon rendering falls back to the placeholder texture if the BLP is absent.
  * -------------------------------------------------------------------------*/
-typedef struct { uint32_t entry; cstring_t name; cstring_t icon; uint32_t stack_limit, heal; } wowItemDef_t;
+typedef struct { uint32_t entry; cstring_t name; cstring_t icon; uint32_t stack_limit; } wowItemDef_t;
 static wowItemDef_t const wow_item_defs[] = {
-    { 118, "Minor Healing Potion", "Interface\\Icons\\INV_Potion_51.blp", 5, 35 },
-    { 117, "Tough Jerky", "Interface\\Icons\\INV_Misc_Food_24.blp", 20, 20 },
-    { 1251, "Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20, 0 },
-    { 2581, "Heavy Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20, 0 },
-    { 2589,  "Linen Cloth",       "Interface\\Icons\\INV_Fabric_Linen_01.blp", 20, 0 },
-    { 4234,  "Light Leather",     "Interface\\Icons\\INV_Misc_Leather_01.blp", 20, 0 },
-    { 12208, "Raw Boar Ribs",     "Interface\\Icons\\INV_Misc_Food_11.blp", 20, 0 },
-    { 6083,  "Kobold Candle",     "Interface\\Icons\\INV_Misc_Candle_01.blp", 20, 0 },
-    { 7974,  "Murloc Eye",        "Interface\\Icons\\INV_Misc_MonsterScales_01.blp", 20, 0 },
-    { 811,   "Stringy Wolf Meat", "Interface\\Icons\\INV_Misc_Food_52.blp", 20, 0 },
-    { 2318,  "Wolf Pelt",         "Interface\\Icons\\INV_Misc_Pelt_Wolf_01.blp", 20, 0 },
-    { 5504,  "Boar Tusk",         "Interface\\Icons\\INV_Misc_BoneTusk_02.blp", 20, 0 },
+    { 118, "Minor Healing Potion", "Interface\\Icons\\INV_Potion_51.blp", 5 },
+    { 117, "Tough Jerky", "Interface\\Icons\\INV_Misc_Food_24.blp", 20 },
+    { 1251, "Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20 },
+    { 2581, "Heavy Linen Bandage", "Interface\\Icons\\INV_Misc_Bandage_18.blp", 20 },
+    { 2589,  "Linen Cloth",       "Interface\\Icons\\INV_Fabric_Linen_01.blp", 20 },
+    { 4234,  "Light Leather",     "Interface\\Icons\\INV_Misc_Leather_01.blp", 20 },
+    { 12208, "Raw Boar Ribs",     "Interface\\Icons\\INV_Misc_Food_11.blp", 20 },
+    { 6083,  "Kobold Candle",     "Interface\\Icons\\INV_Misc_Candle_01.blp", 20 },
+    { 7974,  "Murloc Eye",        "Interface\\Icons\\INV_Misc_MonsterScales_01.blp", 20 },
+    { 811,   "Stringy Wolf Meat", "Interface\\Icons\\INV_Misc_Food_52.blp", 20 },
+    { 2318,  "Wolf Pelt",         "Interface\\Icons\\INV_Misc_Pelt_Wolf_01.blp", 20 },
+    { 5504,  "Boar Tusk",         "Interface\\Icons\\INV_Misc_BoneTusk_02.blp", 20 },
 };
 #define WOW_ITEM_DEF_COUNT (sizeof(wow_item_defs) / sizeof(wow_item_defs[0]))
 
@@ -720,7 +716,7 @@ void Wow_AdvanceEntityFrame(edict_t *ent) {
 static edict_t *Wow_EdictByNumber(uint32_t number);
 static edict_t *Wow_FindNearestAttackTarget(edict_t *ent, float range);
 
-static bool Wow_IsAttackTarget(edict_t const *caster, edict_t const *target) {
+bool Wow_IsAttackTarget(edict_t const *caster, edict_t const *target) {
     wowEntityLocal_t *local = target ? Wow_EntityLocal(target) : NULL;
     return target && target != caster && target->inuse && (target->svflags & SVF_MONSTER) &&
         local && !local->dead && local->health > 0 &&
@@ -1288,7 +1284,7 @@ void Wow_HealingTouch(edict_t *caster) {
 
     if (local->mana < WOW_HEALING_TOUCH_MANA_COST) return;
     local->mana -= WOW_HEALING_TOUCH_MANA_COST;
-    local->health = MIN(local->health + WOW_HEALING_TOUCH_HEAL, 100);
+    local->health = MIN(local->health + WOW_HEALING_TOUCH_HEAL, Wow_MaxHealth(caster));
     /* Play a cast animation if available. */
     static cstring_t const heal_anims[] = { "SpellCastOmni", "Cast", "Attack1H", NULL };
     Wow_SetEntityMoveFirstAnimation(caster, &wow_move_cast, heal_anims);
@@ -1336,7 +1332,9 @@ static void Wow_ProjectExperience(edict_t *ent, uint32_t xp) {
     Wow_ProgressionState(xp, &progress);
     Wow_EntityLocal(ent)->projected_xp = xp;
     player_t *ps = &ent->client->ps;
+    uint32_t previous = ps->stats[WOW_STAT_LEVEL];
     ps->stats[WOW_STAT_LEVEL] = progress.level;
+    if (previous != progress.level) Wow_RebuildStats(ent, progress.level > previous);
     ps->stats[WOW_STAT_XP] = MIN(xp, UINT16_MAX);
     ps->stats[WOW_STAT_XP_MAX] = MIN(xp - progress.level_xp + progress.next_level_xp, UINT16_MAX);
 }
@@ -1368,12 +1366,12 @@ static void Wow_UpdatePlayerHud(edict_t *ent) {
         return;
     }
     ps = &ent->client->ps;
-    ps->stats[WOW_STAT_HEALTH] = (uint16_t)local->health;
-    ps->stats[WOW_STAT_HEALTH_MAX] = 100;
-    ps->stats[WOW_STAT_POWER] = (uint16_t)local->mana;
-    ps->stats[WOW_STAT_POWER_MAX] = WOW_MANA_MAX;
     if (!ps->stats[WOW_STAT_LEVEL] || ps->stats[WOW_STAT_XP] != MIN(local->experience, UINT16_MAX) ||
         local->experience != local->projected_xp) Wow_ProjectExperience(ent, local->experience);
+    ps->stats[WOW_STAT_HEALTH] = local->health;
+    ps->stats[WOW_STAT_HEALTH_MAX] = Wow_MaxHealth(ent);
+    ps->stats[WOW_STAT_POWER] = local->mana;
+    ps->stats[WOW_STAT_POWER_MAX] = Wow_MaxMana(ent);
     ps->stats[WOW_STAT_COPPER] = (uint16_t)MIN(local->copper, 0xFFFFu);
     /* Cast progress: remaining ms and total ms for client-side cast bar */
     ps->stats[WOW_STAT_CAST_PROGRESS] = (uint16_t)(local->cast_spell != SPELL_NONE ? local->cast_remaining : 0);
@@ -1632,20 +1630,22 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
         local->hostile = false;
         local->home = spawn_origin;
         local->yaw = wow_move.yaw;
-        local->health = 100;
-        local->mana = WOW_MANA_MAX;
+        /* The first XP projection initializes both resource pools. */
         local->experience = 120;
         local->attack_damage_point = 250;
         local->attack_backswing = 450;
     }
     ent->client = &wow_clients[0].client;
-    wow_clients[0].character_class = class_id;
+    wowClient_t *wc = &wow_clients[0];
+    wc->character_class = class_id;
+    wc->race_id = Wow_RaceNumber(race);
+    wc->body = wc->left_hand = wc->ranged_target = NULL;
+    wc->shot_ms = wc->offhand_ms = 0;
     ent->inuse = true;
     ent->s.number = 0;
     snprintf(model_path, sizeof(model_path), "Character\\%s\\%s\\%s%s.m2", race, sex, race, sex);
     ent->s.model = G_RegisterModel(model_path);
     ent->s.appearance = appearance;
-    ent->s.equipment = Wow_PackEquipment(WOW_PLAYER_EQUIPMENT_UPPER_BODY, WOW_PLAYER_EQUIPMENT_LOWER_BODY, WOW_PLAYER_EQUIPMENT_HANDS, WOW_PLAYER_EQUIPMENT_FEET);
     ent->s.origin = (vec3_t){ spawn_origin.x, spawn_origin.y, height };
     ent->s.origin2 = (vec2_t){ ent->s.origin.x, ent->s.origin.y };
     ent->s.angle = (float)DEG2RAD(wow_move.yaw);
@@ -1670,7 +1670,9 @@ static void Wow_InitPlayer(edict_t *ent, vec2_t spawn_origin, int32_t spawn_loca
             ? wow_actions_mage : wow_actions_warrior;
         if (!wow_clients[0].inventory_initialized) {
             memcpy(wow_clients[0].inventory, wow_start_inventory, sizeof(wow_start_inventory));
-            wow_clients[0].equipment.main = WOW_START_WEAPON_ENTRY;
+            /* A new character starts with a usable level-one weapon. */
+            wc->equipment.main = Wow_WeaponProficient(class_id, 0) ? WOW_START_WEAPON_ENTRY :
+                Wow_WeaponProficient(class_id, 10) ? 35 : 2092;
             wow_clients[0].profession = Wow_ProfessionInitialState();
             wow_clients[0].inventory_initialized = true;
         }
@@ -1713,6 +1715,7 @@ static void Wow_Shutdown(void) {
     CM_WowClearTerrain();
     Wow_FreeEmotes();
     Wow_FreeWeaponDisplays();
+    Wow_FreeDurabilityTables();
     WowTaxi_Free(&wow_taxi_graph);
     wow_taxi_attempted = false;
     G_FreeModels();
@@ -1861,6 +1864,11 @@ static bool Wow_SpawnEntities(void) {
        home zone (e.g. Orcs in Valley of Trials, not Northshire). */
     Wow_ReadSelectedCharFromCvars(race, sizeof(race), sex, sizeof(sex), &class_id, &appearance);
 
+    wowAttributes_t initial;
+    if (!Wow_AttributesFor(Wow_RaceNumber(race), class_id, 1, &initial)) {
+        fprintf(stderr, "WoW: unsupported player race %s and class %u\n", race, class_id);
+        return false;
+    }
     if (wow_pending_teleport.pending) {
         /* Cross-map teleport: destination was saved by Wow_CheckAreaTriggers or warp command. */
         spawn_origin = (vec2_t){ wow_pending_teleport.x, wow_pending_teleport.y };
@@ -1925,6 +1933,7 @@ static bool Wow_SpawnEntities(void) {
     wow_move.pitch = 328.0f;
     wow_move.distance = 8.5f;
     wow_spawns_this_frame = 0;
+    globals.num_edicts = MAX_CLIENTS;
     Wow_InitPlayer(&wow_edicts[0], spawn_origin, spawn_location);
     Wow_CharacterFinish(&wow_edicts[0]);
     /* Apply authoritative z and orientation from pending teleport AFTER InitPlayer so
@@ -1936,7 +1945,6 @@ static bool Wow_SpawnEntities(void) {
         wow_pending_teleport.pending = false;
         Wow_UpdateCamera(p);
     }
-    globals.num_edicts = MAX_CLIENTS;
     Wow_SpawnAmbientCreatures(&spawn_origin);
     /* Initial world population is intentionally split into budgets so the
      * imported quest anchors do not starve ambient creatures or vice versa. */
@@ -2202,6 +2210,13 @@ static void Wow_RunFrame(void) {
     }
 
     if (Wow_TaxiStep(ent)) goto process_entities;
+    wowClient_t *active = (wowClient_t *)ent->client;
+    wowEntityLocal_t *actor = Wow_EntityLocal(ent);
+    if (actor->dead && !active->body) {
+        Wow_AIAdvanceLockedFrame(ent);
+        Wow_UpdatePlayerHud(ent);
+        goto process_entities;
+    }
 
     swimming = Wow_SettlePlayer(&ent->s.origin, &ground);
 
@@ -2229,7 +2244,14 @@ static void Wow_RunFrame(void) {
     float step = (swimming ? WOW_SWIM_SPEED : WOW_WALK_SPEED) * FRAMETIME / 1000.0f;
     float input_step = moving ? step / len : 0.0f;
     if (moving) Wow_TryPlayerStep(ent, Vector2_scale(&dir, input_step), &swimming);
-    Wow_CheckAreaTriggers(ent); /* run even at rest and against a blocked edge; portals can be crossed by state changes */
+    if (active->body) {
+        ent->s.angle = (float)DEG2RAD(wow_move.yaw);
+        if (Wow_PlayerLocomotion(ent, moving, swimming)) Wow_MovePlayerFrame(ent);
+        Wow_UpdateCamera(ent);
+        goto process_entities;
+    }
+    Wow_CheckAreaTriggers(ent);
+    Wow_WeaponFrame(ent, moving);
     /* Run spell cast state machine before entity lock check.
      * Cast animation plays via Wow_AdvanceEntityFrame; cooldowns tick down. */
     {
@@ -2240,12 +2262,15 @@ static void Wow_RunFrame(void) {
             if (cl->bandage_ticks) {
                 if (moving || cl->dead || !cl->health) cl->bandage_ticks = 0;
                 else if (cl->bandage_tick_ms <= FRAMETIME) {
-                    cl->health = MIN(100u, cl->health + cl->bandage_heal);
+                    cl->health = MIN(Wow_MaxHealth(ent), cl->health + cl->bandage_heal);
                     --cl->bandage_ticks;
                     cl->bandage_tick_ms = 1000;
                     Wow_UpdatePlayerHud(ent);
                 } else cl->bandage_tick_ms -= FRAMETIME;
             }
+            Wow_ConsumableFrame(ent, FRAMETIME, moving || cl->attack_time != 0 ||
+                                cl->cast_spell != SPELL_NONE || cl->cast_release_time || cl->dead || !cl->health ||
+                                cl->enemy != NULL);
             if (cl->gcd_time > 0)
                 cl->gcd_time -= cl->gcd_time > FRAMETIME ? FRAMETIME : cl->gcd_time;
             FOR_LOOP(i, WOW_SPELL_COUNT)
@@ -2261,6 +2286,10 @@ static void Wow_RunFrame(void) {
         goto process_entities;
     }
     locked = Wow_AIAdvanceLockedFrame(ent);
+    if (active->ranged_target && !locked) {
+        Wow_AdvanceEntityFrame(ent);
+        locked = true;
+    }
     /* Auto-chase: move toward enemy when in combat, not pressing WASD, and
      * not locked in an animation (attack/cast/pain).  This comes after
      * Wow_AIAdvanceLockedFrame so a spell-cast timer prevents chase from
@@ -2302,14 +2331,14 @@ static void Wow_RunFrame(void) {
     /* Regen mana every frame: WOW_MANA_REGEN_PER_SEC / (1000/FRAMETIME) per tick. */
     {
         wowEntityLocal_t *pl = Wow_EntityLocal(ent);
-        if (pl && pl->mana < WOW_MANA_MAX) {
+        if (pl && pl->mana < Wow_MaxMana(ent)) {
             /* Use integer accumulation scaled by FRAMETIME to avoid per-frame float drift. */
             static uint32_t mana_accum = 0;
             mana_accum += (uint32_t)(WOW_MANA_REGEN_PER_SEC * FRAMETIME);
             if (mana_accum >= 1000) {
                 uint32_t ticks = mana_accum / 1000;
                 mana_accum %= 1000;
-                pl->mana = MIN(pl->mana + ticks, WOW_MANA_MAX);
+                pl->mana = MIN(pl->mana + ticks, Wow_MaxMana(ent));
             }
         }
     }
@@ -2318,7 +2347,11 @@ static void Wow_RunFrame(void) {
 process_entities:
     {
         wowClient_t *wc = (wowClient_t *)ent->client;
-        wc->exploration_sample_ms += FRAMETIME;
+        if (wc->left_hand) {
+            wc->left_hand->s.origin = ent->s.origin;
+            wc->left_hand->s.origin2 = ent->s.origin2;
+        }
+        if (!Wow_EntityLocal(ent)->dead) wc->exploration_sample_ms += FRAMETIME;
         if (wc->exploration_sample_ms >= 500) {
             wc->exploration_sample_ms = 0;
             Wow_ExploreArea(&wc->exploration, CM_WowAreaAtPoint(ent->s.origin.x, ent->s.origin.y));
@@ -2549,17 +2582,17 @@ static void Wow_GiveCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     }
     amount = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 10) : 0;
     if (!strcasecmp(argv[1], "all")) {
-        local->health = 100;
-        local->mana = WOW_MANA_MAX;
+        local->health = Wow_MaxHealth(ent);
+        local->mana = Wow_MaxMana(ent);
         wowProgressionState_t progress;
         Wow_ProgressionState(local->experience, &progress);
         if (progress.next_level_xp > progress.level_xp)
             Wow_ProgressionAddXP(ent, progress.next_level_xp - progress.level_xp);
         local->copper += MIN(100000u, UINT32_MAX - local->copper);
     } else if (!strcasecmp(argv[1], "health")) {
-        local->health = MIN(100, amount ? amount : 100);
+        local->health = MIN(Wow_MaxHealth(ent), amount ? amount : Wow_MaxHealth(ent));
     } else if (!strcasecmp(argv[1], "mana")) {
-        local->mana = MIN(WOW_MANA_MAX, amount ? amount : WOW_MANA_MAX);
+        local->mana = MIN(Wow_MaxMana(ent), amount ? amount : Wow_MaxMana(ent));
     } else if (!strcasecmp(argv[1], "gold")) {
         local->copper += MIN(amount, UINT32_MAX - local->copper);
     } else if (!strcasecmp(argv[1], "xp")) {
@@ -2637,7 +2670,7 @@ static void Wow_RefreshLootSnapshot(wowClient_t *client, wowEntityLocal_t const 
 uint32_t Wow_InventoryStackLimit(uint32_t item_id) {
     wowItemDef_t const *def = Wow_ItemByEntry(item_id);
     if (def) return def->stack_limit;
-    return item_id && Wow_WeaponByEntry(item_id) ? 1 : 0;
+    return item_id && (Wow_ArmorByEntry(item_id) || Wow_WeaponByEntry(item_id)) ? 1 : 0;
 }
 
 bool Wow_StorageAdd(wowHudIcon_t *slots, uint32_t slot_count, wowHudIcon_t const *item) {
@@ -2717,10 +2750,15 @@ static bool Wow_InventoryUse(edict_t *ent, uint32_t slot) {
     wowClient_t *client = (wowClient_t *)ent->client;
     wowEntityLocal_t *local = Wow_EntityLocal(ent);
     wowHudIcon_t *item = &client->inventory[slot];
-    if (!local || local->dead || !local->health || local->health >= 100 || !item->count) return false;
+    if (!local || local->dead || !local->health || !item->count) return false;
+    if (item->item_id == 117 && (Wow_PlayerIsMoving() || Wow_EntityAffectingCombat(ent) || client->ranged_target ||
+        local->bandage_ticks || local->cast_spell != SPELL_NONE || local->cast_release_time)) return false;
+    if (item->item_id == 117 || item->item_id == 118) return Wow_ConsumableUse(ent, slot);
+    if (local->health >= Wow_MaxHealth(ent)) return false;
     if (item->item_id == 1251 || item->item_id == 2581) {
         if (local->recently_bandaged_ms || local->bandage_ticks || local->cast_spell != SPELL_NONE ||
             local->cast_release_time || Wow_PlayerIsMoving()) return false;
+        Wow_ConsumableInterrupt(ent);
         local->bandage_heal = item->item_id == 1251 ? 11 : 19;
         local->bandage_ticks = 6;
         local->bandage_tick_ms = 1000;
@@ -2728,11 +2766,7 @@ static bool Wow_InventoryUse(edict_t *ent, uint32_t slot) {
         Wow_InventoryRemove(client, slot, 1);
         return true;
     }
-    wowItemDef_t const *def = Wow_ItemByEntry(item->item_id);
-    if (!def || !def->heal) return false;
-    local->health = MIN(100u, local->health + def->heal);
-    Wow_InventoryRemove(client, slot, 1);
-    return true;
+    return false;
 }
 
 bool Wow_InventorySlotArg(cstring_t arg, uint32_t *slot) {
@@ -2819,6 +2853,30 @@ static void Wow_EmoteCommand(edict_t *ent, cstring_t key) {
 
 static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (((wowClient_t *)ent->client)->taxi_flying) return;
+    wowClient_t *owner = (wowClient_t *)ent->client;
+    if (!argc) return;
+    if (Wow_EntityLocal(ent)->dead) {
+        if (argc == 1 && (!strcasecmp(argv[0], "release") || !strcasecmp(argv[0], "reclaim"))) {
+            bool ok = !strcasecmp(argv[0], "release") ? Wow_ReleaseSpirit(ent) : Wow_ReclaimBody(ent);
+            if (ok) {
+                Wow_UpdateCamera(ent);
+                Wow_UpdatePlayerHud(ent);
+                UI_WriteWowHud(ent);
+            } else if (owner->body) {
+                Wow_CommandPrintf(ent, "Move within five yards of your body to reclaim it.");
+            } else {
+                Wow_CommandPrintf(ent, "No available graveyard on this map.");
+            }
+            return;
+        }
+        if (strcasecmp(argv[0], "move") && strcasecmp(argv[0], "wowmove")) return;
+    }
+    if (!strcasecmp(argv[0], "shoot")) {
+        edict_t *target = Wow_EdictByNumber(owner->selected_entity);
+        if (argc != 1 || Wow_PlayerIsMoving() || !Wow_Shoot(ent, target))
+            Wow_CommandPrintf(ent, "Stand still and select a hostile target in weapon range.");
+        return;
+    }
     if (Wow_CharacterCommand(ent, argc, argv)) return;
     if (argc && !strcasecmp(argv[0], "emote")) {
         if (argc == 2) Wow_EmoteCommand(ent, argv[1]);
@@ -3245,6 +3303,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         } else {
             wowEntityLocal_t *local = Wow_EntityLocal(ent);
             if (!local || local->dead || !local->attack) return;
+            Wow_StopShooting(ent);
             local->enemy = target && target != ent ? target : NULL;
             local->attack(ent);
         }
@@ -3274,6 +3333,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         if (!ent || !local || local->dead || !local->attack) {
             return;
         }
+        Wow_StopShooting(ent);
         local->enemy = target && target != ent ? target : NULL;
         Wow_SelectEntity(ent, target && target != ent ? target : NULL);
         local->attack(ent);
@@ -3281,6 +3341,7 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         wowEntityLocal_t *local = Wow_EntityLocal(ent);
 
         if (local) {
+            Wow_StopShooting(ent);
             Wow_CancelSpellCast(ent);  /* interrupt any active cast */
             local->enemy = NULL;
             local->attack_time = 0;
@@ -3331,7 +3392,9 @@ static void Wow_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             return;
         }
 
-        cl->bandage_ticks = 0; /* a successfully started spell interrupts First Aid */
+        cl->bandage_ticks = 0;
+        Wow_StopShooting(ent);
+        Wow_ConsumableInterrupt(ent);
         cl->selected_action_slot = slot;
         if (def->cast_time > 0) {
             Wow_BeginSpellCast(ent, spell, target ? target->s.number : 0);
@@ -3392,7 +3455,8 @@ static void Wow_CustomizeEntity(uint32_t player, edict_t const *ent, entityState
         state->stats[ENT_MANA] = (uint8_t)(MIN(local->mana, WOW_MANA_MAX) * 255u / WOW_MANA_MAX);
     }
     /* Vanilla reveals a creature's overhead name only after that recipient selects it. */
-    if (wow_clients[player].selected_entity != state->number) state->name = 0;
+    if (!(state->flags & EF_NAMED_ATTACHMENT) && wow_clients[player].selected_entity != state->number)
+        state->name = 0;
     if (!local || !local->quest_id || !(state->flags & EF_HAS_QUEST)) return;
     state->flags &= ~(EF_HAS_QUEST | EF_QUEST_COMPLETE);
     switch (Wow_QuestMarkerForGiver(&wow_clients[player], local)) {

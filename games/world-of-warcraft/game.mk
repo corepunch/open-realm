@@ -160,7 +160,7 @@ WOW_FEATURE_SRCS := $(WOW_LIQUID_SRC) $(filter-out $(addprefix $(WOW_DIR)/game/,
 $(eval $(call test_schema,test-wow-appearance,,$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_appearance$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_appearance.c $(WOW_DIR)/renderer/m2/r_dbc.c common/msg.c common/net.c $(call CSRC,shared),-lm $(NET_LIBS),))
 $(eval $(call test_schema,test-wow-abilities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_abilities$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_abilities.c $(WOW_FEATURE_SRCS) $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 WOW_GAME_TESTS := $(addprefix $(WOW_TEST_DIR)/test_wow_,game.c progression.c equipment.c profession.c talents.c \
-    quest_items.c social.c water.c emote.c taxi.c exploration.c)
+    quest_items.c social.c water.c emote.c taxi.c exploration.c attributes.c proficiency.c durability.c consumables.c)
 $(BIN_DIR)/test_wow_game$(EXE_EXT) $(BIN_DIR)/test_wow_entities$(EXE_EXT): $(WOW_TEST_DIR)/wow_test_weapon_dbc.h
 $(eval $(call test_schema,test-wow-game,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_game$(EXE_EXT),tests/test_runner.c $(WOW_GAME_TESTS) $(WOW_FEATURE_SRCS) $(WOW_DIR)/game/g_ui.c $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))
 $(eval $(call test_schema,test-wow-entities,$(WOW_GENERATED_SRCS),$(WOW_TEST_CFLAGS),$(BIN_DIR)/test_wow_entities$(EXE_EXT),tests/test_runner.c $(WOW_TEST_DIR)/test_wow_entities.c $(WOW_FEATURE_SRCS) $(SERVER_GAME_SRCS) $(COMMON_GAME_SRCS) $(call CSRC,shared),-lm -lz,))

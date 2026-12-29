@@ -24,7 +24,9 @@ static bool Wow_ToggleCharacterSheet(wowClient_t *client, cstring_t command) {
 static int Wow_GearSlot(cstring_t name) {
     if (!name) return WOW_EQUIP_MAIN;
     static struct { cstring_t name; int slot; } const slots[] = {
-        { "main", WOW_EQUIP_MAIN }, { "off", WOW_EQUIP_OFF }, { "ranged", WOW_EQUIP_RANGED }
+        { "main", WOW_EQUIP_MAIN }, { "off", WOW_EQUIP_OFF }, { "ranged", WOW_EQUIP_RANGED },
+        { "chest", WOW_EQUIP_CHEST }, { "legs", WOW_EQUIP_LEGS },
+        { "hands", WOW_EQUIP_HANDS }, { "feet", WOW_EQUIP_FEET }
     };
     FOR_LOOP(i, sizeof(slots) / sizeof(slots[0]))
         if (!strcasecmp(name, slots[i].name)) return slots[i].slot;
@@ -55,7 +57,14 @@ bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         UI_WriteWowHud(ent);
         return true;
     }
-    if (!strcasecmp(argv[0], "social")) {
+    if (argc == 2 && !strcasecmp(argv[0], "repair")) {
+        char *end;
+        unsigned long revision = strtoul(argv[1], &end, 10);
+        if (!*argv[1] || *end || revision > UINT32_MAX || !Wow_RepairEquipment(ent, (uint32_t)revision)) {
+            Wow_CommandPrintf(ent, "Check the merchant, repair price and available copper.");
+            return true;
+        }
+    } else if (!strcasecmp(argv[0], "social")) {
         if (argc != 2 || strcasecmp(argv[1], "next")) return Wow_SocialCommand(ent, argc, argv);
         if (!client->social_open) return true;
         if (++client->social_page * WOW_CONTACTS_PER_PAGE >= client->social.contacts.count) client->social_page = 0;
@@ -68,7 +77,7 @@ bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         }
     } else if (!strcasecmp(argv[0], "equip") || !strcasecmp(argv[0], "unequip")) {
         if (!Wow_ChangeGear(ent, argc, argv)) {
-            Wow_CommandPrintf(ent, "Cannot change equipment. Check the slot, level, bag space and combat state.");
+            Wow_CommandPrintf(ent, "Cannot change equipment. Check class, proficiency, level, slot, bag space and combat state.");
             return true;
         }
     } else if (argc == 1 && !strcasecmp(argv[0], "firstaid_train")) {

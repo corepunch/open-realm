@@ -13,7 +13,9 @@ The `openwow` executable loads a WoW-specific game, menu and renderer. It uses t
 | **B** | Inspect the backpack, move or split stacks, and use consumables. [Backpack](backpack.md) |
 | **P** | Read spell details, cast a spell and assign it to an action button. [Spellbook](spellbook.md) |
 | **T** | Discover the nearby flight point or buy a route through previously discovered stops. [Flight paths](taxi.md) |
-| **Character** | Check [level and XP](character-progress.md), inspect [weapons](equipment.md) and unequip gear. Select a weapon in the backpack to equip it. |
+| **Character** | Check [level and XP](character-progress.md), [stats](attributes.md) and [gear](equipment.md). Equip gear from the backpack. |
+| `cmd shoot` / `cmd stopattack` | Start or stop [ranged attacks](equipment.md#combat) on a selected hostile target. |
+| `cmd release` / `cmd reclaim` | [Release the spirit and reclaim the body](spirit.md) after death. |
 | **Talents** | Spend points from level 10 on [Warrior or Mage talents](talents.md). |
 | **First Aid** | [Craft bandages, learn Heavy Linen and train Journeyman](crafting.md). |
 | **Social** | Manage [local contacts](social.md). Use `cmd social add friend Mira` to add a name. |
@@ -21,7 +23,7 @@ The `openwow` executable loads a WoW-specific game, menu and renderer. It uses t
 
 Named characters retain progress through the character-selection and game save paths. [Character progress](character-progress.md)
 
-**Save format change** — [Version 2](character-progress.md#saves) rejects older character saves and leaves them untouched.
+**Save format change** — [Version 3](character-progress.md#saves) rejects older character saves and leaves them untouched.
 
 ## Engine and data coverage
 

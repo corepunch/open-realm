@@ -224,6 +224,7 @@ void CM_WowClearTerrain(void) {
 typedef struct {
     vec3_t pos;
     string_t   name;
+    uint32_t id;
 } cmWowSpawnEntry_t;
 static cmWowSpawnEntry_t *cm_wow_all_spawns = NULL;
 static uint32_t cm_wow_all_spawn_count = 0;
@@ -237,6 +238,9 @@ void CM_WowFreeAllSpawns(void) {
     }
 }
 
+uint32_t CM_WowSafeLocationID(uint32_t index) {
+    return index < cm_wow_all_spawn_count ? cm_wow_all_spawns[index].id : 0;
+}
 uint32_t CM_WowGetAllSpawnCount(void) { return cm_wow_all_spawn_count; }
 vec3_t const *CM_WowGetSpawnPos(uint32_t index) { return index < cm_wow_all_spawn_count ? &cm_wow_all_spawns[index].pos : NULL; }
 cstring_t CM_WowGetSpawnName(uint32_t index) { return index < cm_wow_all_spawn_count ? cm_wow_all_spawns[index].name : NULL; }
@@ -1071,6 +1075,7 @@ static uint32_t CM_WowCollectWorldSafeLocs(uint32_t map_id, vec3_t *first_spawn,
                 FOR_LOOP(ri, h.records) {
                     uint8_t const *r = records_base + ri * h.record_size;
                     if (Stb_DbcRead32(r + sizeof(uint32_t)) != map_id) continue;
+                    cm_wow_all_spawns[idx].id = Stb_DbcRead32(r);
                     cm_wow_all_spawns[idx].pos.x = *(float *)(r + 2 * sizeof(uint32_t));
                     cm_wow_all_spawns[idx].pos.y = *(float *)(r + 3 * sizeof(uint32_t));
                     cm_wow_all_spawns[idx].pos.z = *(float *)(r + 4 * sizeof(uint32_t));

@@ -2267,13 +2267,18 @@ bool M2_AttachmentMatrix(m2Model_t const *model,
     return true;
 }
 
-/* Rebuild the requested entity pose before resolving an attachment outside the M2 draw pass. */
+/* Named attachments can be submitted separately after the parent pose was replaced. */
+bool M2_EntityAttachmentMatrix(m2Model_t const *model, renderEntity_t const *entity, uint32_t id,
+                               mat4_t const *transform, mat4_t *out) {
+    if (!model || !entity || !transform || !out) return false;
+    M2_CalculateBoneMatrices(model, entity);
+    return M2_AttachmentMatrix(model, id, transform, out);
+}
+
 bool M2_EntityAttachmentPosition(m2Model_t const *model, renderEntity_t const *entity, uint32_t attachment_id,
                                  mat4_t const *model_matrix, vec3_t *out) {
     mat4_t matrix;
-    if (!model || !entity || !model_matrix || !out) return false;
-    M2_CalculateBoneMatrices(model, entity);
-    if (!M2_AttachmentMatrix(model, attachment_id, model_matrix, &matrix)) return false;
+    if (!out || !M2_EntityAttachmentMatrix(model, entity, attachment_id, model_matrix, &matrix)) return false;
     *out = MAKE(vec3_t, matrix.v[12], matrix.v[13], matrix.v[14]);
     return true;
 }

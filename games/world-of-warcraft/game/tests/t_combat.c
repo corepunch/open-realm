@@ -77,6 +77,10 @@ TEST(wow_combat, cheat_feedback_reaches_issuing_client) {
     cstring_t god[] = { "god" }, give[] = { "give", "health", "25" };
     combat_prepare(&player, &target);
     player->client = &wow_clients[0].client;
+    wow_clients[0].race_id = 2;
+    wow_clients[0].character_class = WOW_CLASS_WARRIOR;
+    player->client->ps.stats[WOW_STAT_LEVEL] = 1;
+    Wow_RebuildStats(player, true);
     gi.CvarString = cheat_cvar;
     gi.Write = cheat_write;
     gi.unicast = cheat_unicast;
