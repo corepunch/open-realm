@@ -13,7 +13,11 @@ The `openwow` game module owns gameplay and sends UI state to the generic client
 | Spellbook and action bar | A short server-authored class spell list, casts through shared validation, twelve bindable slots, cooldown state and one learnable Fireball rank. | [Spellbook](spellbook.md) |
 | Merchants | Nearby imported service NPCs expose prototype shared stock, buy/sell, twelve-entry session buyback and personal bank access. | [Merchants](merchants.md), [bank](bank.md) |
 | Flight paths | DBC-backed directed routes through discovered nodes, fare validation and server-driven movement along route points. | [Flight paths](taxi.md) |
-| First Aid | Two portable bandage recipes and interruptible healing using the shared inventory transaction path. | [Crafting](crafting.md) |
+| First Aid | Linen and Heavy Linen Bandages, interruptible healing, skill gains, recipe learning and Journeyman training. | [Crafting](crafting.md) |
+| XP and levels | Hostile kills and quest rewards advance the character through level 60. The HUD shows kill XP and the Character panel shows level progress. | [Character progress](character-progress.md) |
+| Weapons | Three weapon slots, backpack exchanges, supported quest rewards, and main-hand damage, swing timing and model changes. | [Equipment](equipment.md) |
+| Talents | Warriors and Mages can learn, rank up and reset two talents each. | [Talents](talents.md) |
+| Social | Local friends and ignored names, notes, session status and dice rolls. | [Social commands](social.md) |
 | World map and exploration | Current zone/continent views, zone list, landmarks, quest pins, player marker and character-owned subzone discovery. | [World map](world-map.md) |
 | Terrain movement and water | Server-side ground/WMO queries plus Classic MCLQ and MH2O water surfaces. The game switches from wading to swimming as depth increases. | [Terrain and world rendering](terrain-and-world-rendering.md) |
 | Gestures | Server commands select DBC-backed one-shot and looping gestures (`cmd emote wave`, `cmd emote dance`, `cmd emote stop`). | `game/g_emote.c`, `game/g_animation.c` |
@@ -54,13 +58,13 @@ To add a new creature type: add a `wowLootEntry_t` row to `wow_loot_table[]` and
 
 | Area | Current limit |
 |------|---------------|
-| Items and stats | The backpack catalog and merchant stock cover a few prototype items. Equipment slots, a full item database, general item effects and a character stats panel are not implemented. See [backpack](backpack.md). |
-| Spell progression | The spellbook is a short list. There is no complete class progression, talent tree or level-based stat curve. Fireball Rank 2 is a bounded training milestone. See [spellbook](spellbook.md). |
-| Professions and trainers | First Aid recipes work, but training, skill requirements and crafting cast time are absent. There is no general trainer system. See [crafting](crafting.md). |
+| Items and stats | Armor, class proficiency checks, off-hand and ranged attacks, general item effects and a full stats panel remain open. See [equipment](equipment.md). |
+| Spell progression | The spellbook and first-tier [talents](talents.md) cover a subset of classes and spells. Multi-tier prerequisites and dual specialization remain open. |
+| Professions and trainers | [First Aid](crafting.md) supports two linen recipes. NPC trainers, crafting cast times, other trades and later materials remain open. |
 | Service coverage | Merchant prices/catalog are shared prototype data, and imported service spawn positions currently cover map 0. Taxi travel excludes map-changing legs and has no mount presentation. See [merchants](merchants.md) and [flight paths](taxi.md). |
 | Map and liquid scope | Map selection uses installed Classic area bounds. Party markers and interactive map objects remain open. Water/ocean surfaces support swimming, while magma/slime and their effects are outside the current liquid path. See [world map](world-map.md) and [terrain rendering](terrain-and-world-rendering.md). |
-| Gestures and community | Gestures play model animations without chat or a named recipient. General chat, whispers, friends/ignore, guilds, parties, PvP queues and WoW-protocol login are not implemented. `openwow` does not connect to AzerothCore or TrinityCore. |
-| Progression and death | Quest XP and saves exist, but there is no full leveling/stat curve, combat XP progression, ghost state or graveyard respawn flow. |
+| Gestures and community | Contacts are local. Chat delivery, remote presence, whispers, guilds, parties, PvP queues and protocol login remain open. |
+| Progression and death | Levels unlock gear and training. Automatic class stat growth, ghost state and graveyard respawn remain open. |
 
 ## WoWee history milestones
 
@@ -76,7 +80,7 @@ Later fixes identify behaviors to check when extending those systems.
 | Area | WoWee milestone | OpenWarcraft3 relevance |
 |------|-----------------|------------------------|
 | Quest state | [c06e27ba5](https://github.com/Kelsidavis/WoWee/commit/c06e27ba52f9679d0dc54d22c5f22288b1e9c811) routes objective facts through one source for log, tracker and map. | The game supplies the journal, tracker and map from the same quest state. |
-| Quest rewards | [dd7b42f2b](https://github.com/Kelsidavis/WoWee/commit/dd7b42f2b2106a55464e39c227dfe5e0a9ea6fd3) obtains quest XP from `QuestXP.dbc`. | Generated quest rows carry reward values. A full level curve remains open. |
+| Quest rewards | [dd7b42f2b](https://github.com/Kelsidavis/WoWee/commit/dd7b42f2b2106a55464e39c227dfe5e0a9ea6fd3) obtains quest XP from `QuestXP.dbc`. | Generated quest rows supply XP. The game applies it to the same cumulative total as combat XP. |
 | Combat | [90e5ac127](https://github.com/Kelsidavis/WoWee/commit/90e5ac1278f31f0dc399a1ddcf4a25bb9cda5897) separates target-facing policy behind a debug setting. | The game times melee hits and validates targets independently of the facing animation. |
 | Spell use | [acf08f219](https://github.com/Kelsidavis/WoWee/commit/acf08f219d516ab233b3cdde3a9985c7886a00d4) measures action-bar range from the current player position. | The server checks range and state again when casting from an action slot. |
 | Inventory and crafting | [8a3c75a2a](https://github.com/Kelsidavis/WoWee/commit/8a3c75a2a0be75c1f93db52921056268091a5aa3) fixes reagent checks that missed items in bags. | First Aid checks stacks and applies reagent and output changes together. |

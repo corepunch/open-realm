@@ -1,5 +1,6 @@
 #include "g_wow_local.h"
 #include <math.h>
+#include <stdlib.h>
 
 static wowMove_t wow_move_stand = { "Stand", NULL, NULL };
 static wowMove_t wow_move_ready = { "Ready", NULL, NULL };
@@ -325,7 +326,6 @@ void Wow_AIDie(edict_t *ent, edict_t *attacker) {
         NULL,
     };
     wowEntityLocal_t *local = Wow_EntityLocal(ent);
-    (void)attacker;
 
     if (!ent || !local || local->dead) {
         return;
@@ -339,7 +339,7 @@ void Wow_AIDie(edict_t *ent, edict_t *attacker) {
     local->attack_backswing_time = 0;
     local->attack_damage_done = false;
     local->pain_time = 0;
-    Wow_QuestAwardKillCredit(attacker, local->display_id);
+    Wow_AwardKill(attacker, ent);
     Wow_RollLoot(ent);
 
     ent->svflags |= SVF_DEADMONSTER;
@@ -397,7 +397,10 @@ bool Wow_AIAdvanceLockedFrame(edict_t *ent) {
 
             local->attack_damage_done = true;
             if (target) {
-                Wow_ApplyDamage(target, ent, Wow_RollWeaponDamage(local->weapon_entry));
+                uint32_t damage = Wow_RollWeaponDamage(local->weapon_entry);
+                if (ent->client || target->client)
+                    damage = Wow_TalentMeleeDamage(ent, target, damage, (uint32_t)(rand() % 100));
+                Wow_ApplyDamage(target, ent, damage);
             }
         }
         return true;

@@ -782,7 +782,16 @@ void UIWow_SetSelectedCharCvars(void) {
             break;
         }
     }
-    snprintf(userinfo, sizeof(userinfo), "\\race\\%s\\sex\\%s\\class\\%u\\appearance\\%u\\charid\\%016llx", race, sex, (unsigned)e->class_id, (unsigned)e->appearance, (unsigned long long)e->character_id);
+    /* Preserve the opaque save key even when two characters share a name.
+     * A literal backslash cannot be placed in the info-string value. */
+    if (strpbrk(e->name, "\\\r\n") ||
+        snprintf(userinfo, sizeof(userinfo), "\\race\\%s\\sex\\%s\\class\\%u\\appearance\\%u\\charid\\%016llx\\name\\%s",
+                 race, sex, (unsigned)e->class_id, (unsigned)e->appearance,
+                 (unsigned long long)e->character_id, e->name) >= (int)sizeof(userinfo)) {
+        fprintf(stderr, "WoW: selected character does not fit the player info string\n");
+        mi.Cvar_Set(WOW_CVAR_PLAYERINFO, "");
+        return;
+    }
     mi.Cvar_Set(WOW_CVAR_PLAYERINFO, userinfo);
 }
 

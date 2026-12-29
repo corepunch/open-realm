@@ -100,6 +100,28 @@ TEST(wow_combat, cheat_feedback_reaches_issuing_client) {
     gi = saved;
 }
 
+TEST(wow_combat, roll_uses_player_identity_and_replies_only_to_the_caller) {
+    struct game_import saved = gi;
+    edict_t *player, *target;
+    combat_prepare(&player, &target);
+    wowClient_t *client = &wow_clients[0];
+    player->client = &client->client;
+    strlcpy(client->name, "Lin", sizeof(client->name));
+    gi.Write = cheat_write;
+    gi.unicast = cheat_unicast;
+    cheat_packets = 0;
+    cheat_writing = false;
+    globals.ClientCommand(player, 4, (cstring_t[]){"social", "roll", "7", "7"});
+    T_EQ(cheat_packets, 1);
+    T_EQ(cheat_recipient, player);
+    T_STREQ(cheat_text, "Lin rolls 7 (7-7)");
+    globals.ClientCommand(player, 4, (cstring_t[]){"social", "roll", "7", "5"});
+    T_ASSERT(strstr(cheat_text, "Roll bounds") != NULL);
+    globals.ClientCommand(player, 4, (cstring_t[]){"social", "roll", "1", "10001"});
+    T_ASSERT(strstr(cheat_text, "Roll bounds") != NULL);
+    gi = saved;
+}
+
 TEST(wow_combat, attack_applies_damage_at_damage_point) {
     edict_t *attacker, *target;
     wowEntityLocal_t *al, *tl;
