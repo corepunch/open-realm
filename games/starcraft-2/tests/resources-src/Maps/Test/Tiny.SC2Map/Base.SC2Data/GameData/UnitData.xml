@@ -48,4 +48,7 @@
     <CUnit id="RuntimePassiveTarget"><BehaviorArray Link="RuntimePassiveBehavior"/></CUnit>
     <CUnit id="RuntimeSelfFilteredTarget"><BehaviorArray Link="RuntimeSelfFilteredBehavior"/></CUnit>
     <CUnit id="RuntimeIndependentPassiveTarget"><BehaviorArray Link="RuntimePassiveBehavior"/><BehaviorArray Link="RuntimeSelfFilteredBehavior"/></CUnit>
+    <CUnit id="RuntimeSelectAliasBase"><SelectAlias value="RuntimeSelectAliasTarget"/></CUnit>
+    <CUnit id="RuntimeSelectAliasChild" parent="RuntimeSelectAliasBase"/>
+    <CUnit id="RuntimeAliasChangeling"><SelectAlias value="Changeling"/></CUnit>
 </Catalog>

@@ -19,6 +19,8 @@ bool SC2_CommandSupported(edict_t const *producer,cstring_t ability,cstring_t co
     if (sc2_order_kind(ability,command)!=SC2_ORDER_NONE) return true;
     if (producer && SC2_AbilityToggleCommandSupported(producer,ability,command)) return true;
     if (!producer || !producer->unit.initialized) return false;
+    cstring_t ability_class=SC2_MapAbilityClass(ability);
+    if (!strcmp(command,"Execute") && ability_class && !strcmp(ability_class,"CAbilAttack")) return true;
     sc2TechAction_t const *action=NULL;
     sc2TechLookupStatus_t const status=SC2_MapTechActionByAbilCmd(producer->unit.type,ability,command,&action);
     if (status!=SC2_TECH_LOOKUP_FOUND || !action) return false;
@@ -150,6 +152,11 @@ static bool sc2_order_has_targetable_weapon(edict_t const *unit,edict_t const *t
     }
     return false;
 }
+static void sc2_order_notify_change(edict_t *unit,sc2OrderKind_t kind,uint32_t target,vec2_t const *destination) {
+    bool changed=unit->order.kind!=(uint32_t)kind || unit->order.target!=target;
+    if (destination && Vector2_distance(&unit->order.destination,destination)>0.001f) changed=true;
+    if (changed) SC2_CombatOrderChanged(unit);
+}
 void SC2_CommandButton(edict_t *client, cstring_t abilcmd) {
     edict_t *selected=SC2_SelectedUnit(client),*edicts=globals.edicts;
     sc2OrderKind_t kind;
@@ -214,6 +221,7 @@ void SC2_CommandButton(edict_t *client, cstring_t abilcmd) {
             sc2OrderKind_t unit_kind;
             if (!sc2_order_selected(client,&edicts[i]) || !SC2_CommandEnabled(&edicts[i],abilcmd,&unit_kind) || unit_kind!=kind) continue;
             SC2_HarvestCancel(&edicts[i]);
+            sc2_order_notify_change(&edicts[i],kind,0,NULL);
             edicts[i].order.kind=kind; edicts[i].order.target=0; SC2_StopUnit(&edicts[i]);
         }
     }
@@ -268,6 +276,7 @@ bool SC2_CommandPoint(edict_t *client, vec2_t const *point) {
             (kind==SC2_ORDER_ATTACK ? SC2_AttackCommandEnabled(unit) : SC2_CommandEnabled(unit,command,&resolved_kind));
         if (!enabled || (kind!=SC2_ORDER_ATTACK && resolved_kind!=kind)) continue;
         SC2_HarvestCancel(unit);
+        sc2_order_notify_change(unit,(sc2OrderKind_t)kind,0,point);
         unit->order.kind=kind; unit->order.target=0;
         unit->order.origin=unit->s.origin2; unit->order.destination=*point; unit->order.returning=false;
         SC2_OrderMove(unit,point);
@@ -314,6 +323,7 @@ bool SC2_CommandTarget(edict_t *client, uint32_t number) {
             !sc2_order_has_targetable_weapon(unit,target) ||
             !SC2_AttackCommandEnabled(unit) || (SC2_CommandEnabled(unit,"attack,Execute",&attack_kind) && attack_kind!=SC2_ORDER_ATTACK)) continue;
         SC2_HarvestCancel(unit);
+        sc2_order_notify_change(unit,SC2_ORDER_ATTACK,number,&target->s.origin2);
         unit->order.kind=SC2_ORDER_ATTACK; unit->order.target=number;
         unit->order.destination=target->s.origin2;
         SC2_OrderMove(unit,&target->s.origin2); issued=true;
@@ -392,12 +402,14 @@ void SC2_RunOrders(edict_t *unit) {
             unit->order.next_attack=gi.GetTime()+(uint32_t)(weapon.period*1000);
             SC2_WeaponFire(unit,target,weapon_link);
             if (target->inuse && SC2_UnitAlive(&target->unit) && !target->order.kind && SC2_AttackCommandEnabled(target)) {
+                sc2_order_notify_change(target,SC2_ORDER_ATTACK,unit->s.number,&unit->s.origin2);
                 target->order.kind=SC2_ORDER_ATTACK; target->order.target=unit->s.number;
                 target->order.destination=unit->s.origin2;
             }
         }
         return;
     }
+    if (unit->order.target) SC2_CombatOrderChanged(unit);
     unit->order.target=0;
     if (kind==SC2_ORDER_PATROL && !unit->move.moving) {
         unit->order.returning=!unit->order.returning;

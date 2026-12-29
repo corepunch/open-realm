@@ -5,6 +5,7 @@
 #define SC2_RETAIL_WEAPON_WAIT_MS 30000u // milliseconds; one-shot bound for delayed retail impact evidence
 #define SC2_RETAIL_WEAPON_TICK_MS 100u // milliseconds; deterministic scheduler step for delayed combat evidence
 #define SC2_RETAIL_TARGET_PROFILE_CAP 16 // target profiles; bounds distinct filter/radius probes per weapon slot
+static void sc2_retail_effect_step(uint32_t time);
 static uint32_t sc2_retail_no_attack_command_rejections;
 static char sc2_retail_no_attack_command_keys[SC2_RETAIL_WEAPON_SLOT_CAP][96];
 static void sc2_retail_note_no_attack_command(cstring_t type,cstring_t link) {
@@ -19,6 +20,64 @@ static bool sc2_retail_activate_behavior_requirements(edict_t *unit,
                                                        sc2UnitBehaviorRuntime_t const *runtime);
 static bool sc2_retail_behavior_attached(edict_t const *unit,cstring_t behavior_id);
 static bool sc2_retail_behavior_enables_weapon(sc2UnitBehaviorRuntime_t const *runtime,cstring_t link);
+
+typedef struct {
+    char profile[16],race[16],unit[64],slot[8],weapon[128],outcome[32];
+} sc2RetailAcceptanceExpected_t;
+
+enum { SC2_RETAIL_ACCEPTANCE_CASE_CAP=32 };
+static sc2RetailAcceptanceExpected_t sc2_retail_acceptance_cases[SC2_RETAIL_ACCEPTANCE_CASE_CAP];
+static uint32_t sc2_retail_acceptance_case_count;
+static bool sc2_retail_acceptance_loaded,sc2_retail_acceptance_started;
+
+static void sc2_retail_acceptance_load(void) {
+    if (sc2_retail_acceptance_loaded) return;
+    sc2_retail_acceptance_loaded=true;
+    cstring_t path=getenv("SC2_RETAIL_ACCEPTANCE_EXPECTED_PATH");
+    FILE *input=path && *path ? fopen(path,"r") : NULL;
+    if (!input) return;
+    char line[512];
+    while (fgets(line,sizeof(line),input)) {
+        sc2RetailAcceptanceExpected_t row={0};
+        if (line[0]=='p') continue;
+        if (sscanf(line,"%15[^\t]\t%15[^\t]\t%63[^\t]\t%7[^\t]\t%127[^\t]\t%31[^\r\n]",
+                   row.profile,row.race,row.unit,row.slot,row.weapon,row.outcome)!=6) continue;
+        if (sc2_retail_acceptance_case_count<SC2_RETAIL_ACCEPTANCE_CASE_CAP)
+            sc2_retail_acceptance_cases[sc2_retail_acceptance_case_count++]=row;
+        else fprintf(stderr,"SC2 retail acceptance expectation capacity exceeded\n");
+    }
+    fclose(input);
+}
+
+static cstring_t sc2_retail_acceptance_expected(cstring_t profile,cstring_t race,cstring_t unit,
+                                                 cstring_t slot,cstring_t weapon) {
+    sc2_retail_acceptance_load();
+    for (uint32_t i=0;i<sc2_retail_acceptance_case_count;i++) {
+        sc2RetailAcceptanceExpected_t const *row=&sc2_retail_acceptance_cases[i];
+        if (!strcmp(row->profile,profile) && !strcmp(row->race,race) && !strcmp(row->unit,unit) &&
+            !strcmp(row->slot,slot) && !strcmp(row->weapon,weapon)) return row->outcome;
+    }
+    return NULL;
+}
+
+static bool sc2_retail_acceptance_write(cstring_t profile,cstring_t race,cstring_t unit,cstring_t slot,
+                                         cstring_t weapon,cstring_t outcome,cstring_t evidence) {
+    cstring_t path=getenv("SC2_RETAIL_ACCEPTANCE_REPORT_PATH");
+    if (!path || !*path) return true;
+    cstring_t expected=sc2_retail_acceptance_expected(profile,race,unit,slot,weapon);
+    if (!expected || strcmp(expected,outcome) || !evidence || strchr(evidence,'\t') ||
+        strchr(evidence,'\n') || strchr(evidence,'\r')) return false;
+    FILE *output=fopen(path,sc2_retail_acceptance_started ? "a" : "w");
+    if (!output) return false;
+    if (!sc2_retail_acceptance_started)
+        fprintf(output,"profile\trace\tunit\tslot\tweapon\toutcome\tevidence\n");
+    sc2_retail_acceptance_started=true;
+    int const written=fprintf(output,"%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+        profile,race,unit,slot,weapon,outcome,evidence);
+    bool const ok=written>0 && !ferror(output);
+    fclose(output);
+    return ok;
+}
 
 static void sc2_retail_gate_report_reset(void) {
     cstring_t path=getenv("SC2_RETAIL_GATE_REPORT_PATH");
@@ -144,6 +203,7 @@ static bool sc2_retail_weapon_probe(cstring_t type,cstring_t link,cstring_t targ
         if (!attack_command) sc2_retail_note_no_attack_command(type,link);
     }
     bool accepted=command_accepted && attacker->order.kind==SC2_ORDER_ATTACK;
+    uint32_t const source_identity=attacker->combat_identity;
     *disabled_blocked|=*targetable && !initial_enabled && !command_accepted &&
         attacker->order.kind!=SC2_ORDER_ATTACK && attacker->order.kind!=SC2_ORDER_MOVE;
     uint32_t run=0;
@@ -170,16 +230,20 @@ static bool sc2_retail_weapon_probe(cstring_t type,cstring_t link,cstring_t targ
             }
             scheduled|=effect->kind==SC2_COMBAT_USE_MAGAZINE;
         }
-        if (scheduled) {
+        if (scheduled || source_kill) {
             attacker->order.next_attack=sc2_test_time+SC2_RETAIL_WEAPON_WAIT_MS+1000u;
-            for (uint32_t elapsed=0;elapsed<SC2_RETAIL_WEAPON_WAIT_MS && *damage<=0;elapsed+=SC2_RETAIL_WEAPON_TICK_MS) {
+            for (uint32_t elapsed=0;elapsed<SC2_RETAIL_WEAPON_WAIT_MS &&
+                 (*damage<=0 || (source_kill && attacker->inuse &&
+                  attacker->combat_identity==source_identity && SC2_UnitAlive(&attacker->unit)));
+                 elapsed+=SC2_RETAIL_WEAPON_TICK_MS) {
                 sc2_test_time+=SC2_RETAIL_WEAPON_TICK_MS; SC2_RunFrame(); run++;
                 after=target->unit.vitals[0].value+target->unit.vitals[2].value;
                 if (after<before) *damage=before-after;
             }
         }
     }
-    *source_died=!attacker->inuse || !attacker->unit.initialized || !SC2_UnitAlive(&attacker->unit);
+    *source_died=!attacker->inuse || attacker->combat_identity!=source_identity ||
+        !attacker->unit.initialized || !SC2_UnitAlive(&attacker->unit);
     if (source_kill && accepted) T_ASSERT(*source_died);
     else T_ASSERT(!*source_died);
     *frames=run;
@@ -399,7 +463,7 @@ static bool sc2_retail_weapon_enable_behavior(cstring_t type,cstring_t link,char
     return false;
 }
 
-TEST(sc2_retail_weapons, all_race_unit_weapon_slots_reach_production_combat) {
+static void sc2_retail_weapons_inventory_census(bool strict_damage) {
     cstring_t manifest_path=getenv("SC2_RETAIL_ROSTER_MANIFEST");
     cstring_t building_path=getenv("SC2_RETAIL_BUILDING_MANIFEST");
     FILE *manifest=manifest_path ? fopen(manifest_path,"r") : NULL;
@@ -520,10 +584,42 @@ TEST(sc2_retail_weapons, all_race_unit_weapon_slots_reach_production_combat) {
             }
             char graph_name[64],kill_info[256]; sc2_retail_weapon_graph_name(&graph,graph_name,sizeof(graph_name));
             sc2_retail_weapon_kill_info(&graph,kill_info,sizeof(kill_info));
+            char slot_key[16],acceptance_evidence[256];
+            snprintf(slot_key,sizeof(slot_key),"%u",i);
+            cstring_t acceptance=sc2_retail_acceptance_expected(profile ? profile : "",row.race,row.id,slot_key,weapons[i].link);
             cstring_t result=!weapon_defined ? "missing_weapon_definition" : !resolved && fields_resolved && !fields.effect[0] ? "empty_effect" :
                 !resolved ? "incomplete_effect_graph" : graph_unsupported ? "unsupported_graph" :
                 !target_found ? "no_compatible_target" : !slot_enabled ? "authored_disabled" : !accepted ? "dispatch_rejected" :
                 damage>0 ? "damage_observed" : "accepted_no_damage";
+            if (acceptance && (!strcmp(acceptance,"direct_damage") || !strcmp(acceptance,"profile_damage")) &&
+                target_found && accepted && damage>0) {
+                snprintf(acceptance_evidence,sizeof(acceptance_evidence),
+                    "accepted=1;damage=%.3f;target=%s",damage,target);
+                T_ASSERT(sc2_retail_acceptance_write(profile ? profile : "",row.race,row.id,slot_key,
+                    weapons[i].link,acceptance,acceptance_evidence));
+            }
+            if (acceptance && !strcmp(acceptance,"profile_data_gap")) {
+                T_ASSERT(!strcmp(result,"incomplete_effect_graph"));
+                snprintf(acceptance_evidence,sizeof(acceptance_evidence),
+                    "graph=%s;validator=ThermalLancesCliffLevel",result);
+                T_ASSERT(sc2_retail_acceptance_write(profile ? profile : "",row.race,row.id,slot_key,
+                    weapons[i].link,acceptance,acceptance_evidence));
+            }
+            if (acceptance && !strcmp(acceptance,"diagnosed_data_gap")) {
+                T_ASSERT(!weapon_defined);
+                T_ASSERT(!strcmp(result,"missing_weapon_definition"));
+                T_ASSERT(!SC2_MapWeaponDefinitionExists(weapons[i].link));
+                sc2UnitWeapon_t unit_links[SC2_RETAIL_WEAPON_SLOT_CAP];
+                uint32_t const unit_weapon_count=SC2_MapUnitWeapons(row.id,unit_links,SC2_RETAIL_WEAPON_SLOT_CAP);
+                uint32_t matching_link_count=0;
+                for (uint32_t j=0;j<unit_weapon_count;j++)
+                    if (!strcmp(unit_links[j].link,weapons[i].link)) matching_link_count++;
+                snprintf(acceptance_evidence,sizeof(acceptance_evidence),
+                    "definition_present=%u;unit_link_count=%u;catalog_outcome=%s",
+                    weapon_defined ? 1u : 0u,matching_link_count,result);
+                T_ASSERT(sc2_retail_acceptance_write(profile ? profile : "",row.race,row.id,slot_key,
+                    weapons[i].link,acceptance,acceptance_evidence));
+            }
             if (!strcmp(result,"damage_observed")) { passed++; observed_race[row.race_index]++; }
             else { failed++; failed_race[row.race_index]++; }
             if (!strcmp(result,"missing_weapon_definition")) missing_weapon++;
@@ -607,23 +703,48 @@ TEST(sc2_retail_weapons, all_race_unit_weapon_slots_reach_production_combat) {
     T_EQ(structure_seen[2],structure_expected[2]);
     cstring_t require_full_inventory=getenv("SC2_RETAIL_REQUIRE_FULL_INVENTORY");
     if (require_full_inventory && !strcmp(require_full_inventory,"1")) {
-        struct { char const *race,*unit,*weapon; uint32_t slot; } const anchors[]={
-            {"Protoss","PhotonCannon","PhotonCannon",0},
-            {"Terran","InfestedMissileTurret","LongboltMissile",0},
-            {"Terran","MercenaryFortress","FortressDefenses",0},
-            {"Terran","MissileTurret","LongboltMissile",0},
-            {"Terran","MissileTurret","HailstormMissilePods",1},
-            {"Terran","PerditionTurret","PerditionTurretFlamethrower",0},
-            {"Terran","PlanetaryFortress","TwinIbiksCannon",0},
-            {"Terran","RenegadeMissileTurret","RenegadeLongboltMissile",0},
-            {"Terran","SentryGun","SentryGun",0},
-            {"Zerg","SpineCrawler","ImpalerTentacle",0},
-            {"Zerg","SporeCannon","SporeCannon",0},
-            {"Zerg","SporeCrawler","AcidSpew",0},
+        struct { char const *profile,*race,*unit,*weapon; uint32_t slot; } const anchors[]={
+            {"liberty","Protoss","PhotonCannon","PhotonCannon",0},
+            {"liberty","Terran","InfestedMissileTurret","LongboltMissile",0},
+            {"liberty","Terran","MercenaryFortress","FortressDefenses",0},
+            {"liberty","Terran","MissileTurret","LongboltMissile",0},
+            {"liberty","Terran","MissileTurret","HailstormMissilePods",1},
+            {"liberty","Terran","PerditionTurret","PerditionTurretFlamethrower",0},
+            {"liberty","Terran","PlanetaryFortress","TwinIbiksCannon",0},
+            {"liberty","Terran","RenegadeMissileTurret","RenegadeLongboltMissile",0},
+            {"liberty","Terran","SentryGun","SentryGun",0},
+            {"liberty","Zerg","SpineCrawler","ImpalerTentacle",0},
+            {"liberty","Zerg","SporeCannon","SporeCannon",0},
+            {"liberty","Zerg","SporeCrawler","AcidSpew",0},
+            {"swarm","Terran","ThorAP","ThorsHammer",0},
+            {"swarm","Terran","ThorAP","LanceMissileLaunchers",1},
+            {"swarm","Zerg","LurkerMPBurrowed","LurkerMP",0},
+            {"void","Terran","ThorAP","LanceMissileLaunchers",0},
+            {"void","Terran","ThorAP","ThorsHammer",1},
+            {"void","Protoss","Colossus","ThermalLances",0},
+            {"void","Zerg","Ravager","RavagerWeapon",0},
         };
-        T_EQ(roster_count,416u); T_EQ(slots,170u);
-        T_EQ(slots_race[0],92u); T_EQ(slots_race[1],29u); T_EQ(slots_race[2],49u);
+        if (!strcmp(profile ? profile : "","liberty")) {
+            T_EQ(roster_count,416u); T_EQ(slots,170u);
+            T_EQ(slots_race[0],92u); T_EQ(slots_race[1],29u); T_EQ(slots_race[2],49u);
+            T_ASSERT(utility_tracking>0);
+            T_ASSERT(source_kill_cases>0); T_EQ(source_kill_cases,source_death_cases);
+        } else if (!strcmp(profile ? profile : "","swarm")) {
+            T_EQ(roster_count,221u); T_EQ(slots,82u);
+            T_EQ(slots_race[0],30u); T_EQ(slots_race[1],18u); T_EQ(slots_race[2],34u);
+            T_EQ(structure_expected[0],69u); T_EQ(structure_expected[1],18u); T_EQ(structure_expected[2],26u);
+            sc2UnitWeapon_t high_templar[SC2_RETAIL_WEAPON_SLOT_CAP];
+            sc2UnitWeapon_t void_ray[SC2_RETAIL_WEAPON_SLOT_CAP];
+            T_EQ(SC2_MapUnitWeapons("HighTemplar",high_templar,SC2_RETAIL_WEAPON_SLOT_CAP),0u);
+            T_EQ(SC2_MapUnitWeapons("VoidRay",void_ray,SC2_RETAIL_WEAPON_SLOT_CAP),1u);
+            T_STREQ(void_ray[0].link,"VoidRaySwarm");
+        } else if (!strcmp(profile ? profile : "","void")) {
+            T_EQ(roster_count,359u); T_EQ(slots,102u);
+            T_EQ(slots_race[0],36u); T_EQ(slots_race[1],27u); T_EQ(slots_race[2],39u);
+            T_EQ(structure_expected[0],177u); T_EQ(structure_expected[1],19u); T_EQ(structure_expected[2],26u);
+        } else T_ASSERT(false);
         for (uint32_t a=0;a<sizeof(anchors)/sizeof(anchors[0]);a++) {
+            if (strcmp(anchors[a].profile,profile ? profile : "")) continue;
             sc2RetailRosterRow_t const *anchor_row=NULL;
             for (uint32_t u=0;u<roster_count;u++) if (!strcmp(roster[u].race,anchors[a].race) &&
                 !strcmp(roster[u].id,anchors[a].unit)) { anchor_row=&roster[u]; break; }
@@ -634,15 +755,22 @@ TEST(sc2_retail_weapons, all_race_unit_weapon_slots_reach_production_combat) {
             T_ASSERT(anchors[a].slot<anchor_count);
             if (anchors[a].slot<anchor_count) T_STREQ(anchor_weapons[anchors[a].slot].link,anchors[a].weapon);
         }
-        T_ASSERT(utility_tracking>0);
-        T_ASSERT(source_kill_cases>0); T_EQ(source_kill_cases,source_death_cases);
     }
-    T_ASSERT(slots>0); T_EQ(failed,0u);
+    T_ASSERT(slots>0);
+    if (strict_damage) T_EQ(failed,0u);
     memcpy(sc2_players,saved_players,sizeof(saved_players));
     fclose(manifest); fclose(buildings); fclose(out); fclose(summary);
 }
 
-TEST(sc2_retail_weapons, upgrade_gate_activation_does_not_leak_between_fresh_probes) {
+TEST(sc2_retail_weapons, all_race_unit_weapon_slots_reach_production_combat) {
+    sc2_retail_weapons_inventory_census(true);
+}
+
+TEST(sc2_retail_combat_739, acceptance_census_records_all_slots_and_known_results) {
+    sc2_retail_weapons_inventory_census(false);
+}
+
+TEST(sc2_retail_combat_739, upgrade_gate_activation_does_not_leak_between_fresh_probes) {
     uint32_t frames=0; float damage=0.0f;
     bool targetable=false,enabled=false,blocked=false,tracked=false,cooldown=false;
     bool kill_expected=false,source_died=false,activated=false;
@@ -662,7 +790,244 @@ TEST(sc2_retail_weapons, upgrade_gate_activation_does_not_leak_between_fresh_pro
     T_ASSERT(targetable && !enabled && blocked && !accepted && damage<=0.0f);
 }
 
-TEST(sc2_retail_weapons, civilian_script_behavior_enables_three_molotov_profiles) {
+TEST(sc2_retail_combat_739, void_colossus_thermal_lances_hits_primary_and_area_secondary) {
+    cstring_t profile=getenv("SC2_RETAIL_CATALOG_PROFILE");
+    if (!profile || strcmp(profile,"void")) return;
+    T_STREQ(SC2_MapCatalogProfile(),"void");
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("ThermalLances",&combat));
+    T_ASSERT(combat.effect_count>0);
+    sc2CombatEffect_t const *forward=NULL;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (!strcmp(combat.effects[i].id,"ThermalLancesForward"))
+        forward=&combat.effects[i];
+    T_ASSERT(forward!=NULL);
+    if (!forward) return;
+    T_EQ(forward->periodic_offset_count,11u);
+    T_FEQ(forward->periodic_offsets[0][0],-1.25f,0.001f);
+    T_FEQ(forward->periodic_offsets[10][0],1.25f,0.001f);
+    sc2UnitActionFrameSaved_t saved;
+    SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
+    sc2_unit_action_begin_frame_world(&saved,6);
+    edict_t *attacker=&sc2_edicts[1],*primary=&sc2_edicts[2],*secondary=&sc2_edicts[3],*ally=&sc2_edicts[4];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"Colossus",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(primary,"Marine",2,2,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(secondary,"Marine",3,2,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(ally,"Marine",4,1,(vec2_t){10,10}));
+    float gap=MAX(combat.weapon.minimum_range+0.05f,1.0f);
+    gap=MIN(gap,MAX(combat.weapon.minimum_range+0.05f,combat.weapon.range-0.05f));
+    float const primary_x=attacker->s.origin2.x+attacker->unit.radius+primary->unit.radius+gap;
+    primary->s.origin.x=primary_x; primary->s.origin2.x=primary_x;
+    float lateral=0.0f;
+    for (uint32_t i=0;i<forward->periodic_offset_count;i++) if (fabsf(fabsf(forward->periodic_offsets[i][0])-1.0f)<0.001f &&
+        fabsf(forward->periodic_offsets[i][1])<0.001f) lateral=forward->periodic_offsets[i][0];
+    T_ASSERT(fabsf(lateral)>0.9f);
+    float const lateral_gap=MAX(primary->unit.radius+secondary->unit.radius+0.1f, fabsf(lateral));
+    secondary->s.origin.x=primary_x; secondary->s.origin2.x=primary_x;
+    secondary->s.origin.y=primary->s.origin2.y+lateral_gap; secondary->s.origin2.y=primary->s.origin2.y+lateral_gap;
+    ally->s.origin.x=primary_x; ally->s.origin2.x=primary_x;
+    ally->s.origin.y=primary->s.origin2.y-lateral_gap; ally->s.origin2.y=primary->s.origin2.y-lateral_gap;
+    primary->unit.states|=1u<<SC2_UNIT_PAUSED;
+    secondary->unit.states|=1u<<SC2_UNIT_PAUSED;
+    ally->unit.states|=1u<<SC2_UNIT_PAUSED;
+    attacker->selected=1u<<1;
+    T_ASSERT(attacker->unit.weapon_n>0);
+    if (attacker->unit.weapon_n) for (uint32_t i=1;i<attacker->unit.weapon_n;i++) attacker->unit.weapons[i].disabled=true;
+    T_STREQ(attacker->unit.weapons[0].link,"ThermalLances");
+    T_ASSERT(SC2_WeaponCanTarget(attacker,primary,&combat));
+    float const primary_before=primary->unit.vitals[0].value+primary->unit.vitals[2].value;
+    float const secondary_before=secondary->unit.vitals[0].value+secondary->unit.vitals[2].value;
+    float const ally_before=ally->unit.vitals[0].value+ally->unit.vitals[2].value;
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],primary->s.number));
+    T_EQ(attacker->order.kind,SC2_ORDER_ATTACK);
+    SC2_RunFrame();
+    float const primary_first_frame_damage=primary_before-(primary->unit.vitals[0].value+primary->unit.vitals[2].value);
+    float const secondary_first_frame_damage=secondary_before-(secondary->unit.vitals[0].value+secondary->unit.vitals[2].value);
+    uint32_t first_shot_cooldown=attacker->order.next_attack;
+    for (uint32_t elapsed=0;elapsed<1500u && (int32_t)(first_shot_cooldown-sc2_test_time)>0;elapsed+=FRAMETIME) {
+        sc2_test_time+=FRAMETIME; SC2_RunFrame();
+        float primary_now=primary_before-(primary->unit.vitals[0].value+primary->unit.vitals[2].value);
+        float secondary_now=secondary_before-(secondary->unit.vitals[0].value+secondary->unit.vitals[2].value);
+        if (primary_now>0.0f && secondary_now>0.0f) break;
+    }
+    float const primary_damage=primary_before-(primary->unit.vitals[0].value+primary->unit.vitals[2].value);
+    float const secondary_damage=secondary_before-(secondary->unit.vitals[0].value+secondary->unit.vitals[2].value);
+    float const ally_damage=ally_before-(ally->unit.vitals[0].value+ally->unit.vitals[2].value);
+    SC2_CommandButton(&sc2_edicts[0],"stop,Stop"); SC2_RunFrame();
+    T_FEQ(primary_first_frame_damage,0.0f,0.001f);
+    T_FEQ(secondary_first_frame_damage,0.0f,0.001f);
+    T_ASSERT(first_shot_cooldown>0u);
+    T_FEQ(primary_damage,30.0f,0.001f);
+    T_FEQ(secondary_damage,30.0f,0.001f);
+    T_FEQ(ally_damage,0.0f,0.001f);
+    if (primary_damage==30.0f && secondary_damage==30.0f && ally_damage==0.0f) {
+        char evidence[192];
+        snprintf(evidence,sizeof(evidence),"accepted=1;damage=%.3f;target=Marine;area_hits=1;secondary_damage=%.3f;ally_damage=%.3f;secondary_identity=%u",
+            primary_damage,secondary_damage,ally_damage,secondary->combat_identity);
+        T_ASSERT(sc2_retail_acceptance_write("void","Protoss","Colossus","0","ThermalLances",
+            "area_damage",evidence));
+    }
+    sc2_unit_action_end_frame_world(&saved);
+    SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
+}
+
+static sc2MapSyncCliffLevel_t *sc2_retail_read_clif(cstring_t path) {
+    if (!path || !*path) return NULL;
+    FILE *input=fopen(path,"rb");
+    if (!input) return NULL;
+    if (fseek(input,0,SEEK_END)!=0) { fclose(input); return NULL; }
+    long const length=ftell(input);
+    if (length<(long)sizeof(sc2MapSyncCliffLevel_t) || length>8*1024*1024 || fseek(input,0,SEEK_SET)!=0) {
+        fclose(input); return NULL;
+    }
+    sc2MapSyncCliffLevel_t *grid=gi.MemAlloc((int)length);
+    if (!grid) { fclose(input); return NULL; }
+    bool const read_ok=fread(grid,1,(size_t)length,input)==(size_t)length;
+    fclose(input);
+    uint64_t const cells=(uint64_t)grid->width*(uint64_t)grid->height;
+    uint64_t const expected=(uint64_t)sizeof(sc2MapSyncCliffLevel_t)+cells*sizeof(uint16_t);
+    if (!read_ok || grid->fourcc!=MAKEFOURCC('C','L','I','F') || grid->version!=100 ||
+        !grid->width || !grid->height || expected!=(uint64_t)length) {
+        gi.MemFree(grid); return NULL;
+    }
+    return grid;
+}
+
+TEST(sc2_retail_combat_739, retail_lurker_cliff_gate_uses_casc_terrain_samples) {
+    cstring_t profile=SC2_MapCatalogProfile();
+    if (!profile || (strcmp(profile,"liberty") && strcmp(profile,"swarm") && strcmp(profile,"void"))) return;
+    cstring_t path=getenv("SC2_RETAIL_CLIF_PATH");
+    T_ASSERT(path!=NULL && *path);
+    sc2Map_t *map=SC2_MapCurrent();
+    T_ASSERT(map!=NULL);
+    if (!map || !path || !*path) return;
+    sc2MapSyncCliffLevel_t *grid=sc2_retail_read_clif(path);
+    T_ASSERT(grid!=NULL);
+    if (!grid) return;
+    sc2MapSyncCliffLevel_t *const original=map->t3SyncCliffLevel;
+    map->t3SyncCliffLevel=grid;
+    float const cell=map->cell_size;
+    vec2_t const origin=map->origin;
+    T_FEQ(cell,1.0f,0.001f); T_FEQ(origin.x,0.0f,0.001f); T_FEQ(origin.y,0.0f,0.001f);
+    int32_t sample_high=0,sample_low=1,sample_secondary=0,sample_ally=0;
+    T_ASSERT(SC2_MapCliffLevelAtPoint(33.0f,8.0f,&sample_high));
+    T_ASSERT(SC2_MapCliffLevelAtPoint(33.0f,9.0f,&sample_low));
+    T_ASSERT(SC2_MapCliffLevelAtPoint(34.0f,8.0f,&sample_secondary));
+    T_ASSERT(SC2_MapCliffLevelAtPoint(32.0f,8.0f,&sample_ally));
+    T_EQ(sample_high,1); T_EQ(sample_low,0); T_EQ(sample_secondary,1); T_EQ(sample_ally,1);
+
+    cstring_t unit=!strcmp(profile,"liberty") ? "LurkerBurrowed" : "LurkerMPBurrowed";
+    cstring_t weapon=!strcmp(profile,"liberty") ? "Lurker" : "LurkerMP";
+    sc2UnitActionFrameSaved_t saved;
+    SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
+    sc2_unit_action_begin_frame_world(&saved,7);
+    edict_t *source=&sc2_edicts[1],*primary=&sc2_edicts[2],*secondary=&sc2_edicts[3],
+            *ally=&sc2_edicts[4],*low=&sc2_edicts[5],*midpoint=&sc2_edicts[6];
+    bool const cliff_gated=strcmp(profile,"void")!=0;
+    vec2_t const source_point=cliff_gated ? (vec2_t){29,8} : (vec2_t){38,8};
+    vec2_t const primary_point=cliff_gated ? (vec2_t){34,8} : (vec2_t){35,8};
+    vec2_t const secondary_point=cliff_gated ? (vec2_t){33,8} : (vec2_t){36,8};
+    vec2_t const ally_point=cliff_gated ? (vec2_t){32,8} : (vec2_t){37,8};
+    vec2_t const control_point=cliff_gated ? (vec2_t){33,9} : (vec2_t){50,8};
+    T_ASSERT(sc2_unit_action_init_catalog_unit(source,unit,1,1,source_point));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(primary,"Marine",2,2,primary_point));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(secondary,"Marine",3,2,secondary_point));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(ally,"Marine",4,1,ally_point));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(low,"Marine",5,2,control_point));
+    vec2_t const midpoint_point=cliff_gated ? (vec2_t){30.5f,8.0f} : (vec2_t){33.5f,8.0f};
+    T_ASSERT(sc2_unit_action_init_catalog_unit(midpoint,"Marine",6,2,midpoint_point));
+    for (uint32_t i=2;i<=5;i++) sc2_edicts[i].unit.states|=1u<<SC2_UNIT_PAUSED;
+    midpoint->unit.states|=1u<<SC2_UNIT_PAUSED;
+    source->selected=1u<<1;
+    if (source->unit.weapon_n) for (uint32_t i=1;i<source->unit.weapon_n;i++) source->unit.weapons[i].disabled=true;
+    T_ASSERT(source->unit.weapon_n>0);
+    if (!source->unit.weapon_n) goto lurker_cleanup;
+    T_STREQ(source->unit.weapons[0].link,weapon);
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat(weapon,&combat) && combat.effect_count>0);
+    T_ASSERT(SC2_WeaponCanTarget(source,primary,&combat));
+    T_ASSERT(SC2_WeaponCanTarget(source,secondary,&combat));
+    T_ASSERT(SC2_WeaponCanTarget(source,midpoint,&combat));
+    float const primary_midpoint_distance=Vector2_distance(&primary->s.origin2,&midpoint->s.origin2);
+    float const secondary_midpoint_distance=Vector2_distance(&secondary->s.origin2,&midpoint->s.origin2);
+    T_ASSERT(primary_midpoint_distance>primary->unit.radius+midpoint->unit.radius);
+    T_ASSERT(secondary_midpoint_distance>secondary->unit.radius+midpoint->unit.radius);
+    vec2_t const sample_a=cliff_gated ? (vec2_t){30,8} : (vec2_t){33,8};
+    vec2_t const sample_b=cliff_gated ? (vec2_t){31,8} : (vec2_t){34,8};
+    T_ASSERT(Vector2_distance(&midpoint->s.origin2,&sample_a)<=0.625f);
+    T_ASSERT(Vector2_distance(&midpoint->s.origin2,&sample_b)<=0.625f);
+    int32_t primary_level=-1,control_level=-1;
+    T_ASSERT(SC2_MapCliffLevelAtPoint(primary->s.origin2.x,primary->s.origin2.y,&primary_level));
+    T_ASSERT(SC2_MapCliffLevelAtPoint(low->s.origin2.x,low->s.origin2.y,&control_level));
+    T_EQ(primary_level,cliff_gated ? 1 : 0); T_EQ(control_level,0);
+    if (cliff_gated) T_ASSERT(!SC2_WeaponCanTarget(source,low,&combat));
+    else {
+        T_ASSERT(SC2_WeaponCanTarget(source,low,&combat));
+        float const control_range=Vector2_distance(&source->s.origin2,&low->s.origin2)-source->unit.radius-low->unit.radius;
+        T_ASSERT(control_range>combat.weapon.range);
+    }
+    float const primary_before=primary->unit.vitals[0].value+primary->unit.vitals[2].value;
+    float const secondary_before=secondary->unit.vitals[0].value+secondary->unit.vitals[2].value;
+    float const midpoint_before=midpoint->unit.vitals[0].value+midpoint->unit.vitals[2].value;
+    float const ally_before=ally->unit.vitals[0].value+ally->unit.vitals[2].value;
+    float const low_before=low->unit.vitals[0].value+low->unit.vitals[2].value;
+    uint32_t const primary_identity=primary->combat_identity;
+    uint32_t const secondary_identity=secondary->combat_identity;
+    uint32_t const midpoint_identity=midpoint->combat_identity;
+    uint32_t const ally_identity=ally->combat_identity;
+    uint32_t const low_identity=low->combat_identity;
+    uint32_t const attack_started=sc2_test_time;
+    if (cliff_gated) {
+        T_ASSERT(!SC2_CommandTarget(&sc2_edicts[0],5));
+        T_ASSERT(source->order.kind!=SC2_ORDER_ATTACK && source->order.kind!=SC2_ORDER_MOVE);
+    } else {
+        T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],5));
+        T_EQ(source->order.kind,SC2_ORDER_ATTACK); T_EQ(source->order.target,5u);
+        for (uint32_t elapsed=0;elapsed<500u;elapsed+=FRAMETIME) { sc2_test_time+=FRAMETIME; SC2_RunFrame(); }
+        T_FEQ(low->unit.vitals[0].value+low->unit.vitals[2].value,low_before,0.001f);
+        SC2_CommandButton(&sc2_edicts[0],"stop,Stop"); SC2_RunFrame();
+    }
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2)); SC2_RunFrame();
+    uint32_t const first_attack_due=source->order.next_attack;
+    uint32_t const attack_revision=source->order.revision;
+    T_ASSERT((int32_t)(first_attack_due-sc2_test_time)>0);
+    if ((int32_t)(first_attack_due-1u-sc2_test_time)>0) sc2_retail_effect_step(first_attack_due-1u);
+    float const primary_damage=primary_before-primary->unit.vitals[0].value-primary->unit.vitals[2].value;
+    float const secondary_damage=secondary_before-secondary->unit.vitals[0].value-secondary->unit.vitals[2].value;
+    float const midpoint_damage=midpoint_before-midpoint->unit.vitals[0].value-midpoint->unit.vitals[2].value;
+    float const ally_damage=ally_before-ally->unit.vitals[0].value-ally->unit.vitals[2].value;
+    float const low_damage=low_before-low->unit.vitals[0].value-low->unit.vitals[2].value;
+    T_EQ(source->order.kind,SC2_ORDER_ATTACK); T_EQ(source->order.target,2u);
+    T_EQ(source->order.next_attack,first_attack_due); T_EQ(source->order.revision,attack_revision);
+    bool const identities_match=primary->combat_identity==primary_identity &&
+        secondary->combat_identity==secondary_identity && midpoint->combat_identity==midpoint_identity &&
+        ally->combat_identity==ally_identity && low->combat_identity==low_identity;
+    T_ASSERT(identities_match);
+    T_FEQ(low_damage,0.0f,0.001f);
+    SC2_CommandButton(&sc2_edicts[0],"stop,Stop"); SC2_RunFrame();
+    float const expected_damage=!strcmp(profile,"liberty") ? 15.0f : 20.0f;
+    T_FEQ(primary_damage,expected_damage,0.001f); T_FEQ(secondary_damage,expected_damage,0.001f);
+    T_FEQ(midpoint_damage,expected_damage,0.001f); T_FEQ(ally_damage,0.0f,0.001f);
+    uint32_t const area_hits=(secondary_damage>0.0f)+(midpoint_damage>0.0f);
+    if (primary_damage==expected_damage && secondary_damage==expected_damage && identities_match &&
+        midpoint_damage==expected_damage && ally_damage==0.0f && low_damage==0.0f) {
+        char evidence[256];
+        snprintf(evidence,sizeof(evidence),
+            "accepted=1;damage=%.3f;target=Marine;area_hits=%u;secondary_damage=%.3f;midpoint_damage=%.3f;ally_damage=%.3f;low_damage=%.3f;first_attack_ms=%u;identities_match=%u;terrain_source=ZChar01_CLIF;high_level=%d;low_level=%d",
+            primary_damage,area_hits,secondary_damage,midpoint_damage,ally_damage,low_damage,
+            first_attack_due-attack_started,identities_match ? 1u : 0u,sample_high,sample_low);
+        cstring_t outcome="area_damage";
+        cstring_t expected=sc2_retail_acceptance_expected(profile,"Zerg",unit,"0",weapon);
+        T_ASSERT(expected!=NULL); T_STREQ(expected,outcome);
+        T_ASSERT(sc2_retail_acceptance_write(profile,"Zerg",unit,"0",weapon,outcome,evidence));
+    }
+lurker_cleanup:
+    sc2_unit_action_end_frame_world(&saved);
+    SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
+    map->t3SyncCliffLevel=original;
+    gi.MemFree(grid);
+}
+
+TEST(sc2_retail_combat_739, civilian_script_behavior_enables_three_molotov_profiles) {
     sc2UnitActionFrameSaved_t saved;
     SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
     sc2_unit_action_begin_frame_world(&saved,7);
@@ -720,7 +1085,7 @@ TEST(sc2_retail_weapons, civilian_script_behavior_enables_three_molotov_profiles
     SC2_CombatReset(); SC2_TechTreeReset(); SC2_TechTreeBindCatalog();
 }
 
-TEST(sc2_retail_weapons, baneling_behavior_ability_commands_toggle_authored_weapons) {
+TEST(sc2_retail_combat_739, baneling_behavior_ability_commands_toggle_authored_weapons) {
     sc2UnitActionFrameSaved_t saved;
     SC2_TechTreeReset(); SC2_TechTreeBindCatalog(); SC2_CombatReset();
     sc2_unit_action_begin_frame_world(&saved,4);
@@ -763,7 +1128,7 @@ TEST(sc2_retail_weapons, baneling_behavior_ability_commands_toggle_authored_weap
     SC2_CombatReset(); SC2_TechTreeReset(); SC2_TechTreeBindCatalog();
 }
 
-TEST(sc2_retail_weapons, authored_gate_matrix_has_ten_independent_positive_rows) {
+TEST(sc2_retail_combat_739, authored_gate_matrix_has_ten_independent_positive_rows) {
     cstring_t path=getenv("SC2_RETAIL_GATE_REPORT_PATH");
     T_ASSERT(path && *path);
     if (!path || !*path) return;
@@ -801,4 +1166,18 @@ TEST(sc2_retail_weapons, authored_gate_matrix_has_ten_independent_positive_rows)
     fclose(in);
     T_EQ(rows,10u);
     for (uint32_t i=0;i<sizeof(expected)/sizeof(expected[0]);i++) T_ASSERT(expected[i].seen);
+}
+
+/* Preserve the original strict-suite gate checks while reusing the same test bodies in #739. */
+TEST(sc2_retail_weapons, upgrade_gate_activation_does_not_leak_between_fresh_probes) {
+    sc2_retail_combat_739_upgrade_gate_activation_does_not_leak_between_fresh_probes_fn();
+}
+TEST(sc2_retail_weapons, civilian_script_behavior_enables_three_molotov_profiles) {
+    sc2_retail_combat_739_civilian_script_behavior_enables_three_molotov_profiles_fn();
+}
+TEST(sc2_retail_weapons, baneling_behavior_ability_commands_toggle_authored_weapons) {
+    sc2_retail_combat_739_baneling_behavior_ability_commands_toggle_authored_weapons_fn();
+}
+TEST(sc2_retail_weapons, authored_gate_matrix_has_ten_independent_positive_rows) {
+    sc2_retail_combat_739_authored_gate_matrix_has_ten_independent_positive_rows_fn();
 }

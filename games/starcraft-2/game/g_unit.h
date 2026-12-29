@@ -25,6 +25,7 @@ static void SC2_UnitInitLinks(sc2UnitState_t *u) {
 static void SC2_UnitInit(edict_t *ent,sc2MapObject_t const *object) {
     sc2UnitState_t *u=&ent->unit;
     *u=(sc2UnitState_t){.initialized=true,.map_id=object->id,.states=1u<<SC2_UNIT_SELECTABLE};
+    ent->attached_to=0; ent->attached_owner_identity=0;
     snprintf(u->type,sizeof(u->type),"%s",object->name);
     u->target_flags=SC2_MapUnitTargetFlags(u->type);
     for (int i=0;i<3;i++) {
@@ -33,10 +34,12 @@ static void SC2_UnitInit(edict_t *ent,sc2MapObject_t const *object) {
     }
     u->speed=object->unit_properties[20]; u->height=object->unit_properties[19];
     u->radius=object->radius; u->resources=object->resources;
+    (void)SC2_MapUnitDefense(u->type,&u->armor,&u->shield_armor);
     u->supplies_used=object->unit_properties[12]; u->supplies_made=object->unit_properties[13];
     memcpy(u->normal,object->unit_properties,sizeof(u->normal));
     for (int p=0;p<24;p++) u->normal[p]=SC2_UnitProperty(u,p);
     SC2_UnitInitLinks(u);
+    (void)SC2_CombatAssignIdentity(ent);
     ent->move.speed=u->speed;
     ent->order.turreted=false;
     for (int i=0;i<u->weapon_n;i++) if (*u->weapons[i].turret) ent->order.turreted=true;
@@ -84,6 +87,7 @@ void SC2_UnitRemove(void *ptr) {
                 ent->s.number,ent->economy.player);
     sc2_level.selection_dirty|=ent->selected;
     gi.UnlinkEntity(ent); ent->inuse=false; ent->selected=0; ent->combat_identity=0;
+    ent->attached_to=0; ent->attached_owner_identity=0;
     memset(&ent->move,0,sizeof(ent->move));
     memset(&ent->unit,0,sizeof(ent->unit));
 }

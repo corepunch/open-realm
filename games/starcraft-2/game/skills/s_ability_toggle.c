@@ -46,6 +46,13 @@ bool SC2_AbilityToggleCommandEnabled(edict_t const *unit,cstring_t ability_id,cs
     if (!unit || !SC2_UnitAlive(&unit->unit) || !SC2_AbilityToggleCommandSupported(unit,ability_id,command)) return false;
     sc2AbilityBehavior_t behavior={0};
     if (!SC2_MapAbilityBehavior(ability_id,&behavior)) return false;
+    bool const turning_on=!strcmp(command,"On");
+    char (*requirements)[64]=turning_on ? behavior.on_requirements : behavior.off_requirements;
+    uint32_t requirement_count=turning_on ? behavior.on_requirement_count : behavior.off_requirement_count;
+    for (uint32_t i=0;i<requirement_count;i++)
+        if (!SC2_TechTreeRequirementAllowsForProducer(unit,requirements[i],SC2_TECH_REQ_USE)) return false;
+    if (turning_on && behavior.energy_cost_present &&
+        SC2_UnitProperty(&unit->unit,4)+0.0001f<behavior.energy_cost) return false;
     bool any_active=false,all_active=true;
     for (uint32_t i=0;i<behavior.behavior_count;i++) {
         bool const active=sc2_ability_behavior_active(unit,behavior.behaviors[i]);
@@ -61,6 +68,9 @@ bool SC2_AbilityToggleCommand(edict_t *unit,cstring_t ability_id,cstring_t comma
     sc2AbilityBehavior_t behavior={0};
     if (!SC2_MapAbilityBehavior(ability_id,&behavior)) return false;
     bool const enabled=!strcmp(command,"On");
+    float const energy_before=SC2_UnitProperty(&unit->unit,4);
+    if (enabled && behavior.energy_cost_present &&
+        !SC2_UnitSetProperty(&unit->unit,4,energy_before-behavior.energy_cost)) return false;
     int32_t before[8]={0};
     for (uint32_t i=0;i<behavior.behavior_count;i++) before[i]=sc2_ability_behavior_count(unit,behavior.behaviors[i]);
     for (uint32_t i=0;i<behavior.behavior_count;i++) {
@@ -75,6 +85,7 @@ bool SC2_AbilityToggleCommand(edict_t *unit,cstring_t ability_id,cstring_t comma
                 while (sc2_ability_behavior_count(unit,behavior.behaviors[rollback])>before[rollback])
                     if (!SC2_CombatBehaviorSet(unit,behavior.behaviors[rollback],false)) break;
             }
+            if (enabled && behavior.energy_cost_present) SC2_UnitSetProperty(&unit->unit,4,energy_before);
             return false;
         }
     }
@@ -83,5 +94,7 @@ bool SC2_AbilityToggleCommand(edict_t *unit,cstring_t ability_id,cstring_t comma
         bool const active=sc2_ability_behavior_active(unit,behavior.behaviors[i]);
         any_active|=active; all_active&=active;
     }
-    return enabled ? all_active : !any_active;
+    bool const changed=enabled ? all_active : !any_active;
+    if (!changed && enabled && behavior.energy_cost_present) SC2_UnitSetProperty(&unit->unit,4,energy_before);
+    return changed;
 }

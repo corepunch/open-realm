@@ -55,6 +55,7 @@ static void sc2_resolve_ability_defaults(sc2CatalogAbility_t const *ability,sc2C
     if (ability->fields&SC2_ABIL_MORPH_UNIT) snprintf(out->morph_unit_id,sizeof(out->morph_unit_id),"%s",ability->morph_unit_id);
     if (ability->fields&SC2_ABIL_ACTIVITY) snprintf(out->activity,sizeof(out->activity),"%s",ability->activity);
     if (ability->fields&SC2_ABIL_QUEUE_SIZE) out->queue_capacity=ability->queue_capacity;
+    if (ability->fields&SC2_ABIL_ENERGY_COST) { out->energy_cost=ability->energy_cost; out->energy_cost_present=ability->energy_cost_present; }
     out->fields|=ability->fields;
 }
 static sc2TechActionKind_t sc2_tech_action_kind(cstring_t class_name) {
