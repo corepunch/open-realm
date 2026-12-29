@@ -272,6 +272,7 @@ TEST(sc2_unit_actions, retail_three_race_weapons_damage_through_frame_scheduler)
     T_ASSERT(effects!=NULL);
     if (!effects) return;
     sc2_unit_action_begin_frame_world(&saved, 3);
+    SC2_CombatReset();
     for (uint32_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
         edict_t *attacker = &sc2_edicts[1], *target = &sc2_edicts[2];
         T_ASSERT(sc2_unit_action_init_catalog_unit(attacker, cases[i].unit, 1, 1, (vec2_t){10, 10}));
@@ -281,16 +282,18 @@ TEST(sc2_unit_actions, retail_three_race_weapons_damage_through_frame_scheduler)
         T_ASSERT(attacker->unit.weapon_n > 0);
         sc2WeaponPresentation_t weapon;
         bool const resolved=SC2_MapWeaponPresentation(attacker->unit.weapons[0].link, &weapon);
+        sc2WeaponCombatView_t graph={0};
+        bool const graph_resolved=SC2_MapWeaponCombat(attacker->unit.weapons[0].link,&graph);
         T_EQ(weapon.effect_count>0,resolved);
         T_ASSERT(weapon.effect[0]!=0);
-        T_ASSERT(resolved);
+        T_ASSERT(resolved && graph_resolved && graph.effect_count>0);
         T_ASSERT(weapon.damage>0);
         float const before = target->unit.vitals[0].value + target->unit.vitals[2].value;
         bool const accepted=SC2_CommandTarget(&sc2_edicts[0], 2);
         T_ASSERT(accepted);
         T_EQ(attacker->order.target, 2u);
         SC2_RunFrame();
-        float const after = target->unit.vitals[0].value + target->unit.vitals[2].value;
+        float after = target->unit.vitals[0].value + target->unit.vitals[2].value;
         T_ASSERT(after<before);
         fprintf(effects,"attack\t%s\t%s\t%s\t%s\t%s\t%s;range=%.3f;damage=%.3f\t%.3f\t%.3f\n",
                 cases[i].race,cases[i].unit,attacker->unit.weapons[0].link,
@@ -300,6 +303,150 @@ TEST(sc2_unit_actions, retail_three_race_weapons_damage_through_frame_scheduler)
     }
     sc2_unit_action_end_frame_world(&saved);
     fclose(effects);
+}
+
+TEST(sc2_unit_actions, zealot_persistent_blades_follow_authored_periods) {
+    sc2UnitActionFrameSaved_t saved;
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"Zealot",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Marine",2,2,(vec2_t){10.05f,10}));
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(attacker->unit.weapon_n>0);
+    T_ASSERT(SC2_MapWeaponCombat(attacker->unit.weapons[0].link,&combat));
+    bool found_persistent=false,found_periodic=false,found_zero=false,found_late=false;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_PERSISTENT) {
+        sc2CombatEffect_t const *persistent=&combat.effects[i];
+        found_persistent=persistent->channeled && persistent->period_count==2;
+        for (uint32_t j=0;j<persistent->link_count;j++) found_periodic|=persistent->links[j].role==SC2_COMBAT_LINK_PERIODIC;
+        found_zero=persistent->periods_count>=2 && fabsf(persistent->periods[0]-0.0f)<0.001f;
+        found_late=persistent->periods_count>=2 && fabsf(persistent->periods[1]-0.28f)<0.001f;
+    }
+    T_ASSERT(found_persistent && found_periodic && found_zero && found_late);
+    float health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    T_FEQ(health,45.0f,0.001f);
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
+    SC2_RunFrame(); /* Fire the persistent effect. */
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,37.0f,0.001f);
+    sc2_test_time=379; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,37.0f,0.001f);
+    sc2_test_time=380; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,29.0f,0.001f);
+    sc2_test_time=700; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,29.0f,0.001f);
+    SC2_CombatReset();
+    sc2_unit_action_end_frame_world(&saved);
+}
+
+TEST(sc2_unit_actions, zealot_channel_stops_periodic_blade_damage) {
+    sc2UnitActionFrameSaved_t saved;
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"Zealot",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Marine",2,2,(vec2_t){10.05f,10}));
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
+    SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,37.0f,0.001f);
+    attacker->order.kind=SC2_ORDER_STOP;
+    attacker->order.target=0;
+    sc2_test_time=380; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,37.0f,0.001f);
+    SC2_CombatReset();
+    sc2_unit_action_end_frame_world(&saved);
+}
+
+TEST(sc2_unit_actions, photon_cannon_missile_uses_real_travel_time_at_two_ranges) {
+    static struct { cstring_t attacker,weapon,target; float distances[2]; } const cases[]={
+        {"PhotonCannon","PhotonCannon","Wraith",{2.0f,6.0f}},
+    };
+    sc2UnitActionFrameSaved_t saved;
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    for (uint32_t c=0;c<sizeof(cases)/sizeof(cases[0]);c++) for (uint32_t d=0;d<2;d++) {
+        SC2_CombatReset();
+        edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+        T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,cases[c].attacker,1,1,(vec2_t){10,10}));
+        T_ASSERT(sc2_unit_action_init_catalog_unit(target,cases[c].target,2,2,(vec2_t){10+cases[c].distances[d],10}));
+        sc2WeaponCombatView_t combat={0};
+        uint32_t slot=attacker->unit.weapon_n;
+        for (uint32_t i=0;i<attacker->unit.weapon_n;i++) if (!strcmp(attacker->unit.weapons[i].link,cases[c].weapon)) slot=i;
+        T_ASSERT(slot<attacker->unit.weapon_n);
+        if (slot>=attacker->unit.weapon_n) continue;
+        for (uint32_t i=0;i<attacker->unit.weapon_n;i++) attacker->unit.weapons[i].disabled=i!=slot;
+        bool const graph_resolved=SC2_MapWeaponCombat(cases[c].weapon,&combat);
+        T_ASSERT(graph_resolved);
+        if (!graph_resolved) continue;
+        float speed=0.0f;
+        for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_LAUNCH_MISSILE)
+            speed=MAX(speed,combat.effects[i].speed);
+        T_ASSERT(speed>0.0f);
+        T_ASSERT(SC2_WeaponCanTarget(attacker,target,&combat));
+        float const before=target->unit.vitals[0].value+target->unit.vitals[2].value;
+        T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
+        uint32_t const launched_at=sc2_test_time;
+        SC2_RunFrame();
+        T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,before,0.001f);
+        uint32_t const travel=(uint32_t)(Vector2_distance(&attacker->s.origin2,&target->s.origin2)/speed*1000.0f);
+        T_ASSERT(travel>1u);
+        sc2_test_time=launched_at+travel-1u; SC2_RunFrame();
+        T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,before,0.001f);
+        sc2_test_time=launched_at+travel; SC2_RunFrame();
+        T_ASSERT(target->unit.vitals[0].value+target->unit.vitals[2].value<before);
+    }
+    SC2_CombatReset();
+    edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"PhotonCannon",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Wraith",2,2,(vec2_t){12,10}));
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("PhotonCannon",&combat));
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
+    uint32_t const launched_at=sc2_test_time;
+    SC2_RunFrame();
+    float speed=0.0f;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_LAUNCH_MISSILE)
+        speed=MAX(speed,combat.effects[i].speed);
+    uint32_t const travel=(uint32_t)(Vector2_distance(&attacker->s.origin2,&target->s.origin2)/speed*1000.0f);
+    T_ASSERT(travel>1u);
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Wraith",2,2,(vec2_t){12,10})); /* Reuse slot while missile is in flight. */
+    float const replacement_health=target->unit.vitals[0].value+target->unit.vitals[2].value;
+    sc2_test_time=launched_at+travel; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value+target->unit.vitals[2].value,replacement_health,0.001f);
+    SC2_CombatReset();
+    sc2_unit_action_end_frame_world(&saved);
+}
+
+TEST(sc2_unit_actions, thor_hammer_uses_two_authored_period_entries) {
+    sc2UnitActionFrameSaved_t saved;
+    sc2_unit_action_begin_frame_world(&saved,3);
+    SC2_CombatReset();
+    edict_t *attacker=&sc2_edicts[1],*target=&sc2_edicts[2];
+    T_ASSERT(sc2_unit_action_init_catalog_unit(attacker,"Thor",1,1,(vec2_t){10,10}));
+    T_ASSERT(sc2_unit_action_init_catalog_unit(target,"Marine",2,2,(vec2_t){10.05f,10}));
+    target->unit.vitals[0].max_value=100.0f; target->unit.vitals[0].value=100.0f; SC2_UpdateUnit(target);
+    sc2WeaponCombatView_t combat={0};
+    uint32_t slot=attacker->unit.weapon_n;
+    for (uint32_t i=0;i<attacker->unit.weapon_n;i++) if (!strcmp(attacker->unit.weapons[i].link,"ThorsHammer")) slot=i;
+    T_ASSERT(slot<attacker->unit.weapon_n);
+    if (slot>=attacker->unit.weapon_n) { sc2_unit_action_end_frame_world(&saved); return; }
+    for (uint32_t i=0;i<attacker->unit.weapon_n;i++) attacker->unit.weapons[i].disabled=i!=slot;
+    T_ASSERT(SC2_MapWeaponCombat("ThorsHammer",&combat));
+    bool period_valid=false;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_PERSISTENT &&
+        combat.effects[i].period_count==2 && combat.effects[i].periods_count>=2 &&
+        fabsf(combat.effects[i].periods[0])<0.001f && fabsf(combat.effects[i].periods[1]-0.375f)<0.001f)
+        period_valid=true;
+    T_ASSERT(period_valid);
+    T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
+    SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value,70.0f,0.001f);
+    sc2_test_time=474; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value,70.0f,0.001f);
+    sc2_test_time=475; SC2_RunFrame();
+    T_FEQ(target->unit.vitals[0].value,40.0f,0.001f);
+    SC2_CombatReset();
+    sc2_unit_action_end_frame_world(&saved);
 }
 
 TEST(sc2_unit_actions, retail_worker_transport_command_gates_match_dispatch) {

@@ -145,9 +145,11 @@ TEST(sc2_tech_tree_retail, structure_card_dispatch_audit) {
     sc2_clients[0]=old_client; memcpy(sc2_edicts,old_edicts,sizeof(old_edicts));
 }
 
-static uint32_t sc2_tech_tree_test_time(void) { return 1000; }
+static uint32_t sc2_tech_tree_test_clock=1000;
+static uint32_t sc2_tech_tree_test_time(void) { return sc2_tech_tree_test_clock; }
 static void sc2_tech_tree_test_link(edict_t *ent) { (void)ent; }
 TEST(sc2_tech_tree_retail, defensive_turret_fires) {
+    uint32_t const old_clock=sc2_tech_tree_test_clock;
     struct game_import old_gi=gi; struct game_export old_globals=globals;
     sc2Level_t old_level=sc2_level; edict_t old_edicts[3]={sc2_edicts[0],sc2_edicts[1],sc2_edicts[2]};
     struct client_s old_client=sc2_clients[0];
@@ -156,18 +158,30 @@ TEST(sc2_tech_tree_retail, defensive_turret_fires) {
     T_ASSERT(SC2_MapResolveUnit("Marine",&target_object));
     globals.edicts=sc2_edicts; globals.max_clients=1; globals.num_edicts=3;
     sc2_edicts[0]=(edict_t){.inuse=true,.client=&sc2_clients[0]}; sc2_clients[0].ps.number=1;
-    sc2_edicts[1]=(edict_t){.inuse=true,.selected=1u<<1,.s={.number=1,.player=1,.origin={0,0,0}}};
-    sc2_edicts[2]=(edict_t){.inuse=true,.s={.number=2,.player=2,.origin={1,0,0}}};
+    sc2_edicts[1]=(edict_t){.inuse=true,.selected=1u<<1,.s={.number=1,.player=1,.origin2={0,0}}};
+    sc2_edicts[2]=(edict_t){.inuse=true,.s={.number=2,.player=2,.origin2={1,0}}};
     SC2_UnitInit(&sc2_edicts[1],&turret); SC2_UnitInit(&sc2_edicts[2],&target_object);
+    SC2_CombatReset();
     gi.GetTime=sc2_tech_tree_test_time; gi.LinkEntity=sc2_tech_tree_test_link;
     T_ASSERT(SC2_CommandEnabled(&sc2_edicts[1],"attack,Execute",NULL));
     SC2_ClientCommand(&sc2_edicts[0],2,(cstring_t[]){"button","attack,Execute"});
     T_EQ(sc2_clients[0].pending_order,SC2_ORDER_ATTACK);
     T_ASSERT(SC2_CommandTarget(&sc2_edicts[0],2));
     T_EQ(sc2_edicts[1].order.kind,SC2_ORDER_ATTACK);
+    sc2WeaponCombatView_t combat={0};
+    T_ASSERT(SC2_MapWeaponCombat("PhotonCannon",&combat));
+    float speed=0.0f;
+    for (uint32_t i=0;i<combat.effect_count;i++) if (combat.effects[i].kind==SC2_COMBAT_LAUNCH_MISSILE)
+        speed=MAX(speed,combat.effects[i].speed);
+    T_FEQ(speed,18.0f,0.001f);
     float before=sc2_edicts[2].unit.vitals[0].value;
     SC2_RunOrders(&sc2_edicts[1]);
-    T_ASSERT(sc2_edicts[2].unit.vitals[0].value<before);
-    fprintf(stderr,"sc2_tech_tree: PhotonCannon attack reduced Marine life %.2f -> %.2f\n",before,sc2_edicts[2].unit.vitals[0].value);
+    T_FEQ(sc2_edicts[2].unit.vitals[0].value,before,0.001f);
+    sc2_tech_tree_test_clock=1054; SC2_RunFrame();
+    T_FEQ(sc2_edicts[2].unit.vitals[0].value,before,0.001f);
+    sc2_tech_tree_test_clock=1055; SC2_RunFrame();
+    T_FEQ(sc2_edicts[2].unit.vitals[0].value,25.0f,0.001f);
+    fprintf(stderr,"sc2_tech_tree: PhotonCannon speed %.1f impact 1000+55ms reduced Marine life %.2f -> %.2f\n",speed,before,sc2_edicts[2].unit.vitals[0].value);
+    SC2_CombatReset(); sc2_tech_tree_test_clock=old_clock;
     sc2_level=old_level; globals=old_globals; gi=old_gi; sc2_clients[0]=old_client; memcpy(sc2_edicts,old_edicts,sizeof(old_edicts));
 }

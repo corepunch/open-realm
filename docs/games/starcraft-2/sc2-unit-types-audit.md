@@ -162,12 +162,12 @@ The engine's SC2 simulation provides a baseline of:
 | **Autocast** | Queen (Transfuse), Medivac (Heal), etc. | No autocast framework |
 | **Timed life** | MULE, Broodlings, Interceptors, summons | No timed-life expiry |
 | **Death model swap** | All units | No death model/ragdoll; death plays "Death" animation |
-| **Projectile effects** | Ranged units | Damage is instant; no projectile travel |
+| **Projectile effects** | Ranged units | LaunchMissile impact links apply damage after distance/speed scheduler delay. Projectile visuals, homing and collision are not simulated |
 | **Shield armor upgrades** | Units affected by upgrade levels | Per-unit `ShieldArmor` is resolved and applied; upgrade-driven armor changes are not modeled |
 | **Weapon target type filter** | Siege Tank (ground-only), Voidray (air+ground separate), Colossus (ground-only) | `CWeapon.TargetFilters` not evaluated; all weapons fire at any valid target |
 | **Height advantage** | Ground vs. high ground | No line-of-sight / terrain elevation miss chance |
 | **Creep** | Zerg units on creep | No creep placement/movement-bonus system |
-| **Multiple weapon dispatch** | Thor (anti-air vs. anti-ground), Corruptor, Carrier | Units with multiple weapons always use the first enabled weapon regardless of target type |
+| **Multiple weapon dispatch** | Thor (anti-air vs. anti-ground), Corruptor, Carrier | Enabled weapon slots are checked against selected target filters. The retail slot sweep verifies every authored slot through `SC2_RunFrame` |
 
 ## Building Commands and Tech-Tree Coverage
 
@@ -177,7 +177,7 @@ The runtime report is `building-runtime.csv`. Per-building statuses distinguish 
 
 The 98310 inventory resolved and presented all 135 structures. Its catalog report records 595 card slots, 563 commands, 550 registered ability links, 18 structures without cards, and one structure with cards but no `AbilCmd`. These catalog-presentation counts are separate from the selected production/action effects listed below. A visible card alone does not prove that its command is enabled or produces an effect.
 
-The attempted PhotonCannon defensive shot remains blocked: the catalog weapon references unresolved effect `PhotonCannonLM`, and the target Marine's life did not change. The retail action run confirms movement for Marine, Zealot and Zergling. Marine damage is 45→39 and Zergling damage is 45→40; Zealot's accepted attack has no effect because `PsiBladesBurst` resolves to no supported damage.
+Focused timing tests record Zealot hits at 0 ms and 280 ms, reducing vitality from 45 to 37 and then 29. They also verify 20 damage from a Photon Cannon impact. Further combat follow-up is tracked in [issue 735](https://github.com/corepunch/open-realm/issues/735). The all-slot production sweep below records each weapon slot and failure category.
 
 The retail unlock probe records three real command sequences in `build/reports/sc2-retail-98310/production/unlock-sequences.csv`: SCV `TerranBuild,Build4` (Barracks) with a Supply Depot prerequisite, Gateway `GatewayTrain,Train2` (Stalker) with a Cybernetics Core, and Larva `LarvaTrain,Train2` (Zergling) with a Spawning Pool. Each sequence checks the absent prerequisite, a prerequisite scenario-spawned for the other player, and a prerequisite for the producer's player. The first two states are rejected. The own-player prerequisite enables and dispatches the action. These unlock rows use scenario-spawned complete buildings as test inputs. A separate production test builds and completes a Supply Depot and Barracks before training a Marine.
 
@@ -202,7 +202,9 @@ The catalog-driven design means the engine does not need per-unit-type code to s
 2. The `CActorUnit` → `CModel` chain resolves to a valid `.m3` file
 3. The `.m3` file is present in the SC2 data installation
 
-These data provide model and command-card inputs, but they do not guarantee rendering or behavior. The retail audit has 9 resolved unit IDs with missing M3 files; movement and combat remain limited to the engine-supported subset.
+These data provide model and command-card inputs, but they do not guarantee rendering or behavior. The retail audit has 9 resolved unit IDs with missing M3 files. `make test-sc2-retail-weapons SC2_ROSTER_DATA=/path/to/StarCraft2` unions and deduplicates the Liberty 5-layer 281 unit/hero and 135 structure inventories into 416 candidate types, then checks each configured inherited weapon slot through the production attack order and frame scheduler. The `combat/weapons.tsv` report records isolated slot, turret, effect root, actual target and air/ground domain, dispatch and observed damage. The `combat/summary.tsv` report records source and race counts.
+
+For the supplied retail 5.0.17.98310 export, the 170-slot run observed damage on 116 slots, with Terran 64/92, Protoss 21/29, and Zerg 31/49. The other 54 include 43 unresolved catalog/effect graphs, 9 attack dispatch rejections, and 2 accepted fires with no damage. Delayed graphs advance in 100 ms scheduler ticks until damage or a 30 second bound. This covers sequential persistent and missile delays, including Leviathan's six persistent periods followed by missile impact. Each candidate is enabled for isolation while sibling slots are disabled. The map weapon API does not expose a pre-disabled catalog state. The target exits nonzero while any slot remains unobserved. The campaign overlay can add validators unavailable to the multiplayer interpreter, including validators on `CrucioShockCannon`. Those rows remain explicit unresolved results.
 
 ### What Would Need Per-Unit Code
 
@@ -212,7 +214,7 @@ Mechanics that go beyond the catalog's static data require simulation code:
 - **Burrow**: Need a hidden/underground state with distinct movement rules and detection interaction
 - **Cargo**: Need a container with capacity, embarking/disembarking, and passenger entity management
 - **CAbil execution**: Selected CAbilTrain, CAbilBuild, CAbilMorph, CAbilResearch, and CAbilHarvest paths are implemented. CAbilEffectTarget and other families need their own execution logic.
-- **CEffect chains**: The engine supports a bounded weapon damage subset, including hull armor and shields. Full catalog-driven damage, healing, spawning, and persistent-effect chain evaluation remains missing.
+- **CEffect chains.** The engine runs bounded reachable Set, Damage, repeated Persistent period links, and LaunchMissile impact links. Channel cancellation follows source stop, move, retarget, or death. ExpireDelay, projectile presentation, homing, collision, other effect kinds, and full catalog-driven healing and spawning remain missing. Persistent catch-up is bounded to 64 overdue ticks per frame. Missiles require an impact link and positive authored or ammo-mover speed.
 
 ## Recommendations
 

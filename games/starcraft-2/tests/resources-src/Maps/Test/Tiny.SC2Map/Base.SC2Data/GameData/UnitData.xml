@@ -36,4 +36,5 @@
     <CUnit id="TurretOverride" parent="SiegeTankSieged"><WeaponArray index="0" Turret="OtherTurret"/></CUnit>
     <CUnit id="TurretCleared" parent="TurretOverride"><WeaponArray index="0" Turret=""/></CUnit>
     <CUnit id="WeaponRemoved" parent="SiegeTankSieged"><WeaponArray index="0" removed="1"/></CUnit>
+    <CUnit id="RuntimeAmmo"><Mover value="RuntimeMover"/></CUnit>
 </Catalog>

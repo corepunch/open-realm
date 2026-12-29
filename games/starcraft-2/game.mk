@@ -162,6 +162,17 @@ sc2-retail-roster-manifest: $(BIN_DIR)/mpqtool$(EXE_EXT)
 test-sc2-retail-unit-audit: $(SC2_TEST_BINARY) sc2-retail-roster-manifest install-share
 	SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_RETAIL_MODEL_PATH_MANIFEST="$(abspath $(SC2_RETAIL_MODEL_PATH_MANIFEST))" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_roster_audit.*'
 
+SC2_COMBAT_REPORT_DIR ?= build/reports/sc2-retail-98310/combat
+.PHONY: test-sc2-retail-weapons
+test-sc2-retail-weapons: $(SC2_TEST_BINARY) $(BIN_DIR)/mpqtool$(EXE_EXT) sc2-retail-roster-manifest install-share
+	@mkdir -p "$(SC2_COMBAT_REPORT_DIR)"
+	@set -e; \
+	catalog_tmp=$$(mktemp -d "$(abspath $(SC2_COMBAT_REPORT_DIR))/catalog.XXXXXX"); \
+	catalog_dir="$$catalog_tmp/output"; \
+	trap 'rm -r "$$catalog_tmp"' EXIT HUP INT TERM; \
+	python3 -B tools/sc2_tech_tree_audit.py -data "$(SC2_ROSTER_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" --liberty-only --out-dir "$$catalog_dir"; \
+	SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_RETAIL_BUILDING_MANIFEST="$$catalog_dir/liberty-engine-building-roster.txt" SC2_RETAIL_WEAPON_REPORT_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/weapons.tsv)" SC2_RETAIL_WEAPON_SUMMARY_PATH="$(abspath $(SC2_COMBAT_REPORT_DIR)/summary.tsv)" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_weapons.*'
+
 # Optional real campaign MapInit coverage; requires retail Galaxy libraries and TRaynor01.
 SC2_CAMPAIGN_DATA ?= data/StarCraft2
 .PHONY: test-sc2-campaign

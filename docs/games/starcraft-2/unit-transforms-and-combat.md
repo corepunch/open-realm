@@ -80,18 +80,24 @@ Effect token expands to the concrete weapon id after inheritance, allowing a
 child Effect to replace it. Unknown weapon ids, missing parents, cycles, and
 malformed tokens fail without retaining partial fallback data.
 
-An accepted Attack order does not prove a weapon effect ran. Current combat
-execution has no timed `CEffectCreatePersistent` or projectile
-`CEffectLaunchMissile` handler, so those graphs remain explicit unresolved
-effects and leave target vitals unchanged; the catalog audit records command
-acceptance and observed damage separately.
+An accepted Attack order does not prove a weapon effect ran. The game resolves
+bounded reachable `CEffectSet`, `CEffectDamage`, `CEffectCreatePersistent`, and
+`CEffectLaunchMissile` graphs from the catalog. Persistent initial links run on
+fire. Periodic arrays and `PeriodCount` schedule repeated links on the
+deterministic game clock. Channeled repeats cancel when the source dies, stops,
+moves, or changes target. The configured expiry delay is not enforced, and a
+frame catches up at most 64 overdue ticks. Missile launch links run on fire and
+impact links run after distance divided by authored speed. A resolved ammo
+mover's maximum speed supplies the speed when the effect omits it. Missing
+impact links or a missing positive speed/mover leave the graph unresolved. This
+does not render, home, or collide a projectile, or simulate full actor behavior.
 
-This is not a general SC2 effect interpreter: missiles, persistent effects,
-other validator families, attribute bonuses, shield absorption, cliff/fog
-visibility rules and full actor/turret behavior remain unimplemented. Turret yaw
-is instantaneous; pitch, multiple independent turrets and authored yaw-rate/idle
-policies are not simulated. Other morph and burrow command-card abilities still
-need ability-specific execution.
+This is not a general SC2 effect interpreter. Unsupported effect kinds and
+validator families, attribute bonuses, cliff/fog visibility rules and full
+actor/turret behavior remain unimplemented. Turret yaw is instantaneous. Pitch,
+multiple independent turrets and authored yaw-rate/idle policies are not
+simulated. Other morph and burrow command-card abilities still need
+ability-specific execution.
 
 ## Verification
 
@@ -120,18 +126,47 @@ make test-sc2-retail-unit-actions \
 
 The action matrix covers all 281 resolved retail unit/hero rows, recording
 ability registration, dispatcher support, UI gate, command issue, and effect
-status separately. The current retail run advances Marine, Zealot, and Zergling
-through `SC2_RunFrame`; Marine GuassRifle and Zergling Claws reduce target
-vitality. Zealot Attack is accepted, but `PsiBladesBurst` is an unsupported
-`CEffectCreatePersistent`, so it causes no damage and the optional target stays
-red. The SCV, Probe, and Drone Gather/Return paths now complete in the economy
+status separately. The optional weapon sweep unions and deduplicates all 281
+Liberty 5-layer unit/hero IDs with the 135 structure IDs into 416 candidate
+types. It enumerates every resolved inherited weapon slot, including turret
+assignments and alternate slots, then isolates one slot by disabling its
+siblings. Candidate targets come from the same three-race roster and pass the
+production `SC2_WeaponCanTarget` filters. The test issues the normal attack
+target command, advances `SC2_RunFrame` with a deterministic clock at a
+non-overlapping edge gap, and records graph, target type, dispatch, observed
+damage, and explicit failure reason in `combat/weapons.tsv`. `summary.tsv`
+contains the compact census and result counts by race.
+
+The building inventory uses the Liberty 5-layer campaign profile. That layer
+can add validators to multiplayer effects such as `CrucioShockCannon`. When the
+runtime does not support one of those validators, the affected slot remains an
+explicit unresolved result instead of borrowing the multiplayer effect graph.
+
+Against the supplied retail 5.0.17.98310 export, the latest report enumerates
+170 weapon slots across Terran 92, Protoss 29, and Zerg 49. It observes damage
+on 116 slots, with Terran 64/92, Protoss 21/29, and Zerg 31/49. The other 54
+include 43 unresolved catalog/effect graphs, 9 attack dispatch rejections, and
+2 accepted fires with no damage. Delayed graphs advance in 100 ms scheduler
+ticks until damage or a 30 second bound. This includes sequential persistent
+periods followed by missile travel, as in Leviathan's six-period attack. Each
+candidate is enabled for isolation while sibling slots are disabled. The map
+weapon API does not expose a pre-disabled catalog state. The target exits
+nonzero while any slot remains unresolved or unobserved.
+
+Focused timing tests record Zealot hits at 0 ms and 280 ms, reducing vitality
+from 45 to 37 and then 29. They also verify 20 damage from a Photon Cannon
+impact. Further combat follow-up is tracked in
+[issue 735](https://github.com/corepunch/open-realm/issues/735).
+
+```sh
+make test-sc2-retail-weapons SC2_ROSTER_DATA=/path/to/StarCraft2
+```
+
+The SCV, Probe, and Drone Gather/Return paths now complete in the economy
 integration tests. SCV repair and Warp Prism load/unload remain unimplemented.
 SiegeTank SiegeMode, WarpPrism PhasingMode, and Zergling-to-Baneling are tested
 through their authored actions. Other catalog-resolved direct transform tests
 do not claim that every authored form command or model asset works.
-The latest all-unit action sweep passed 2802/2805 assertions. Its three
-remaining failures are the unsupported Zealot `PsiBladesBurst` effect and its
-two damage/effect observations.
 The frame fixture disables collision queries, so it does not verify a mobile
 unit reaching melee range without overlapping another unit.
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CMoverMissile id="RuntimeMover" parent="MissingDefault">
+        <MotionPhases index="0"><Driver value="Guidance"/><MaxSpeed value="17"/></MotionPhases>
+    </CMoverMissile>
+</Catalog>

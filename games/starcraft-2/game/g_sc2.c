@@ -757,6 +757,7 @@ static void SC2_InitClients(void) {
 }
 
 static void SC2_Init(void) {
+    SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
     memset(sc2_edicts,  0, sizeof(sc2_edicts));
@@ -776,6 +777,7 @@ static void SC2_Init(void) {
 }
 
 static void SC2_Shutdown(void) {
+    SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
     if (sc2_level.vm) { galaxy_close(sc2_level.vm); sc2_level.vm = NULL; }
@@ -787,6 +789,7 @@ static void SC2_Shutdown(void) {
 static void SC2_SpawnEntities(void);
 
 static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
+    SC2_CombatReset();
     SC2_ProductionReset();
     SC2_HarvestReset();
     if (!CM_LoadMap(mapFilename, yield)) {
@@ -888,6 +891,7 @@ static void SC2_RunFrame(void) {
         sc2_edicts[i].s.event = EV_NONE;
         sc2_edicts[i].s.sound = 0;
     }
+    SC2_CombatTick();
     /* Tick Galaxy VM — runs pending coroutines (cutscene waits, camera pans). */
     if (sc2_level.vm && sc2_level.scriptsStarted)
         galaxy_tick(sc2_level.vm);
@@ -1260,6 +1264,7 @@ struct game_export *GetGameAPI(struct game_import *import) {
 #include "tests/t_harvest.h"
 #include "tests/t_production.h"
 #include "tests/t_unit_actions.h"
+#include "tests/t_retail_weapons.h"
 #include "tests/t_retail_economy_actions.h"
 #include "tests/t_retail_hud_card.h"
 #include "tests/t_campaign.h"

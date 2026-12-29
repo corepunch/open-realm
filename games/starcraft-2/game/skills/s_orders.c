@@ -279,29 +279,38 @@ void SC2_RunOrders(edict_t *unit) {
         SC2_UnitHidden(&unit->unit) || (unit->unit.states & (1u<<SC2_UNIT_PAUSED))) return;
     uint32_t kind=unit->order.kind;
     if (kind==SC2_ORDER_NONE || kind==SC2_ORDER_MOVE) return;
-    sc2WeaponPresentation_t weapon;
+    sc2WeaponPresentation_t weapon={0};
+    cstring_t weapon_link=NULL;
     bool armed=false;
-    for (uint32_t i=0;i<unit->unit.weapon_n;i++) {
-        if (unit->unit.weapons[i].disabled) continue;
-        if (SC2_MapWeaponPresentation(unit->unit.weapons[i].link,&weapon)) {
-            armed=true; unit->order.turreted=*unit->unit.weapons[i].turret!=0;
-            if (!unit->order.turreted) unit->s.hover_value=0;
-            break;
-        }
-    }
     edict_t *edicts=globals.edicts,*target=NULL;
-    if (armed && unit->order.target<globals.num_edicts && unit->order.target)
-        if (sc2_order_enemy(unit,&edicts[unit->order.target])) target=&edicts[unit->order.target];
-    if (armed && !target && SC2_CommandEnabled(unit,"attack,Execute",NULL)) {
-        float distance=weapon.range;
-        for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
-            if (!sc2_order_enemy(unit,&edicts[i])) continue;
-            float d=Vector2_distance(&unit->s.origin2,&edicts[i].s.origin2);
-            if (d<distance) { distance=d; target=&edicts[i]; }
+    edict_t *explicit_target=unit->order.target<globals.num_edicts && unit->order.target ? &edicts[unit->order.target] : NULL;
+    if (explicit_target && !sc2_order_enemy(unit,explicit_target)) explicit_target=NULL;
+    bool auto_target=!explicit_target && SC2_CommandEnabled(unit,"attack,Execute",NULL);
+    float best_score=INFINITY;
+    for (uint32_t w=0;w<unit->unit.weapon_n;w++) {
+        if (unit->unit.weapons[w].disabled) continue;
+        sc2WeaponCombatView_t combat;
+        if (!SC2_MapWeaponCombat(unit->unit.weapons[w].link,&combat)) continue;
+        uint32_t first=explicit_target ? explicit_target->s.number : globals.max_clients;
+        uint32_t last=explicit_target ? first+1 : (auto_target ? globals.num_edicts : first);
+        for (uint32_t i=first;i<last;i++) {
+            edict_t *candidate=explicit_target ? explicit_target : &edicts[i];
+            if (!sc2_order_enemy(unit,candidate) || !SC2_WeaponCanTarget(unit,candidate,&combat)) continue;
+            float distance=MAX(0.0f,Vector2_distance(&unit->s.origin2,&candidate->s.origin2)-unit->unit.radius-candidate->unit.radius);
+            if (auto_target && distance>combat.weapon.range) continue;
+            float score=distance<=combat.weapon.range ? distance : 1000.0f+distance-combat.weapon.range;
+            if (score<best_score) {
+                best_score=score; target=candidate; weapon=combat.weapon;
+                weapon_link=unit->unit.weapons[w].link; armed=true;
+                unit->order.turreted=*unit->unit.weapons[w].turret!=0;
+            }
         }
+        if (!explicit_target && !auto_target) break;
     }
+    if (!unit->order.turreted) unit->s.hover_value=0;
     if (target && armed) {
-        float distance=Vector2_distance(&unit->s.origin2,&target->s.origin2);
+        if (explicit_target) unit->order.target=target->s.number;
+        float distance=MAX(0.0f,Vector2_distance(&unit->s.origin2,&target->s.origin2)-unit->unit.radius-target->unit.radius);
         if (distance>weapon.range) {
             if (kind!=SC2_ORDER_HOLD && kind!=SC2_ORDER_STOP &&
                 (!unit->move.moving || Vector2_distance(&unit->move.target,&target->s.origin2)>0.5f)) SC2_OrderMove(unit,&target->s.origin2);
@@ -314,7 +323,7 @@ void SC2_RunOrders(edict_t *unit) {
             else unit->s.angle=face;
             SC2_SetUnitAnimation(unit,"Attack");
             unit->order.next_attack=gi.GetTime()+(uint32_t)(weapon.period*1000);
-            SC2_WeaponDamage(unit,target,&weapon);
+            SC2_WeaponFire(unit,target,weapon_link);
             if (target->inuse && SC2_UnitAlive(&target->unit) && !target->order.kind && SC2_CommandEnabled(target,"attack,Execute",NULL)) {
                 target->order.kind=SC2_ORDER_ATTACK; target->order.target=unit->s.number;
                 target->order.destination=unit->s.origin2;
