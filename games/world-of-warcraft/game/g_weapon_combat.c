@@ -72,7 +72,7 @@ bool Wow_Shoot(edict_t *player, edict_t *target) {
         weapon->subclass == 2 ? "AttackBow" : "AttackRifle", "ReadyBow", "Attack1H", NULL};
     Wow_SetEntityMoveFirstAnimation(player, &wow_shot_move, anim);
     wc->shot_ms = weapon->delay;
-    uint32_t damage = Wow_RollWeaponDamage(weapon->entry);
+    uint32_t damage = Wow_TalentWeaponDamage(player, Wow_RollWeaponDamage(weapon->entry), true);
     Wow_ApplyDamage(target, player, damage);
     if (!Wow_IsAttackTarget(player, target)) Wow_StopShooting(player);
     return true;

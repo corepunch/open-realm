@@ -223,8 +223,11 @@ void WowGo_SetDoodadTransform(wowDoodadDef_t const *def, entityState_t *state) {
     state->scale = def->scale / 1024.0f;
 }
 
+static unsigned wow_doodad_count;
+
 /* Spawn a game object with the exact authored MDDF transform. */
 static void WowGo_SpawnDoodad(wowDoodadDef_t const *def, cstring_t model_path) {
+    if (wow_doodad_count >= WOW_DOODAD_BUDGET) return;
     uint32_t display_id = WowGo_LookupDisplayId(model_path);
     if (!display_id || !WowGo_IsInteractive(display_id))
         return;
@@ -239,6 +242,7 @@ static void WowGo_SpawnDoodad(wowDoodadDef_t const *def, cstring_t model_path) {
     local->go_display_id = display_id;
     local->go_state = 0; /* GO_STATE_READY */
     local->go_interactive = true;
+    wow_doodad_count++;
 
     ent->s.model = G_RegisterModel(model_path);
     WowGo_SetDoodadTransform(def, &ent->s);
@@ -298,6 +302,7 @@ static void WowGo_SpawnFromTile(int tile_x, int tile_y) {
 
 void Wow_SpawnGameObjects(vec2_t const *origin) {
     uint32_t spawned_before = (uint32_t)globals.num_edicts;
+    wow_doodad_count = 0;
 
     /* Spawn from tiles near the player's spawn origin.
      * A typical view range covers ~4×4 tiles. */

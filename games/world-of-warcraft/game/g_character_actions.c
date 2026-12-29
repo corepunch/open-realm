@@ -16,6 +16,8 @@ static bool Wow_ToggleCharacterSheet(wowClient_t *client, cstring_t command) {
         bool open = !*panels[i].open;
         FOR_LOOP(j, sizeof(panels) / sizeof(panels[0])) *panels[j].open = false;
         *panels[i].open = open;
+        if (!client->crafting_open) Wow_CancelCraft(client);
+        if (!client->crafting_open && !client->spellbook_open) client->trainer_serial = 0;
         return true;
     }
     return false;
@@ -57,6 +59,7 @@ bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         UI_WriteWowHud(ent);
         return true;
     }
+    if (Wow_TradeCommand(ent, argc, argv)) return true;
     if (argc == 2 && !strcasecmp(argv[0], "repair")) {
         char *end;
         unsigned long revision = strtoul(argv[1], &end, 10);
@@ -68,22 +71,25 @@ bool Wow_CharacterCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         if (argc != 2 || strcasecmp(argv[1], "next")) return Wow_SocialCommand(ent, argc, argv);
         if (!client->social_open) return true;
         if (++client->social_page * WOW_CONTACTS_PER_PAGE >= client->social.contacts.count) client->social_page = 0;
+    } else if (argc == 2 && !strcasecmp(argv[0], "spec")) {
+        if ((argv[1][0] != '1' && argv[1][0] != '2') || argv[1][1] || !Wow_TalentSwitch(ent, argv[1][0] - '1')) {
+            Wow_CommandPrintf(ent, "Choose specialization 1 or 2 while out of combat.");
+            return true;
+        }
+        Wow_RebuildStats(ent, false);
     } else if (argc == 2 && !strcasecmp(argv[0], "talent")) {
         bool reset = !strcasecmp(argv[1], "reset");
-        bool valid = (argv[1][0] == '0' || argv[1][0] == '1') && !argv[1][1];
+        bool valid = argv[1][0] >= '0' && argv[1][0] < '0' + WOW_TALENT_NODES && !argv[1][1];
         if (!(reset ? Wow_TalentsReset(ent) : valid && Wow_TalentLearn(ent, argv[1][0] - '0'))) {
             Wow_CommandPrintf(ent, "Cannot change talents. Check available points, class and combat state.");
             return true;
         }
+        Wow_RebuildStats(ent, false);
     } else if (!strcasecmp(argv[0], "equip") || !strcasecmp(argv[0], "unequip")) {
         if (!Wow_ChangeGear(ent, argc, argv)) {
             Wow_CommandPrintf(ent, "Cannot change equipment. Check class, proficiency, level, slot, bag space and combat state.");
             return true;
         }
-    } else if (argc == 1 && !strcasecmp(argv[0], "firstaid_train")) {
-        if (!Wow_ProfessionTrain(ent)) return true;
-    } else if (argc == 1 && !strcasecmp(argv[0], "firstaid_learn")) {
-        if (!Wow_ProfessionLearnRecipe(ent, 3276)) return true;
     } else return false;
     ent->client->ps.stats[WOW_STAT_COPPER] = MIN(Wow_EntityLocal(ent)->copper, UINT16_MAX);
     UI_WriteWowHud(ent);

@@ -19,6 +19,7 @@ static void Wow_SetGear(wowWeaponSlots_t *gear, uint32_t slot, wowHudIcon_t cons
     default: gear->clothing[slot - WOW_EQUIP_CHEST] = entry; break;
     }
     gear->wear[slot] = item ? item->wear : 0;
+    if (slot == WOW_EQUIP_CHEST) gear->reinforced_chest = item ? item->reinforced : 0;
 }
 
 uint16_t Wow_GearDurability(uint32_t entry) {
@@ -45,7 +46,8 @@ static bool Wow_EquipmentSlotAccepts(uint32_t type, uint32_t slot) {
 
 /* The class-independent checks also validate serialized item identities and wear. */
 bool Wow_EquipmentValid(wowWeaponSlots_t const *gear, uint32_t level) {
-    if (!gear) return false;
+    if (!gear || gear->reinforced_chest > 1 || (gear->reinforced_chest && !gear->clothing[WOW_CLOTH_CHEST]))
+        return false;
     FOR_LOOP(i, WOW_EQUIP_COUNT) {
         uint32_t entry = Wow_GearEntry(gear, i);
         if (gear->wear[i] > Wow_GearDurability(entry)) return false;
@@ -53,7 +55,7 @@ bool Wow_EquipmentValid(wowWeaponSlots_t const *gear, uint32_t level) {
         wowArmor_t const *armor = Wow_ArmorByEntry(entry);
         if (armor) {
             uint32_t slot = armor->slot == WOW_SHIELD ? WOW_EQUIP_OFF : WOW_EQUIP_CHEST + armor->slot;
-            if (i != slot) return false;
+            if (i != slot || (entry == 2302 && level < 3)) return false;
             continue;
         }
         wowWeapon_t const *weapon = Wow_WeaponByEntry(entry);
@@ -66,6 +68,7 @@ bool Wow_EquipmentValid(wowWeaponSlots_t const *gear, uint32_t level) {
 
 bool Wow_EquipmentAllowed(wowWeaponSlots_t const *gear, uint32_t level, uint32_t class_id) {
     if (!Wow_EquipmentValid(gear, level)) return false;
+    if (gear->clothing[WOW_CLOTH_FEET] == 2302 && (class_id == 5 || class_id == 8 || class_id == 9)) return false;
     FOR_LOOP(i, 3) {
         uint32_t entry = Wow_GearEntry(gear, i);
         if (!entry) continue;
@@ -107,6 +110,7 @@ bool Wow_EquipFromInventory(edict_t *player, uint32_t slot, uint32_t destination
     wowHudIcon_t displaced = {0};
     if (old && !Wow_WeaponItem(old, &displaced)) return false;
     displaced.wear = client->equipment.wear[destination];
+    if (destination == WOW_EQUIP_CHEST) displaced.reinforced = client->equipment.reinforced_chest;
     *incoming = displaced;
     client->equipment = proposed;
     return true;
@@ -119,6 +123,7 @@ bool Wow_UnequipToInventory(edict_t *player, uint32_t slot) {
     wowHudIcon_t item;
     if (!entry || !Wow_WeaponItem(entry, &item)) return false;
     item.wear = client->equipment.wear[slot];
+    if (slot == WOW_EQUIP_CHEST) item.reinforced = client->equipment.reinforced_chest;
     if (!Wow_InventoryAdd(client, &item)) return false;
     Wow_SetGear(&client->equipment, slot, NULL);
     return true;

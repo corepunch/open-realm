@@ -50,7 +50,7 @@ under `build/generated/` by hand.
 
 ## CSV sources
 
-All CSV data is extracted from `data/azerothcore-wotlk/data/sql/base/db_world/`
+The original CSV files are extracted from `data/azerothcore-wotlk/data/sql/base/db_world/`
 using `data/WoWee/tools/extract_server_data.py`:
 
 | CSV | SQL tables |
@@ -60,7 +60,14 @@ using `data/WoWee/tools/extract_server_data.py`:
 | `quest_spawns.csv` | `creature` (giver positions), `quest_poi_points` (objectives) |
 | `creatures.csv` | `creature_template`, `creature_template_model` |
 | `creature_spawns.csv` | `creature` (map=0 positions for all extracted creatures) |
+| `trainer_spawns.csv` | `creature` and `creature_template` (world maps 0 and 1, trainer flag and specialty) |
 | `playercreateinfo.csv` | `playercreateinfo` (race/class → map + spawn x/y/z/facing) |
+
+### Trainer positions
+
+`trainer_spawns.csv` supplements the map 0 service list. From [creature.sql](https://github.com/azerothcore/azerothcore-wotlk/blob/master/data/sql/base/db_world/creature.sql), select `id, map, position_x, position_y, position_z, orientation` for phase mask 1 and maps 0 or 1. Join `id` to `creatures.csv` on entry. Keep the trainer flag (16) and the nine class, First Aid, Skinning and Leatherworking trainer specialties listed in `Wow_TrainerKind`. Deduplicate and sort by map, entry and position. The 251 records are compiled with the other service positions. The generator rejects a missing trainer flag.
+
+At each service refresh the module considers the closest instructor of each relevant specialty within 150 units. Duplicate checks include quest givers and existing services. The fixed pool of 128 entities accommodates 24 client slots, 48 ambient creatures, 32 quest NPCs or markers, eight other service NPCs, four trainers, four interactive doodads and eight slots for dynamic entities.
 
 ## Extraction
 

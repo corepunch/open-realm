@@ -11,14 +11,14 @@
 #include <unistd.h>
 #endif
 
-enum { WOW_CHARACTER_VERSION = 3 };
+enum { WOW_CHARACTER_VERSION = 4 };
 
-/* Version 3 records fixed-width values and fixed-size item strings. Snapshot is
+/* Version 4 records fixed-width values and fixed-size item strings. Snapshot is
  * built from zero, checksummed, and validated before applying any live state. */
 typedef struct {
     uint32_t magic, version, size, checksum;
     wowHudIcon_t inventory[WOW_UI_INVENTORY_SLOTS], bank[16];
-    uint32_t copper, experience, fireball_rank2, quest_count;
+    uint32_t copper, experience, learned_spells, quest_count;
     uint32_t quest_id[SV_MAX_QUEST_LOG], quest_status[SV_MAX_QUEST_LOG];
     uint32_t quest_tracked[SV_MAX_QUEST_LOG];
     uint32_t kill_progress[SV_MAX_QUEST_LOG][WOW_QUEST_MAX_KILL_OBJECTIVES];
@@ -27,7 +27,7 @@ typedef struct {
     wowWeaponSlots_t equipment;
     wowProfessionState_t profession;
     wowTalents_t talents;
-    uint8_t talent_class;
+    uint8_t character_class;
     wowContacts_t contacts;
 } wowCharacterSave_t;
 
@@ -44,6 +44,10 @@ static bool Wow_SaveItemsValid(wowHudIcon_t const *items, uint32_t count) {
         wowHudIcon_t const *item = &items[i];
         if (!memchr(item->icon, 0, sizeof(item->icon)) || !memchr(item->name, 0, sizeof(item->name))) return false;
         if ((item->icon[0] == 0) != (item->count == 0)) return false;
+        if (item->reinforced) {
+            wowArmor_t const *armor = Wow_ArmorByEntry(item->item_id);
+            if (item->reinforced != 1 || item->count != 1 || !armor || armor->slot != WOW_CLOTH_CHEST) return false;
+        }
         if (item->wear && (item->count != 1 || item->wear > Wow_GearDurability(item->item_id))) return false;
     }
     return true;
@@ -55,11 +59,14 @@ static bool Wow_SaveProgressValid(wowCharacterSave_t const *save, uint32_t class
     wowProgressionState_t progress;
     Wow_ProgressionState(save->experience, &progress);
     if (!Wow_ProfessionStateValid(&save->profession) ||
-        (save->profession.cap == 150 && progress.level < 10) ||
+        (save->profession.cap >= 150 && progress.level < WOW_FA_JOURNEYMAN_LEVEL) ||
+        (save->profession.cap == 225 && progress.level < WOW_FA_EXPERT_LEVEL) ||
+        ((save->profession.skinning || save->profession.leatherworking) && progress.level < WOW_TRADE_APPRENTICE_LEVEL) ||
+        !Wow_LearnedSpellsValid(save->learned_spells, class_id, progress.level) ||
         !Wow_EquipmentAllowed(&save->equipment, progress.level, class_id) ||
         !Wow_ContactsValid(&save->contacts)) return false;
-    if (!save->talents.ranks[0] && !save->talents.ranks[1]) return !save->talent_class;
-    return Wow_TalentsValid(&save->talents, save->talent_class, progress.level);
+    if (save->character_class != class_id) return false;
+    return Wow_TalentsValid(&save->talents, class_id, progress.level);
 }
 
 bool Wow_CharacterSavePath(char const *path, wowClient_t const *client, wowEntityLocal_t const *player) {
@@ -72,11 +79,11 @@ bool Wow_CharacterSavePath(char const *path, wowClient_t const *client, wowEntit
     save.equipment = client->equipment;
     save.profession = client->profession;
     save.talents = client->talents;
-    if (save.talents.ranks[0] || save.talents.ranks[1]) save.talent_class = client->character_class;
+    save.character_class = client->character_class;
+    save.learned_spells = client->learned_spells;
     save.contacts = client->social.contacts;
     if (!Wow_SaveProgressValid(&save, client->character_class) ||
         !Wow_SaveItemsValid(save.inventory, WOW_UI_INVENTORY_SLOTS) || !Wow_SaveItemsValid(save.bank, 16)) return false;
-    save.fireball_rank2 = client->fireball_rank2_learned;
     save.quest_count = client->quest_count;
     for (uint32_t i = 0; i < save.quest_count; i++) {
         save.quest_id[i] = client->quest_log[i].quest_id;
@@ -135,9 +142,9 @@ int Wow_CharacterLoadPath(char const *path, wowClient_t *client, wowEntityLocal_
         return -1;
     }
     uint32_t class_id = gi.GetConfigstring ? Wow_GetPlayerClass() : WOW_CLASS_WARRIOR;
-    if (save.checksum != Wow_SaveChecksum(&save, read_size) || save.fireball_rank2 > 1 || save.quest_count > SV_MAX_QUEST_LOG ||
+    if (save.checksum != Wow_SaveChecksum(&save, read_size) || save.quest_count > SV_MAX_QUEST_LOG ||
         !Wow_SaveItemsValid(save.inventory, WOW_UI_INVENTORY_SLOTS) || !Wow_SaveItemsValid(save.bank, 16) ||
-        !Wow_SaveProgressValid(&save, class_id) || (save.talent_class && save.talent_class != class_id)) return -1;
+        !Wow_SaveProgressValid(&save, class_id)) return -1;
     for (uint32_t i = 0; i < save.quest_count; i++)
         if (!save.quest_id[i] || save.quest_status[i] < SV_QUEST_ACTIVE || save.quest_status[i] > SV_QUEST_COMPLETE || save.quest_tracked[i] > 1) return -1;
     memcpy(client->inventory, save.inventory, sizeof(save.inventory));
@@ -149,7 +156,7 @@ int Wow_CharacterLoadPath(char const *path, wowClient_t *client, wowEntityLocal_
     client->character_class = class_id;
     client->social = (wowSocial_t){ .contacts = save.contacts };
     player->copper = save.copper; player->experience = save.experience;
-    client->fireball_rank2_learned = save.fireball_rank2 != 0;
+    client->learned_spells = save.learned_spells;
     client->quest_count = save.quest_count;
     memset(client->quest_log, 0, sizeof(client->quest_log));
     memset(client->quest_tracked, 0, sizeof(client->quest_tracked));
@@ -165,14 +172,8 @@ int Wow_CharacterLoadPath(char const *path, wowClient_t *client, wowEntityLocal_
     for (uint32_t i = 0; i < WOW_UI_ACTION_SLOTS; i++) {
         uint32_t spell = save.action_spells[i];
         if (spell != SPELL_NONE && (!Wow_SpellKnown(class_id, spell) ||
-            (spell == WOW_SPELL_FIREBALL_RANK2 && !client->fireball_rank2_learned))) spell = SPELL_NONE;
-        client->action_spells[i] = spell;
-        memset(&client->actions[i], 0, sizeof(client->actions[i]));
-        if (spell != SPELL_NONE) {
-            snprintf(client->actions[i].icon, sizeof(client->actions[i].icon), "%s", Wow_SpellIcon(spell));
-            snprintf(client->actions[i].name, sizeof(client->actions[i].name), "%s", wow_spells[spell].name);
-            client->actions[i].count = 1;
-        }
+            (!wow_spells[spell].innate && !(client->learned_spells & (1u << spell))))) spell = SPELL_NONE;
+        Wow_BindSpell(client, i, spell);
     }
     return 1;
 }

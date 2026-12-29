@@ -16,14 +16,15 @@ The `openwow` executable loads a WoW-specific game, menu and renderer. It uses t
 | **Character** | Check [level and XP](character-progress.md), [stats](attributes.md) and [gear](equipment.md). Equip gear from the backpack. |
 | `cmd shoot` / `cmd stopattack` | Start or stop [ranged attacks](equipment.md#combat) on a selected hostile target. |
 | `cmd release` / `cmd reclaim` | [Release the spirit and reclaim the body](spirit.md) after death. |
-| **Talents** | Spend points from level 10 on [Warrior or Mage talents](talents.md). |
-| **First Aid** | [Craft bandages, learn Heavy Linen and train Journeyman](crafting.md). |
+| **Talents** | Spend points from level 10, reset a build or switch between two [talent specializations](talents.md). |
+| **Professions** | [Craft bandages and leather goods](crafting.md). Right-click a fully looted, skinnable beast to collect leather. |
+| **Trainers** | Right-click a nearby [trainer](spellbook.md#trainers) to learn class spell ranks, recipes or profession tiers. |
 | **Social** | Manage [local contacts](social.md). Use `cmd social add friend Mira` to add a name. |
 | **Interact with an NPC** | Buy or sell provisions, recover recently sold stacks, and deposit or withdraw items at eligible NPCs. [Merchants](merchants.md) · [Bank](bank.md) |
 
 Named characters retain progress through the character-selection and game save paths. [Character progress](character-progress.md)
 
-**Save format change** — [Version 3](character-progress.md#saves) rejects older character saves and leaves them untouched.
+**Save format change** — [Version 4](character-progress.md#saves) rejects older character saves and leaves them untouched.
 
 ## Engine and data coverage
 

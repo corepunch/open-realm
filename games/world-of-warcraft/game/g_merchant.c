@@ -13,6 +13,9 @@ static wowMerchantItem_t const stock[] = {
     { { .name = "Battered Buckler", .item_id = 2210, .count = 1 }, 15, 3 },
     { { .name = "Worn Shortbow", .item_id = 2504, .count = 1 }, 29, 5 },
     { { .name = "Worn Dagger", .item_id = 2092, .count = 1 }, 36, 7 },
+    { { "Interface\\Icons\\INV_Fabric_Wool_01.blp", "Wool Cloth", 1, 2592 }, 135, 33 },
+    { { "Interface\\Icons\\INV_Fabric_Silk_01.blp", "Silk Cloth", 1, 4306 }, 600, 150 },
+    { { "Interface\\Icons\\INV_Fabric_Mageweave_01.blp", "Mageweave Cloth", 1, 4338 }, 1000, 250 },
 };
 
 uint32_t Wow_MerchantItemCount(void) { return sizeof(stock) / sizeof(stock[0]); }

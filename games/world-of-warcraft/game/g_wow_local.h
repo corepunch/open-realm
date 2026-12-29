@@ -225,11 +225,25 @@ wowQuestDetail_t const *Wow_QuestDetail(uint32_t quest_id);
 #define WOW_CREATURE_DISPLAY_MURLOC 188 // Murloc; coastal murloc variant
 
 #define WOW_MAX_EDICTS 128
+/* Budget static populations together. Trainers must still be able to appear
+ * after a player travels away from the initial quest and encounter clusters. */
+enum {
+    WOW_QUEST_LOCATION_BUDGET = 32, WOW_TRAINER_BUDGET = 4, WOW_VENDOR_BUDGET = 8,
+    WOW_DYNAMIC_RESERVE = 8, WOW_DOODAD_BUDGET = 4,
+    WOW_AMBIENT_CREATURE_COUNT = WOW_MAX_EDICTS - MAX_CLIENTS - WOW_QUEST_LOCATION_BUDGET -
+        WOW_TRAINER_BUDGET - WOW_VENDOR_BUDGET - WOW_DYNAMIC_RESERVE - WOW_DOODAD_BUDGET
+};
 #define BZ_WOW_MOVE_MASK (WOW_MOVE_FORWARD | WOW_MOVE_BACK | WOW_MOVE_LEFT | WOW_MOVE_RIGHT)
 #define WOW_PLAYER_MODEL "Character\\Orc\\Male\\OrcMale.m2"
 #define WOW_CLASS_WARRIOR 1
 #define WOW_CLASS_PALADIN 2 // ChrClasses.dbc ID; Human reference class; used by quest-text substitution tests
+#define WOW_CLASS_HUNTER  3
+#define WOW_CLASS_ROGUE   4
+#define WOW_CLASS_PRIEST  5
+#define WOW_CLASS_SHAMAN  7
 #define WOW_CLASS_MAGE    8
+#define WOW_CLASS_WARLOCK 9
+#define WOW_CLASS_DRUID   11
 #define WOW_START_WEAPON_ENTRY 37
 
 /* CS_PLAYERSKINS + client number payload set from the selected-character cvar
@@ -249,6 +263,7 @@ wowQuestDetail_t const *Wow_QuestDetail(uint32_t quest_id);
 
 /* Spell definition table: Q2 g_items.c pattern — data-driven, function pointers per spell.
    Spell indices double as the cast_spell value while a spell is being channeled. */
+enum { WOW_COOLDOWN_NONE, WOW_COOLDOWN_FIRE_BLAST, WOW_COOLDOWN_COUNT };
 typedef struct wowSpellDef_s {
     cstring_t name;
     void (*cast)(edict_t *caster, edict_t *target);
@@ -258,7 +273,13 @@ typedef struct wowSpellDef_s {
     cstring_t cast_anim;    /* animation during cast channel */
     cstring_t ready_anim;   /* animation while waiting for cast */
     uint32_t spell_dbc_id;  /* Spell.dbc ID for DBC-driven visual resolution */
-    uint32_t cooldown_ms;   /* spell-specific cooldown after successful cast */
+    uint16_t cooldown_ms;   /* milliseconds after a successful cast */
+    uint8_t cooldown_group; /* shared across learned ranks and action slots */
+    uint8_t class_id;       /* zero means available to every class */
+    uint8_t required_level; /* zero for innate spells */
+    uint8_t prerequisite;   /* WOW_SPELL_COUNT means none */
+    uint8_t innate, power; /* base strength of direct damage or self-healing */
+    uint16_t learn_cost;    /* copper */
 } wowSpellDef_t;
 
 extern wowSpellDef_t const wow_spells[];
@@ -270,7 +291,25 @@ extern uint32_t const wow_spell_count;
 #define WOW_SPELL_HEALING_TOUCH 3
 #define WOW_SPELL_FIRE_BLAST    4
 #define WOW_SPELL_FIREBALL_RANK2 5
-#define WOW_SPELL_COUNT         6
+#define WOW_SPELL_WARRIOR_STRIKE 6
+#define WOW_SPELL_WARRIOR_STRIKE_R2 7
+#define WOW_SPELL_PALADIN_LIGHT 8
+#define WOW_SPELL_PALADIN_LIGHT_R2 9
+#define WOW_SPELL_HUNTER_SHOT 10
+#define WOW_SPELL_HUNTER_SHOT_R2 11
+#define WOW_SPELL_ROGUE_STRIKE 12
+#define WOW_SPELL_ROGUE_STRIKE_R2 13
+#define WOW_SPELL_PRIEST_SMITE 14
+#define WOW_SPELL_PRIEST_SMITE_R2 15
+#define WOW_SPELL_SHAMAN_BOLT 16
+#define WOW_SPELL_SHAMAN_BOLT_R2 17
+#define WOW_SPELL_WARLOCK_BOLT 18
+#define WOW_SPELL_WARLOCK_BOLT_R2 19
+#define WOW_SPELL_DRUID_WRATH 20
+#define WOW_SPELL_DRUID_WRATH_R2 21
+#define WOW_SPELL_MAGE_FROSTBOLT_R2 22
+#define WOW_SPELL_MAGE_FIREBLAST_R2 23
+#define WOW_SPELL_COUNT         24
 #define WOW_GCD_MS 1500
 
 #define SPELL_NONE ((uint32_t)-1)  /* sentinel: no spell is casting */
@@ -292,6 +331,7 @@ typedef struct {
     uint32_t count;
     uint32_t item_id; /* stable item entry; zero for legacy/presentation icons */
     uint16_t wear; /* points lost, follows the individual item */
+    uint8_t reinforced; /* one Light Armor Kit on a chest piece */
 } wowHudIcon_t;
 
 uint32_t Wow_MaxHealth(edict_t const *player);
@@ -352,7 +392,7 @@ typedef struct {
     uint32_t cast_release_time; /* ms remaining in the post-launch release animation */
     uint32_t gcd_time;          /* ms remaining on global cooldown */
     uint32_t bandage_ticks, bandage_tick_ms, bandage_heal, recently_bandaged_ms;
-    uint32_t spell_cooldown[WOW_SPELL_COUNT]; /* ms remaining, indexed by spell */
+    uint16_t spell_cooldown[WOW_COOLDOWN_COUNT]; /* ms remaining per group */
     uint32_t selected_action_slot;  /* highlighted action bar slot (0-11, 255=none) */
     /* Projectile fields (valid when think == Wow_RunProjectile) */
     uint32_t projectile_target;
@@ -370,7 +410,7 @@ typedef struct {
     uint32_t quest_id;
     uint32_t creature_entry; /* imported NPC template identity */
     uint64_t spawn_serial;
-    bool service_spawn;
+    bool service_spawn, trainer_spawn, skinned;
     uint32_t quest_available_model;  /* model index for yellow "!" (TalkToMe.m2) */
     /* Loot fields — valid on any entity (rolled at death, consumed on pickup). */
 #define WOW_MAX_LOOT_ITEMS 6
@@ -463,7 +503,10 @@ typedef struct {
     wowHudIcon_t merchant_buyback[12];
     uint32_t merchant_buyback_price[12];
     bool backpack_open;
-    bool fireball_rank2_learned;
+    uint32_t learned_spells; /* class-specific purchased spell indices */
+    uint16_t craft_ms, craft_spell; /* pending work, never serialized */
+    uint64_t trainer_serial; /* identity of the selected trainer */
+    uint8_t craft_page;
     bool crafting_open;
     bool spellbook_open;
     uint32_t spellbook_selected;
@@ -513,6 +556,17 @@ bool Wow_BankTransfer(edict_t *player, bool deposit, uint32_t slot, bool half);
 uint32_t Wow_MerchantItemCount(void);
 wowMerchantItem_t const *Wow_MerchantItem(uint32_t index);
 bool Wow_MerchantOpen(edict_t *player, edict_t *npc);
+wowVendorSpawn_t const *Wow_TrainerSpawn(uint32_t index);
+int Wow_TrainerKind(wowCreature_t const *type, uint32_t class_id);
+bool Wow_TrainerOpen(edict_t *player, edict_t *npc);
+bool Wow_TrainerReady(edict_t *player, int profession);
+bool Wow_TradeCommand(edict_t *player, uint32_t argc, cstring_t argv[]);
+void Wow_CraftFrame(edict_t *player, bool moving);
+void Wow_CancelCraft(wowClient_t *client);
+bool Wow_SkinCorpse(edict_t *player, edict_t *corpse);
+bool Wow_PlayerIsMoving(void);
+void Wow_BindSpell(wowClient_t *client, uint32_t slot, uint32_t spell);
+enum { WOW_CLASS_TRAINER = -1, WOW_CRAFT_ROWS = 5, WOW_CRAFT_TIME = 3000 };
 bool Wow_MerchantValid(edict_t *player);
 bool Wow_MerchantBuy(edict_t *player, uint32_t index);
 bool Wow_MerchantSell(edict_t *player, uint32_t slot);
@@ -615,6 +669,13 @@ void Wow_GetPlayerRaceSex(char *race, size_t race_sz, char *sex, size_t sex_sz);
 uint32_t Wow_GetPlayerClass(void);
 bool Wow_SpellKnown(uint32_t class_id, uint32_t spell);
 bool Wow_PlayerKnowsSpell(edict_t *ent, uint32_t spell);
+bool Wow_LearnSpell(edict_t *ent, uint32_t spell);
+/* The previous and learned rank share one clock, including across action slots. */
+static inline uint32_t Wow_CooldownSlot(uint32_t spell) {
+    return wow_spells[spell].cooldown_group;
+}
+bool Wow_LearnedSpellsValid(uint32_t learned, uint32_t class_id, uint32_t level);
+cstring_t Wow_SpellDescription(uint32_t spell);
 cstring_t Wow_SpellIcon(uint32_t spell);
 bool Wow_QuestAwardKillCredit(edict_t *attacker, uint32_t display_id);
 
