@@ -713,7 +713,7 @@ static void UI_WriteTargetingFrame(edict_t *ent) {
  * and requires no direct entity access in the layout pass.
  * -------------------------------------------------------------------------*/
 static void UI_WriteLootWindow(edict_t *ent) {
-    wowClient_t *wc = (wowClient_t *)ent->client;
+    wowClient_t const *wc = (wowClient_t const *)ent->client;
     char buf[96], loot_all_command[64];
     uint32_t visible = 0;
     float x, y, h;
@@ -722,10 +722,7 @@ static void UI_WriteLootWindow(edict_t *ent) {
 
     /* Count visible slots to size the panel dynamically. */
     FOR_LOOP(i, WOW_MAX_LOOT_ITEMS) if (wc->loot_snap[i].icon[0]) visible++;
-    if (!visible) { /* nothing left; auto-close */
-        wc->loot_target = 0;
-        return;
-    }
+    if (!visible) return;
 
     x = PX(300.0f); y = PY(160.0f);
     h = PH(52.0f + (float)visible * 36.0f);
