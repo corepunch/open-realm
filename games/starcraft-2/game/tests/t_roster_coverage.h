@@ -55,8 +55,12 @@ static void sc2_assert_roster(sc2RosterExpected_t const *expected, uint32_t expe
                               cstring_t map_path, cstring_t representative,
                               cstring_t model, cstring_t mover, bool mobile, float life, float speed, float radius,
                               cstring_t weapon) {
-    T_ASSERT(SC2_MapLoad(map_path));
+    bool const map_loaded=SC2_MapLoad(map_path);
+    T_ASSERT(map_loaded);
+    if (!map_loaded) return;
     sc2Map_t const *map=SC2_MapCurrent();
+    T_NOT_NULL(map);
+    if (!map) { SC2_MapShutdown(); return; }
     uint32_t unit_count=0;
     sc2MapObject_t const *rep=NULL;
     FOR_LOOP(i,map->num_objects) {
@@ -76,9 +80,11 @@ static void sc2_assert_roster(sc2RosterExpected_t const *expected, uint32_t expe
     }
     T_NOT_NULL(rep);
     if (rep) {
-        sc2MapObject_t resolved;
+        sc2MapObject_t resolved={0};
         edict_t entity={.inuse=true,.s={.player=rep->player}};
-        T_ASSERT(SC2_MapResolveUnit(representative,&resolved));
+        bool const unit_resolved=SC2_MapResolveUnit(representative,&resolved);
+        T_ASSERT(unit_resolved);
+        if (!unit_resolved) { SC2_MapShutdown(); return; }
         T_STREQ(resolved.model,model); T_STREQ(resolved.mover,mover);
         T_FEQ(resolved.unit_properties[0],life,0.001f); T_FEQ(resolved.unit_properties[20],speed,0.001f);
         T_FEQ(resolved.radius,radius,0.001f);

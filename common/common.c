@@ -4,6 +4,7 @@
 #include "mpq.h"
 #include "test.h"
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <zlib.h>
@@ -1256,16 +1257,19 @@ bool FS_FileExists(cstring_t fileName) {
 }
 
 handle_t FS_ReadLooseFile(cstring_t filename, uint32_t *size, uint32_t extraBytes) {
+    if (size) *size = 0;
     FOR_LOOP(i, MAX_GAME_DIRS) {
         char path[MAX_PATHLEN * 2];
         FILE *file;
         long fileSize;
+        uint64_t allocationSize;
         uint8_t *buffer;
 
         if (!gameDirs[i][0]) {
             continue;
         }
         FS_MakeDiskPath(gameDirs[i], filename, path, sizeof(path));
+        if (!FS_FileOnDiskExists(path)) continue;
         file = fopen(path, "rb");
         if (!file) {
             continue;
@@ -1275,11 +1279,17 @@ handle_t FS_ReadLooseFile(cstring_t filename, uint32_t *size, uint32_t extraByte
             continue;
         }
         fileSize = ftell(file);
-        if (fileSize < 0 || fseek(file, 0, SEEK_SET) != 0) {
+        if (fileSize < 0 || (uint64_t)fileSize > UINT32_MAX ||
+            fseek(file, 0, SEEK_SET) != 0) {
             fclose(file);
             continue;
         }
-        buffer = MemAlloc(fileSize + extraBytes);
+        allocationSize = (uint64_t)fileSize + extraBytes;
+        if (allocationSize > (uint64_t)LONG_MAX || allocationSize > (uint64_t)SIZE_MAX) {
+            fclose(file);
+            continue;
+        }
+        buffer = malloc(allocationSize ? (size_t)allocationSize : 1);
         if (!buffer) {
             fclose(file);
             return NULL;
