@@ -3445,10 +3445,12 @@ done:
 #endif
 
 static void sc2_resolve_object_models(sc2Catalog_t const *catalog) {
-    sc2ResolvedObjectModel_t resolved[SC2_MAX_MAP_OBJECTS];
+    sc2ResolvedObjectModel_t *resolved;
     uint32_t resolved_count = 0;
 
-    memset(resolved, 0, sizeof(resolved));
+    if (!sc2_map.num_objects) return;
+    resolved = calloc(sc2_map.num_objects, sizeof(*resolved));
+    if (!resolved) fprintf(stderr, "SC2 map: unable to allocate object model cache for %u objects\n",sc2_map.num_objects);
     FOR_LOOP(i, sc2_map.num_objects) {
         sc2MapObject_t *object = &sc2_map.objects[i];
         if (!object->name[0]) continue;
@@ -3470,7 +3472,7 @@ static void sc2_resolve_object_models(sc2Catalog_t const *catalog) {
         sc2_resolve_object_model(catalog, object);
         if (!object->model[0] && (object->type == SC2_OBJECT_UNIT || object->type == SC2_OBJECT_DOODAD))
             fprintf(stderr, "SC2 %s: unresolved model '%s'\n", sc2_object_type_name(object->type), object->name);
-        if (resolved_count < SC2_MAX_MAP_OBJECTS) {
+        if (resolved && resolved_count < sc2_map.num_objects) {
             snprintf(resolved[resolved_count].name, sizeof(resolved[resolved_count].name), "%s", object->name);
             snprintf(resolved[resolved_count].model, sizeof(resolved[resolved_count].model), "%s", object->model);
             snprintf(resolved[resolved_count].footprint, sizeof(resolved[resolved_count].footprint), "%s", object->footprint);
@@ -3488,6 +3490,7 @@ static void sc2_resolve_object_models(sc2Catalog_t const *catalog) {
 next_object:
         ;
     }
+    free(resolved);
 }
 
 static uint32_t sc2_count_unresolved_models(void) {
