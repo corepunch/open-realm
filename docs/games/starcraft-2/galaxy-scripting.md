@@ -273,7 +273,7 @@ once. Coverage lives in `galaxy.vm_for_*`, `galaxy.vm_compound_assignment_operat
 `galaxy.vm_compound_assignment_evaluates_indices_once`. With retail data, TRaynor01 registers 127 triggers and enters
 `gt_Initialization_Func`; the current blocker is `UISetHotkeyAllowed` described above. The bounded integration target is
 `make test-sc2-campaign SC2_CAMPAIGN_DATA=/path/to/retail-data`. See
-[Galaxy native coverage](galaxy-native-coverage.md#current-50-data).
+[Galaxy native coverage](galaxy-native-coverage.md#historical-50-traynor01-snapshot-unrerun).
 
 Text expressions keep `~CODE~` token values per expression ID until `galaxy_reset`. `(main)` supplies the template. Without it,
 the ID itself is the template, because `StringExternal` does not read GameStrings yet. Unknown tokens retain both delimiters;
