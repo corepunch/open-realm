@@ -326,5 +326,94 @@
     "VisRevealerCreate",
     "VisRevealerDestroy",
     "VisRevealerLastCreated"
-  ]
+  ],
+  "retail_static_inventory_5_0_17_98310": {
+    "source": "read-only retail CASC, StarCraft II 5.0.17.98310; each map script audited independently with case-insensitive recursive profile include resolution",
+    "map_count": 115,
+    "galaxy_file_inventory": {
+      "usable_galaxy_files": 1048,
+      "additional_unused_file": 1,
+      "additional_unused_path": "mods/warcoop/warmeleeai.sc2mod/base.sc2data/triggerlibs/requirementsai.galaxy.unused"
+    },
+    "per_profile": {
+      "Liberty": {
+        "maps": 41,
+        "reachable_script_functions_min": 188,
+        "reachable_script_functions_max": 2716,
+        "unique_reachable_native_prototypes": 953,
+        "registered_reachable_natives": 417,
+        "unregistered_reachable_natives": 536,
+        "reachable_placeholder_candidates": 151,
+        "unresolved_include_references": 0
+      },
+      "Swarm": {
+        "maps": 38,
+        "reachable_script_functions_min": 441,
+        "reachable_script_functions_max": 1760,
+        "unique_reachable_native_prototypes": 899,
+        "registered_reachable_natives": 398,
+        "unregistered_reachable_natives": 501,
+        "reachable_placeholder_candidates": 136,
+        "unresolved_include_references": 0
+      },
+      "Void": {
+        "maps": 26,
+        "reachable_script_functions_min": 1368,
+        "reachable_script_functions_max": 2454,
+        "unique_reachable_native_prototypes": 974,
+        "registered_reachable_natives": 409,
+        "unregistered_reachable_natives": 565,
+        "reachable_placeholder_candidates": 138,
+        "unresolved_include_references": 0
+      },
+      "Nova": {
+        "maps": 10,
+        "reachable_script_functions_min": 1346,
+        "reachable_script_functions_max": 1909,
+        "unique_reachable_native_prototypes": 858,
+        "registered_reachable_natives": 376,
+        "unregistered_reachable_natives": 482,
+        "reachable_placeholder_candidates": 127,
+        "unresolved_include_references": 0
+      }
+    },
+    "profile_union": {
+      "unique_reachable_native_prototypes": 1331,
+      "registered_reachable_natives": 473,
+      "unregistered_reachable_natives": 858,
+      "reachable_placeholder_candidates": 163
+    },
+    "distinct_native_declarations": {
+      "natives.galaxy": 2200,
+      "GameDataAllNatives.galaxy_direct_prototypes": 0,
+      "all_1048_retail_galaxy_files_union": 2639,
+      "names_appearing_outside_natives.galaxy": 440,
+      "additional_unique_outside_natives.galaxy": 439,
+      "overlap_name_count": 1,
+      "overlap_names": [
+        "AIGetTime"
+      ]
+    },
+    "host_registry": {
+      "registered_names": 607,
+      "registered_names_from_natives.galaxy": 599,
+      "unregistered_from_natives.galaxy": 1601,
+      "placeholder_candidates_from_natives.galaxy": 207,
+      "registered_names_from_all_retail_galaxy_files": 600,
+      "unregistered_from_all_retail_galaxy_files": 2039,
+      "placeholder_candidates_from_all_retail_galaxy_files": 208
+    },
+    "include_collisions": {
+      "distinct_TriggerLib_include_spellings_with_same_basename_in_multiple_profiles": 50,
+      "same_body_candidate_groups": 3,
+      "different_body_candidate_groups": 47,
+      "resolution": "case-insensitive full TriggerLib path, then explicit profile package order; map-local includes resolve in the owning map directory first"
+    },
+    "limitations": [
+      "Static call-graph coverage from InitMap and literal TriggerCreate callbacks; not runtime reachability.",
+      "Placeholder status is a pattern-based candidate, not a semantic verdict.",
+      "Profile rows and profile unions overlap; do not sum them.",
+      "Nova uses Void campaign dependencies plus Nova assets for library resolution."
+    ]
+  }
 }

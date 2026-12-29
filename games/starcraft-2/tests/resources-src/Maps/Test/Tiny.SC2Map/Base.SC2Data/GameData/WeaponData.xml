@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Catalog>
+    <CWeapon default="1"><Range value="5"/><Period value="0.8332"/></CWeapon>
+    <CWeaponLegacy default="1"><Effect value="##id##"/></CWeaponLegacy>
     <CWeapon id="GuassRifle">
         <Effect value="GuassRifleDamage"/>
         <Range value="5"/>
         <Period value="0.8608"/>
     </CWeapon>
+    <CWeaponLegacy id="TemplateWeapon"/>
+    <CWeaponLegacy id="OverrideTemplateWeapon" parent="$CWeaponLegacy"><Effect value="OverrideTemplateDamage"/></CWeaponLegacy>
+    <CWeapon id="NoLegacyEffect"/>
+    <CWeapon id="BadEffectToken"><Effect value="Template##unknown##"/></CWeapon>
+    <CWeaponLegacy id="MissingWeaponParent" parent="NoSuchWeaponParent"/>
+    <CWeaponLegacy id="WeaponParentCycleA" parent="WeaponParentCycleB"/>
+    <CWeaponLegacy id="WeaponParentCycleB" parent="WeaponParentCycleA"/>
     <CWeapon id="SiegeTankCannon">
         <Effect value="SiegeTankCannonDamage"/>
         <Range value="13"/>
@@ -15,4 +24,5 @@
     <CWeaponLegacy id="CycleWeapon" parent="CrucioShockCannon"><Effect value="CycleSet"/></CWeaponLegacy>
     <CWeaponLegacy id="BadValidatorWeapon" parent="CrucioShockCannon"><Effect value="BadValidator"/></CWeaponLegacy>
     <CWeaponLegacy id="PartialWeapon" parent="CrucioShockCannon"><Effect value="PartialBands"/></CWeaponLegacy>
+    <CWeaponLegacy id="ZeroPeriodWeapon"><Period value="0"/><Effect value="##id##"/></CWeaponLegacy>
 </Catalog>

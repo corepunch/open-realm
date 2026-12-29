@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Includes>
+    <Catalog path="GameData/AbilData.xml"/>
+    <Catalog path="GameData/BehaviorData.xml"/>
+    <Catalog path="GameData/UpgradeData.xml"/>
     <Catalog path="GameData/UnitData.xml"/>
     <Catalog path="GameData/ButtonData.xml"/>
     <Catalog path="GameData/ModelData.xml"/>

@@ -164,6 +164,27 @@ static uint32_t sc2_IntToString(jass_t *j) {
     snprintf(buf, sizeof(buf), "%ld", (long)jass_checkinteger(j, 1));
     return jass_pushstring(j, buf);
 }
+static uint32_t sc2_StringLength(jass_t *j) {
+    cstring_t s = jass_checkstring(j, 1);
+    size_t n = s ? strlen(s) : 0;
+    if (n > INT32_MAX) { jass_rterror(j, "StringLength result exceeds integer range"); return 0; }
+    return jass_pushinteger(j, (int32_t)n);
+}
+static uint32_t sc2_StringToFixed(jass_t *j) {
+    cstring_t s = jass_checkstring(j, 1);
+    cstring_t start;
+    char *end;
+    float value;
+    if (!s) { jass_rterror(j, "StringToFixed requires a string"); return 0; }
+    start = s;
+    while (*start && isspace((unsigned char)*start)) start++;
+    value = strtof(start, &end);
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (end == start || *end || !isfinite(value) || value < -524288.0f || value >= 524288.0f) {
+        jass_rterror(j, "StringToFixed input is not a representable fixed value"); return 0;
+    }
+    return jass_pushnumber(j, value);
+}
 /* Galaxy uses 1-based, inclusive string indices. */
 static uint32_t sc2_StringSub(jass_t *j) {
     cstring_t src = jass_checkstring(j, 1);

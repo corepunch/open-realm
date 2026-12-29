@@ -7,6 +7,10 @@
 #include "games/starcraft-2/common/sc2_map.h"
 #include "games/warcraft-3/jass/jass_api.h"
 #include "games/starcraft-2/game/galaxy/galaxy_host.h"
+#include "games/starcraft-2/game/sc2_economy.h"
+#include "games/starcraft-2/game/sc2_techtree.h"
+#include "games/starcraft-2/game/sc2_harvest.h"
+#include "games/starcraft-2/game/sc2_production.h"
 
 #define SC2_MAX_CLIENTS 1
 /* TRaynor01 alone places 2657 map objects; leave headroom above that for
@@ -30,6 +34,9 @@ struct client_s {
     player_t ps;
     uint64_t hud_hash;
     uint32_t pending_order;
+    sc2TechAction_t const *pending_action;
+    uint32_t pending_producer;
+    char command_card[64];
     bool minimap_signal;
 };
 
@@ -50,6 +57,12 @@ struct edict_s {
 
     // keep above in sync with server.h
     sc2UnitState_t unit; /* vitals, flags, catalog links; Galaxy natives read it through sc2_galaxy_unit_state */
+    sc2EconomyUnitState_t economy; /* owner-accounted supply; lifecycle follows the edict */
+    bool economy_supply_provider_active;
+    bool construction_complete;
+    uint32_t attached_to;
+    sc2HarvestState_t harvest; /* worker/resource loop state, owned by Harvest ability */
+    sc2ProductionQueue_t *production;
     sc2MoveState_t move;
     struct { uint32_t kind, target, next_attack; vec2_t origin, destination; bool returning;
              bool turreted;    /* weapon has CWeapon.TurretName; body faces movement, turret tracks target */
@@ -87,13 +100,20 @@ extern sc2Level_t sc2_level;
 int          G_RegisterModel(cstring_t filename);
 animation_t const *G_GetAnimation(uint32_t modelindex, cstring_t animname);
 void         G_FreeModels(void);
+#ifdef BZ_TESTS
+bool         G_TestModelHasAnimations(uint32_t modelindex);
+#endif
 
-bool SC2_CommandSupported(cstring_t ability, cstring_t command);
+typedef enum { SC2_ORDER_NONE, SC2_ORDER_MOVE, SC2_ORDER_STOP, SC2_ORDER_HOLD, SC2_ORDER_PATROL, SC2_ORDER_ATTACK } sc2OrderKind_t;
+bool SC2_CommandSupported(struct edict_s const *producer, cstring_t ability, cstring_t command);
+bool SC2_CommandEnabled(edict_t const *unit, cstring_t abilcmd, sc2OrderKind_t *order_kind);
 void SC2_CommandButton(edict_t *client, cstring_t abilcmd);
+void SC2_CommandCardButton(edict_t *client, uint32_t slot);
 bool SC2_CommandPoint(edict_t *client, vec2_t const *point);
 bool SC2_CommandTarget(edict_t *client, uint32_t target);
 void SC2_RunOrders(edict_t *unit);
 void SC2_CancelCommand(edict_t *client);
+sc2TechAction_t const *SC2_PendingAction(edict_t const *client, uint32_t *producer_number);
 void SC2_SetUnitAnimation(edict_t *unit, cstring_t name);
 void SC2_OrderMove(edict_t *unit, vec2_t const *target);
 void SC2_StopUnit(edict_t *unit);
@@ -101,6 +121,12 @@ void SC2_UpdateUnit(edict_t *unit);
 edict_t *SC2_SelectedUnit(edict_t const *client);
 
 void SC2_WeaponDamage(edict_t *unit, edict_t *target, sc2WeaponPresentation_t const *weapon);
+bool SC2_ProductionIsBuilding(edict_t const *unit);
+bool SC2_ProductionTransformUnit(edict_t *unit,cstring_t new_type);
+void SC2_UnitRemove(void *unit);
+edict_t *SC2_ProductionCreateUnit(cstring_t unit_type, int player, float x, float y,
+                                  float angle, float reserved_supply,
+                                  bool account_supply_made);
 
 /* HUD declarations are in hud/hud.h; include that separately in .c files. */
 #endif

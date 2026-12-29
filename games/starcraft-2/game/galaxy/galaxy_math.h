@@ -1,4 +1,11 @@
 /* galaxy_math.h — math natives */
+static uint32_t sc2_MaxI(jass_t *j)  { int32_t a = jass_checkinteger(j,1), b = jass_checkinteger(j,2); return jass_pushinteger(j, a > b ? a : b); }
+static uint32_t sc2_MinI(jass_t *j)  { int32_t a = jass_checkinteger(j,1), b = jass_checkinteger(j,2); return jass_pushinteger(j, a < b ? a : b); }
+static uint32_t sc2_ModI(jass_t *j) {
+    int32_t a = jass_checkinteger(j, 1), b = jass_checkinteger(j, 2);
+    if (!b) { jass_rterror(j, "ModI divisor is zero"); return 0; }
+    return jass_pushinteger(j, a == INT32_MIN && b == -1 ? 0 : a % b);
+}
 static uint32_t sc2_AbsF(jass_t *j)  { float x = jass_checknumber(j, 1); return jass_pushnumber(j, x < 0 ? -x : x); }
 static uint32_t sc2_MaxF(jass_t *j)  { float a = jass_checknumber(j,1), b = jass_checknumber(j,2); return jass_pushnumber(j, a > b ? a : b); }
 static uint32_t sc2_MinF(jass_t *j)  { float a = jass_checknumber(j,1), b = jass_checknumber(j,2); return jass_pushnumber(j, a < b ? a : b); }

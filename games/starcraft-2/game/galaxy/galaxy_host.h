@@ -113,6 +113,9 @@ extern sc2PlayerState_t sc2_players[32];
 extern void *sc2_gunits[];
 extern uint32_t sc2_gunit_n;
 
-void galaxy_combat_damage(jass_t *vm, void *source, void *target, float damage, bool died);
+void galaxy_combat_damage(jass_t *vm, void *source, void *target, float damage,
+                          bool shields_changed, bool life_changed, bool died);
+void galaxy_unit_selection_changed(jass_t *vm, void *unit, int player, bool selected);
+void galaxy_player_property_changed(jass_t *vm, int player, int property, float value);
 
 #endif

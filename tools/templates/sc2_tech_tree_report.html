@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SC2: дерево производства и требований</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #20242a; }
+    body { max-width: 1500px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.55rem; }
+    .notice { padding: 1rem; background: #f5f4ed; border-left: 4px solid #8a7830; }
+    label { margin-right: 1rem; }
+    input, select { font: inherit; padding: .35rem; }
+    table { width: 100%; margin-top: 1rem; border-collapse: collapse; }
+    th, td { padding: .45rem; border: 1px solid #ccd0d5; text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; background: #f4f6f8; }
+    .details { min-width: 15rem; white-space: pre-wrap; }
+    .source { color: #555; font-size: .85em; }
+    .id-button { padding: 0; border: 0; color: #1359a6; background: none; font: inherit; cursor: pointer; }
+    #selection { margin-top: 1rem; padding: .8rem; border: 1px solid #ccd0d5; }
+  </style>
+</head>
+<body>
+  <h1>SC2: кто производит, что открывает и какие требования указаны</h1>
+  <p class="notice">
+    Это связи из каталогов StarCraft II (<span id="source-version"></span>). Они описывают данные кнопок и
+    требований, а не подтверждают работу команд в движке. Профили показаны
+    отдельными слоями. Use и Show разделены; AND, OR и состояния сохранены из
+    RequirementNodeData. Неразрешённые ссылки отмечены явно.
+  </p>
+  <p>
+    <label>Профиль <select id="profile"></select></label>
+    <label>Раса
+      <select id="race">
+        <option value="">Все</option>
+        <option>Terran</option>
+        <option>Protoss</option>
+        <option>Zerg</option>
+      </select>
+    </label>
+    <label>Поиск ID <input id="search" type="search" placeholder="Marine, Barracks"></label>
+  </p>
+  <p id="profile-basis" class="source"></p>
+  <p id="count"></p>
+  <section id="selection" aria-live="polite">Выберите ID в таблице для входящих и исходящих связей.</section>
+  <table>
+    <thead>
+      <tr>
+        <th>Производитель → результат</th>
+        <th>Действие / Ability</th>
+        <th>Кнопка</th>
+        <th>Use</th>
+        <th>Show</th>
+        <th>Статус</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <script>
+    const report = __REPORT_JSON__;
+    const profileSelect = document.querySelector("#profile");
+    const raceSelect = document.querySelector("#race");
+    const searchInput = document.querySelector("#search");
+    const rowBody = document.querySelector("#rows");
+    const countLabel = document.querySelector("#count");
+    const profileBasis = document.querySelector("#profile-basis");
+    const sourceVersion = document.querySelector("#source-version");
+    const selectionPanel = document.querySelector("#selection");
+
+    for (const profile of Object.keys(report.profiles)) {
+      const option = document.createElement("option");
+      option.value = profile;
+      option.textContent = profile;
+      profileSelect.append(option);
+    }
+    if (report.profiles["Liberty 5-layer"]) {
+      profileSelect.value = "Liberty 5-layer";
+    }
+
+    function cell(text, className = "") {
+      const td = document.createElement("td");
+      td.textContent = text || "—";
+      if (className) td.className = className;
+      return td;
+    }
+
+    function idButton(id) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "id-button";
+      button.textContent = id || "—";
+      button.addEventListener("click", () => {
+        searchInput.value = id;
+        renderSelection(id);
+        renderRows();
+      });
+      return button;
+    }
+
+    function renderSelection(id) {
+      if (!id) {
+        selectionPanel.textContent = "Выберите ID в таблице для входящих и исходящих связей.";
+        return;
+      }
+      const profile = profileSelect.value;
+      const edges = report.actions.filter(row => {
+        return row.profile === profile && (!raceSelect.value || row.race === raceSelect.value);
+      });
+      const incoming = edges.filter(row => row.output_id === id);
+      const outgoing = edges.filter(row => row.producer_id === id);
+      const useMentions = edges.filter(row => row.use_references.some(ref => ref.object_id === id));
+      const showMentions = edges.filter(row => row.show_references.some(ref => ref.object_id === id));
+      selectionPanel.replaceChildren();
+      const title = document.createElement("strong");
+      title.textContent = `${id} · ${profile}`;
+      const inLine = document.createElement("p");
+      inLine.textContent = "Производят: " + (incoming.map(row => `${row.producer_id} (${row.action})`).join(", ") || "не найдено в этих связях");
+      const outLine = document.createElement("p");
+      outLine.textContent = "Производит / исследует: " + (outgoing.map(row => `${row.output_id} (${row.action})`).join(", ") || "не найдено в этих связях");
+      selectionPanel.append(title, inLine, outLine);
+      appendConditions("Условия Use, в которых встречается этот ID. Показано полное условие; одна ветвь OR сама по себе не считается доступом:", useMentions, "use_references", id);
+      appendConditions("Условия Show, в которых встречается этот ID. Show относится к показу кнопки:", showMentions, "show_references", id);
+    }
+
+    function appendConditions(label, rows, field, id) {
+      const heading = document.createElement("p");
+      heading.textContent = label;
+      const list = document.createElement("ul");
+      for (const row of rows) {
+        for (const reference of row[field].filter(item => item.object_id === id)) {
+          const item = document.createElement("li");
+          const context = reference.branch_context.join(" → ") || "root condition";
+          const source = reference.source_id === reference.object_id
+            ? reference.source_id : `${reference.source_id} alias target`;
+          item.textContent = `${row.producer_id} → ${row.output_id} via ${row.ability_id}: ${row.requirements_use || row.requirements_show}; ${source}; ${reference.polarity}; ${reference.state || "state unspecified"}; ${context}`;
+          list.append(item);
+        }
+      }
+      selectionPanel.append(heading, list);
+    }
+
+    function renderRows() {
+      sourceVersion.textContent = report.source_version || "версия источника не указана";
+      profileBasis.textContent = report.profile_basis[profileSelect.value] || "";
+      const query = searchInput.value.toLowerCase();
+      const selected = report.actions.filter(row => {
+        const matchesProfile = row.profile === profileSelect.value;
+        const matchesRace = !raceSelect.value || row.race === raceSelect.value;
+        const references = [...row.use_references, ...row.show_references]
+          .map(reference => `${reference.object_id} ${reference.source_id}`).join(" ");
+        const ids = [row.producer_id, row.output_id, row.ability_id, row.button_id,
+          row.requirements_use, row.requirements_show, references];
+        return matchesProfile && matchesRace && ids.join(" ").toLowerCase().includes(query);
+      });
+      rowBody.replaceChildren();
+      for (const row of selected) {
+        const tr = document.createElement("tr");
+        const edge = document.createElement("td");
+        edge.append(idButton(row.producer_id), document.createTextNode(" → "), idButton(row.output_id));
+        const source = document.createElement("div");
+        source.className = "source";
+        source.textContent = `${row.race} · ${row.producer_layer} → ${row.output_layer}`;
+        edge.append(source);
+        tr.append(edge);
+        tr.append(cell(`${row.action} · ${row.ability_id} (${row.command_slot || "без слота"})`));
+        tr.append(cell(`${row.button_id || "—"} · ${row.button_state || "state unspecified"} · CButton ${row.button_defined}`));
+        tr.append(cell(row.requirements_use, "details"));
+        tr.append(cell(row.requirements_show, "details"));
+        tr.append(cell(`${row.status}${row.unresolved ? `: ${row.unresolved}` : ""}`, "details"));
+        rowBody.append(tr);
+      }
+      countLabel.textContent = `${selected.length} catalog rows; repeated commands are retained`;
+    }
+
+    profileSelect.addEventListener("change", () => {
+      renderSelection(searchInput.value);
+      renderRows();
+    });
+    raceSelect.addEventListener("change", () => {
+      renderSelection(searchInput.value);
+      renderRows();
+    });
+    searchInput.addEventListener("input", () => {
+      renderSelection(searchInput.value);
+      renderRows();
+    });
+    renderRows();
+  </script>
+</body>
+</html>

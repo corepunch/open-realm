@@ -220,6 +220,12 @@ animation_t const *G_GetAnimation(uint32_t modelindex, cstring_t animname) {
     return NULL;
 }
 
+#ifdef BZ_TESTS
+bool G_TestModelHasAnimations(uint32_t modelindex) {
+    return GetModel(modelindex) != NULL;
+}
+#endif
+
 void G_FreeModels(void) {
     FOR_LOOP(i, G_MAX_MODELS) {
         if (g_models[i].animations)

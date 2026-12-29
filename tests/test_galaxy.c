@@ -22,6 +22,18 @@
 #include "games/warcraft-3/jass/jass.h"
 #include "games/warcraft-3/jass/jstate.h"
 #include "games/starcraft-2/game/galaxy/galaxy_host.h"
+#include "games/starcraft-2/game/sc2_techtree.h"
+
+/* Standalone Galaxy tests link game natives without the game-owned HUD module. */
+bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control) {
+    (void)type; (void)path; (void)control; return false;
+}
+int32_t SC2_HUD_DialogControlLastCreated(void) { return 0; }
+bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
+                                      int32_t anchor, int32_t offset_x, int32_t offset_y) {
+    (void)control; (void)player; (void)anchor; (void)offset_x; (void)offset_y; return false;
+}
+void SC2_HUD_DialogControlsReset(void) {}
 
 #define BZ_GAL_INDEX_TEST_DECLS 5000 // declarations; exceeds VM bucket count; used to exercise collision chains
 
@@ -87,6 +99,21 @@ static unsigned int gal_void(jass_t *j)    { (void)j; return 0; }
 static unsigned int gal_true(jass_t *j) { return jass_pushboolean(j, 1); }
 static unsigned int gal_false_ret(jass_t *j) { return jass_pushboolean(j, 0); }
 static unsigned int gal_zero(jass_t *j)    { return jass_pushinteger(j, 0); }
+static int gal_test_group_marker;
+static int gal_test_unit_marker;
+static uint32_t gal_test_unit_group(jass_t *j) {
+    return jass_pushlighthandle(j, &gal_test_group_marker, "unitgroup");
+}
+static uint32_t gal_empty_unit_group_count(jass_t *j) {
+    (void)jass_checkhandle(j, 1, "unitgroup");
+    return jass_pushinteger(j, 2);
+}
+static uint32_t gal_null_unit_group_unit_from_end(jass_t *j) {
+    (void)jass_checkhandle(j, 1, "unitgroup");
+    int index = jass_checkinteger(j, 2);
+    if (index < -4) jass_rterror(j, "synthetic null-break safety limit");
+    return index > 0 ? jass_pushlighthandle(j, &gal_test_unit_marker, "unit") : jass_pushnullhandle(j, "unit");
+}
 static float gal_sound_length(cstring_t id, int asset) {
     return !strcmp(id, "IntroLine") && asset == 2 ? 2.5f : 0.0f;
 }
@@ -179,6 +206,9 @@ static jassModule_t gal_test_natives[] = {
     { "UnitRemove",                  gal_stub },
     { "UnitGroup",                   gal_stub },
     { "UnitGroupAdd",                gal_stub },
+    { "TestUnitGroup",               gal_test_unit_group },
+    { "UnitGroupCount",              gal_empty_unit_group_count },
+    { "UnitGroupUnitFromEnd",        gal_null_unit_group_unit_from_end },
     { "UnitFilter",                  gal_stub },
     { "CinematicFade",               gal_stub },
     { "CinematicMode",               gal_stub },
@@ -334,6 +364,42 @@ TEST(galaxy, parse_empty_function) {
     gal_state_t s = gal_new();
     T_ASSERT(gal_parse(&s, "void f() {}"));
     gal_destroy(&s);
+}
+
+TEST(galaxy, player_tech_permissions_are_scoped) {
+    SC2_TechTreeReset();
+    T_ASSERT(SC2_TechTreeRestrictionsEnabled(0));
+    T_ASSERT(SC2_TechTreeRestrictionsEnabled(1));
+    T_ASSERT(SC2_TechTreeAbilityIsAllowed(0,"Move",0));
+    T_ASSERT(SC2_TechTreeSetAbilityAllowed(0,"Move",0,false));
+    T_ASSERT(!SC2_TechTreeAbilityIsAllowed(0,"Move",0));
+    T_ASSERT(SC2_TechTreeAbilityIsAllowed(1,"Move",0));
+    T_ASSERT(SC2_TechTreeSetRestrictionsEnabled(0,false));
+    T_ASSERT(!SC2_TechTreeAbilityIsAllowed(0,"Move",0));
+    T_ASSERT(SC2_TechTreeSetAbilityAllowed(0,"Move",0,true));
+    T_ASSERT(SC2_TechTreeAbilityIsAllowed(0,"Move",0));
+    T_ASSERT(!SC2_TechTreeSetAbilityAllowed(32,"Move",0,true));
+    T_ASSERT(!SC2_TechTreeSetAbilityAllowed(0,"Move",-1,true));
+    T_ASSERT(SC2_TechTreeUnitAllowed(0,"Marine"));
+    T_ASSERT(SC2_TechTreeSetUnitAllowed(0,"Marine",false));
+    T_ASSERT(!SC2_TechTreeUnitAllowed(0,"Marine"));
+    T_ASSERT(SC2_TechTreeUnitAllowed(1,"Marine"));
+    SC2_TechTreeReset();
+}
+
+TEST(galaxy, player_upgrade_levels_are_bounded_and_scoped) {
+    SC2_TechTreeReset();
+    T_ASSERT(SC2_TechTreeUpgradeCount(0,"Stimpack",SC2_TECH_COUNT_COMPLETE_ONLY)==0);
+    T_ASSERT(SC2_TechTreeUpgradeApplyLevel(0,"Stimpack",1,3));
+    T_ASSERT(SC2_TechTreeUpgradeCount(0,"Stimpack",SC2_TECH_COUNT_COMPLETE_ONLY)==1);
+    T_ASSERT(SC2_TechTreeUpgradeCount(0,"Stimpack",SC2_TECH_COUNT_QUEUED_OR_BETTER)==1);
+    T_ASSERT(SC2_TechTreeUpgradeCount(1,"Stimpack",SC2_TECH_COUNT_COMPLETE_ONLY)==0);
+    T_ASSERT(SC2_TechTreeUpgradeApplyLevel(0,"Stimpack",2,3));
+    T_ASSERT(!SC2_TechTreeUpgradeApplyLevel(0,"Stimpack",1,3));
+    T_ASSERT(SC2_TechTreeUpgradeCount(0,"Stimpack",SC2_TECH_COUNT_COMPLETE_ONLY)==3);
+    T_ASSERT(!SC2_TechTreeUpgradeApplyLevel(32,"Stimpack",1,3));
+    T_ASSERT(!SC2_TechTreeUpgradeApplyLevel(0,"",1,3));
+    SC2_TechTreeReset();
 }
 
 TEST(galaxy, parse_function_with_return) {
@@ -707,6 +773,39 @@ TEST(galaxy, vm_for_loop_empty_clauses_and_break) {
         "    for ( ; gv_n > 0 ; ) { gv_n -= 2; }\n"
         "    if (gv_n != -1) { TestFail(\"for without step should still loop\"); }\n"
         "}"));
+    gal_destroy(&s);
+}
+
+TEST(galaxy, vm_break_on_typed_null_unit_group_result) {
+    gal_state_t s = gal_new();
+    bool loaded = gal_parse(&s,
+        "native unitgroup TestUnitGroup();\n"
+        "native int UnitGroupCount(unitgroup group, int filter);\n"
+        "native unit UnitGroupUnitFromEnd(unitgroup group, int index);\n"
+        "native void TestFail(string msg);\n"
+        "void scan() {\n"
+        "    unitgroup group;\n"
+        "    int count;\n"
+        "    unit u;\n"
+        "    int visited = 0;\n"
+        "    group = TestUnitGroup();\n"
+        "    count = UnitGroupCount(group, 0);\n"
+        "    for (;; count -= 1) {\n"
+        "        u = UnitGroupUnitFromEnd(group, count);\n"
+        "        if (u == null) { break; }\n"
+        "        visited += 1;\n"
+        "    }\n"
+        "    if (visited != 2) { TestFail(\"prior nonnull handles should be visited before null\"); }\n"
+        "    if (count != 0) { TestFail(\"break should skip the for step\"); }\n"
+        "}\n"
+        "void main() { scan(); }");
+    T_ASSERT(loaded);
+    if (loaded) {
+        T_ASSERT(jass_startcoroutinebyname(s.j, "main") != NULL);
+        jass_runevents(s.j);
+        T_ASSERT(!jass_rterror_pending(s.j));
+        if (jass_rterror_pending(s.j)) jass_rterror_clear(s.j);
+    }
     gal_destroy(&s);
 }
 
@@ -1430,9 +1529,9 @@ TEST(galaxy, vm_unit_order_append_waits_for_idle) {
     T_ASSERT(gal_run(&s,
         "native point Point(fixed x, fixed y); native abilcmd AbilityCommand(string name, int index);"
         "native order OrderTargetingPoint(abilcmd command, point target);"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();"
         "native bool UnitIssueOrder(unit value, order valueOrder, int queue);"
-        "void main() { unit value = UnitCreate(1, \"Flyer\", 0, 1, Point(0.0, 0.0), 0.0);"
+        "void main() { unitgroup sc2_created_value=UnitCreate(1, \"Flyer\", 0, 1, Point(0.0, 0.0), 0.0); unit value=UnitLastCreated();"
         "UnitIssueOrder(value, OrderTargetingPoint(AbilityCommand(\"move\", 0), Point(1.0, 0.0)), 0);"
         "UnitIssueOrder(value, OrderTargetingPoint(AbilityCommand(\"move\", 0), Point(2.0, 0.0)), 1); }"));
     T_EQ(gal_move_count, 0);
@@ -1812,7 +1911,7 @@ TEST(galaxy, vm_event_null_region_does_not_abort) {
         "native point RegionGetCenter(region r);\n"
         "native void TimerPause(timer t, bool pause);\n"
         "native void TriggerAddEventUnitDied(trigger t, unitref u);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native void UnitKill(unit u);\n"
         "native unit EventUnit();\n"
@@ -1826,7 +1925,7 @@ TEST(galaxy, vm_event_null_region_does_not_abort) {
         "    TriggerAddEventUnitRangePoint(TriggerCreate(\"on_die\"), null, null, 1.0, true);\n"
         "    TriggerAddEventUnitRangePoint(TriggerCreate(\"on_die\"), null, RegionGetCenter(null), 1.0, true);\n"
         "    TimerPause(null, true);\n"
-        "    unit u = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
+        "    unitgroup sc2_created_u=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit u=UnitLastCreated();\n"
         "    TriggerAddEventUnitDied(TriggerCreate(\"on_die_real\"), null);\n"
         "    UnitKill(u);\n"
         "    if (gv_dead != 1 || EventUnit() != null) { TestFail(\"later death callback\"); }\n"
@@ -1841,7 +1940,7 @@ TEST(galaxy, vm_event_null_abilcmd_matches_any_order) {
     T_ASSERT(gal_run(&s,
         "native void TestFail(string msg);\n"
         "native trigger TriggerCreate(string name);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native abilcmd AbilityCommand(string name, int index);\n"
         "native string AbilityCommandGetAbility(abilcmd command);\n"
@@ -1857,7 +1956,7 @@ TEST(galaxy, vm_event_null_abilcmd_matches_any_order) {
         "bool on_any(bool testConds, bool runActions) { gv_any = gv_any + 1; return true; }\n"
         "bool on_stop(bool testConds, bool runActions) { gv_stop = gv_stop + 1; return true; }\n"
         "void main() {\n"
-        "    unit mover = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
+        "    unitgroup sc2_created_mover=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit mover=UnitLastCreated();\n"
         "    abilcmd moveCommand = AbilityCommand(\"move\", 0);\n"
         "    if (AbilityCommandGetAbility(moveCommand) != \"move\" || AbilityCommandGetCommand(moveCommand) != 0) { TestFail(\"stored abilcmd\"); }\n"
         "    int i = 0; while (i < 2000) { i = i + 1; if (AbilityCommand(\"move\", 0) != moveCommand) { TestFail(\"abilcmd identity\"); } }\n"
@@ -1895,12 +1994,12 @@ TEST(galaxy, vm_unit_state_writable_flags) {
     galaxy_reset(); gal_ent_reset(); gal_ent_bind(); gal_use_natives();
     T_ASSERT(gal_run(&s,
         "native void TestFail(string msg);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native void UnitSetState(unit u, int state, bool value);\n"
         "native bool UnitTestState(unit u, int state);\n"
         "void main() {\n"
-        "    unit u = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
+        "    unitgroup sc2_created_u=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit u=UnitLastCreated();\n"
         "    UnitSetState(u, 18, false);\n"
         "    UnitSetState(u, 20, true);\n"
         "    if (UnitTestState(u, 18) || !UnitTestState(u, 20)) { TestFail(\"writable state\"); }\n"
@@ -1927,8 +2026,7 @@ TEST(galaxy, vm_event_unit_response) {
         "native unit EventUnit();\n"
         "native unit EventUnitCreatedUnit();\n"
         "native unit EventUnitCargo();\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
-        "native unit UnitLastCreated();\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native unitref UnitRefFromUnit(unit u);\n"
         "native void UnitKill(unit u);\n"
@@ -1968,10 +2066,10 @@ TEST(galaxy, vm_event_unit_response) {
         "void main() {\n"
         "    TriggerAddEventUnitCreated(TriggerCreate(\"on_create\"), null, \"\", \"\");\n"
         "    TriggerAddEventUnitCreated(TriggerCreate(\"on_decoy\"), null, \"Nope\", \"\");\n"
-        "    gv_ship = UnitCreate(1, \"Dropship\", 0, 1, Point(0.0, 0.0), 0.0);\n"
-        "    gv_a = UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0);\n"
-        "    gv_b = UnitCreate(1, \"Marine\", 0, 1, Point(2.0, 0.0), 0.0);\n"
-        "    gv_c = UnitCreate(1, \"Marine\", 0, 1, Point(3.0, 0.0), 0.0);\n"
+        "    UnitCreate(1, \"Dropship\", 0, 1, Point(0.0, 0.0), 0.0); gv_ship = UnitLastCreated();\n"
+        "    UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0); gv_a = UnitLastCreated();\n"
+        "    UnitCreate(1, \"Marine\", 0, 1, Point(2.0, 0.0), 0.0); gv_b = UnitLastCreated();\n"
+        "    UnitCreate(1, \"Marine\", 0, 1, Point(3.0, 0.0), 0.0); gv_c = UnitLastCreated();\n"
         "    if (gv_created != 4 || gv_decoy != 0) { TestFail(\"create filter\"); }\n"
         "    gv_ta = TriggerCreate(\"on_a\"); gv_tany = TriggerCreate(\"on_any\");\n"
         "    TriggerAddEventUnitDied(gv_ta, UnitRefFromUnit(gv_a));\n"
@@ -2011,7 +2109,7 @@ TEST(galaxy, vm_event_death_is_transition) {
         "native trigger TriggerCreate(string name);\n"
         "native void TriggerAddEventUnitDied(trigger t, unitref u);\n"
         "native void TriggerAddEventUnitRevive(trigger t, unitref u);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native void UnitKill(unit u);\n"
         "native void UnitRevive(unit u);\n"
@@ -2019,7 +2117,7 @@ TEST(galaxy, vm_event_death_is_transition) {
         "bool on_die(bool testConds, bool runActions) { gv_died = gv_died + 1; return true; }\n"
         "bool on_revive(bool testConds, bool runActions) { gv_revived = gv_revived + 1; return true; }\n"
         "void main() {\n"
-        "    unit u = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
+        "    unitgroup sc2_created_u=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit u=UnitLastCreated();\n"
         "    TriggerAddEventUnitDied(TriggerCreate(\"on_die\"), null);\n"
         "    TriggerAddEventUnitRevive(TriggerCreate(\"on_revive\"), null);\n"
         "    UnitRevive(u);\n"
@@ -2039,7 +2137,7 @@ TEST(galaxy, vm_event_cargo_unload_starts_at_transport) {
     T_ASSERT(gal_run(&s,
         "native void TestFail(string msg);\n"
         "native trigger TriggerCreate(string name);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native region RegionRect(fixed minx, fixed miny, fixed maxx, fixed maxy);\n"
         "native void TriggerAddEventUnitRegion(trigger t, unitref u, region r, bool state);\n"
@@ -2051,7 +2149,7 @@ TEST(galaxy, vm_event_cargo_unload_starts_at_transport) {
         "bool on_origin_left(bool testConds, bool runActions) { gv_origin_left = gv_origin_left + 1; return true; }\n"
         "bool on_landed(bool testConds, bool runActions) { gv_landed = gv_landed + 1; return true; }\n"
         "void main() {\n"
-        "    unit ship = UnitCreate(1, \"Dropship\", 0, 1, Point(20.0, 20.0), 0.0);\n"
+        "    unitgroup sc2_created_ship=UnitCreate(1, \"Dropship\", 0, 1, Point(20.0, 20.0), 0.0); unit ship=UnitLastCreated();\n"
         "    TriggerAddEventUnitRegion(TriggerCreate(\"on_origin_left\"), null, RegionRect(-5.0, -5.0, 5.0, 5.0), false);\n"
         "    TriggerAddEventUnitRegion(TriggerCreate(\"on_landed\"), null, RegionRect(15.0, 22.0, 25.0, 30.0), true);\n"
         "    UnitCargoCreate(ship, \"Marine\", 1);\n"
@@ -2074,7 +2172,7 @@ TEST(galaxy, vm_unit_queries) {
     galaxy_reset(); gal_ent_reset(); gal_ent_bind(); gal_use_natives();
     T_ASSERT(gal_run(&s,
         "native void TestFail(string msg);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native void UnitSelect(unit u, int player, bool select);\n"
         "native void UnitGroupSelect(unitgroup g, int player, bool select);\n"
@@ -2103,9 +2201,9 @@ TEST(galaxy, vm_unit_queries) {
         "native void UnitResetTeamColorIndex(unit u);\n"
         "native bool UnitTestPlane(unit u, int plane);\n"
         "void main() {\n"
-        "    unit a = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
-        "    unit b = UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0);\n"
-        "    unit ship = UnitCreate(1, \"Dropship\", 0, 1, Point(5.0, 5.0), 0.0);\n"
+        "    unitgroup sc2_created_a=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit a=UnitLastCreated();\n"
+        "    unitgroup sc2_created_b=UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0); unit b=UnitLastCreated();\n"
+        "    unitgroup sc2_created_ship=UnitCreate(1, \"Dropship\", 0, 1, Point(5.0, 5.0), 0.0); unit ship=UnitLastCreated();\n"
         "    unitgroup both = UnitGroupEmpty(); UnitGroupAdd(both, a); UnitGroupAdd(both, b);\n"
         "    UnitSelect(a, 1, true);\n"
         "    if (!UnitIsSelected(a, 1) || UnitIsSelected(a, 2) || UnitIsSelected(b, 1)) { TestFail(\"select\"); }\n"
@@ -2135,9 +2233,9 @@ TEST(galaxy, vm_unit_queries) {
         gal_state_t t = gal_new();
         gal_use_natives();
         T_ASSERT(gal_run(&t,
-            "native void UnitResetTeamColorIndex(unit u); native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+            "native void UnitResetTeamColorIndex(unit u); native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
             "native point Point(fixed x, fixed y);\n"
-            "void main() { UnitResetTeamColorIndex(UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0)); }"));
+            "void main() { UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); UnitResetTeamColorIndex(UnitLastCreated()); }"));
         T_EQ(gal_ents[gal_ent_n - 1].color, -1);
         T_ASSERT(!gal_run(&t,
             "native int UnitCargoValue(unit u, int value); native unit UnitLastCreated();\n"
@@ -2154,7 +2252,7 @@ TEST(galaxy, vm_unit_catalog_state) {
     galaxy_reset(); gal_ent_reset(); gal_ent_bind(); gal_use_natives();
     T_ASSERT(gal_parse(&s,
         "native void TestFail(string msg);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native int UnitAbilityCount(unit u);\n"
         "native string UnitAbilityGet(unit u, int index);\n"
@@ -2187,8 +2285,8 @@ TEST(galaxy, vm_unit_catalog_state) {
         "native void UnitBehaviorSetDuration(unit u, string behavior, fixed duration);\n"
         "unit gv_a = null; unit gv_b = null;\n"
         "void main() {\n"
-        "    gv_a = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
-        "    gv_b = UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0);\n"
+        "    UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); gv_a = UnitLastCreated();\n"
+        "    UnitCreate(1, \"Marine\", 0, 1, Point(1.0, 0.0), 0.0); gv_b = UnitLastCreated();\n"
         "    if (UnitAbilityCount(gv_a) != 3 || UnitAbilityGet(gv_a, 3) != \"Stimpack\" || UnitAbilityGet(gv_a, 4) != \"\") { TestFail(\"abil list\"); }\n"
         "    if (!UnitAbilityExists(gv_a, \"attack\") || UnitAbilityExists(gv_a, \"Yamato\")) { TestFail(\"abil exists\"); }\n"
         "    UnitAbilityEnable(gv_a, \"Stimpack\", false); UnitAbilityShow(gv_a, \"Stimpack\", false);\n"
@@ -2234,7 +2332,7 @@ TEST(galaxy, vm_event_spatial_and_order) {
     T_ASSERT(gal_parse(&s,
         "native void TestFail(string msg);\n"
         "native trigger TriggerCreate(string name);\n"
-        "native unit UnitCreate(int count, string type, int flags, int player, point where, fixed angle);\n"
+        "native unitgroup UnitCreate(int count, string type, int flags, int player, point where, fixed angle); native unit UnitLastCreated();\n"
         "native point Point(fixed x, fixed y);\n"
         "native unitref UnitRefFromUnit(unit u);\n"
         "native region RegionRect(fixed minx, fixed miny, fixed maxx, fixed maxy);\n"
@@ -2266,8 +2364,8 @@ TEST(galaxy, vm_event_spatial_and_order) {
         "bool on_idle(bool testConds, bool runActions) { gv_idle = gv_idle + 1; return true; }\n"
         "bool on_busy(bool testConds, bool runActions) { gv_busy = gv_busy + 1; return true; }\n"
         "void main() {\n"
-        "    unit mover = UnitCreate(1, \"Marine\", 0, 1, Point(30.0, 30.0), 0.0);\n"
-        "    unit anchor = UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0);\n"
+        "    unitgroup sc2_created_mover=UnitCreate(1, \"Marine\", 0, 1, Point(30.0, 30.0), 0.0); unit mover=UnitLastCreated();\n"
+        "    unitgroup sc2_created_anchor=UnitCreate(1, \"Marine\", 0, 1, Point(0.0, 0.0), 0.0); unit anchor=UnitLastCreated();\n"
         "    region area = RegionRect(0.0, 0.0, 10.0, 10.0);\n"
         "    point origin = Point(0.0, 0.0);\n"
         "    TriggerAddEventUnitRegion(TriggerCreate(\"on_enter\"), UnitRefFromUnit(mover), area, true);\n"
@@ -2314,6 +2412,7 @@ TEST(galaxy, vm_event_time_and_player) {
         "native trigger TriggerCreate(string name);\n"
         "native void TriggerAddEventTimePeriodic(trigger t, fixed interval, int timeType);\n"
         "native void TriggerAddEventTimeElapsed(trigger t, fixed time, int timeType);\n"
+        "const int c_timeGame = 0;\n"
         "native timer TimerCreate();\n"
         "native void TimerStart(timer t, fixed duration, bool periodic, int timeType);\n"
         "native timer TimerLastStarted();\n"
@@ -2353,7 +2452,7 @@ TEST(galaxy, vm_event_time_and_player) {
         "bool on_dmg(bool testConds, bool runActions) { gv_bad = 7; return true; }\n"
         "void main() {\n"
         "    timer periodic;\n"
-        "    TriggerAddEventTimePeriodic(TriggerCreate(\"on_per\"), 0.2, 0);\n"
+        "    TriggerAddEventTimePeriodic(TriggerCreate(\"on_per\"), 0.2, c_timeGame);\n"
         "    TriggerAddEventTimeElapsed(TriggerCreate(\"on_once\"), 0.3, 0);\n"
         "    TriggerAddEventTimePeriodic(TriggerCreate(\"on_ai\"), 0.2, 2);\n"
         "    gv_timer = TimerCreate();\n"
@@ -2403,5 +2502,6 @@ TEST(galaxy, vm_event_time_and_player) {
 }
 
 #include "test_galaxy_foundations.h"
+#include "test_galaxy_values.h"
 
 #endif /* BZ_TESTS */

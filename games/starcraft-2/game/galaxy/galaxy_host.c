@@ -1,6 +1,7 @@
 /* SC2 Galaxy host. Missing bindings raise protected script errors; see galaxy-native-coverage.json for legacy stubs. */
 
 #include "galaxy_host.h"
+#include "games/starcraft-2/game/sc2_techtree.h"
 #include "games/warcraft-3/jass/jass_api.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,6 +123,7 @@ void galaxy_loaded_reset(void);
 
 void galaxy_reset(void) {
     sc2_objectives_reset();
+    SC2_HUD_DialogControlsReset();
     sc2_text_expressions_reset();
     sc2_collections_reset();
     memset(sc2_filters,0,sizeof(sc2_filters)); sc2_filter_n=1;
@@ -206,11 +208,18 @@ jass_t *galaxy_open(handle_t (*readfile)(cstring_t, uint32_t *),
      * making initialization O(n^2) in the JASS VM's linked-list variable lookup. */
     strlcpy(path, sc2_gdir, sizeof(path));
     strlcat(path, "/MapScript.galaxy", sizeof(path));
-    if (!jass_dofile(vm, path))
-        fprintf(stderr, "galaxy_open: failed to load MapScript.galaxy from %s\n", sc2_gdir);
-    if (jass_rterror_pending(vm)) {
-        fprintf(stderr, "galaxy_open: error: %s\n", jass_rterror_message(vm));
+    bool loaded = jass_dofile(vm, path);
+    if (!loaded || jass_rterror_pending(vm)) {
+        if (jass_rterror_pending(vm))
+            fprintf(stderr, "galaxy_open: failed to parse MapScript.galaxy from %s: %s\n",
+                    sc2_gdir, jass_rterror_message(vm));
+        else
+            fprintf(stderr, "galaxy_open: MapScript.galaxy is missing or unreadable in %s\n", sc2_gdir);
         jass_rterror_clear(vm);
+        /* Script parsing only registers declarations. Preserve unit handles
+         * populated by SC2_SpawnEntities before this optional script load. */
+        jass_close(vm);
+        return NULL;
     }
     return vm;
 }
@@ -378,6 +387,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "Cos",                                 sc2_Cos },
     { "DataTableSetString",                  sc2_DataTableSetString },
     { "DataTableValueExists",                sc2_DataTableValueExists },
+    { "DialogControlHookupStandard",         sc2_DialogControlHookupStandard },
+    { "DialogControlLastCreated",             sc2_DialogControlLastCreated },
+    { "DialogControlSetPosition",             sc2_DialogControlSetPosition },
     { "DialogControlSetPropertyAsText",      sc2_DialogControlSetPropertyAsText },
     { "DialogControlSetVisible",             sc2_DialogControlSetVisible },
     { "DifficultyEnabled",                   sc2_DifficultyEnabled },
@@ -465,9 +477,12 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "IntToString",                         sc2_IntToString },
     { "IntToText",                           sc2_IntToText },
     { "MaxF",                                sc2_MaxF },
+    { "MaxI",                                sc2_MaxI },
     { "MinF",                                sc2_MinF },
+    { "MinI",                                sc2_MinI },
     { "MinimapPing",                         sc2_MinimapPing },
     { "ModF",                                sc2_ModF },
+    { "ModI",                                sc2_ModI },
     { "ObjectiveCreate",                     sc2_ObjectiveCreate },
     { "ObjectiveDestroy",                    sc2_ObjectiveDestroy },
     { "ObjectiveGetName",                    sc2_ObjectiveGetName },
@@ -599,11 +614,13 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "SoundtrackPlay",                      sc2_SoundtrackPlay },
     { "SquareRoot",                          sc2_SquareRoot },
     { "StringExternal",                      sc2_StringExternal },
+    { "StringLength",                        sc2_StringLength },
     { "TextExpressionSetToken",              sc2_TextExpressionSetToken },
     { "TextExpressionAssemble",              sc2_TextExpressionAssemble },
     { "StringReplaceWord",                   sc2_StringReplaceWord },
     { "StringSub",                           sc2_StringSub },
     { "StringToText",                        sc2_StringToText },
+    { "StringToFixed",                       sc2_StringToFixed },
     { "StringWord",                          sc2_StringWord },
     { "Tan",                                 sc2_Tan },
     { "TechTreeAbilityAllow",                sc2_TechTreeAbilityAllow },
@@ -615,8 +632,13 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TechTreeUpgradeCount",                sc2_TechTreeUpgradeCount },
     { "TextCase",                            sc2_TextCase },
     { "TimerCreate",                         sc2_TimerCreate },
+    { "TimerGetDuration",                    sc2_TimerGetDuration },
+    { "TimerGetElapsed",                     sc2_TimerGetElapsed },
+    { "TimerGetRemaining",                   sc2_TimerGetRemaining },
+    { "TimerIsPaused",                       sc2_TimerIsPaused },
     { "TimerLastStarted",                    sc2_TimerLastStarted },
     { "TimerPause",                          sc2_TimerPause },
+    { "TimerRestart",                        sc2_TimerRestart },
     { "TimerStart",                          sc2_TimerStart },
     { "TransmissionClear",                   sc2_TransmissionClear },
     { "TransmissionClearAll",                sc2_TransmissionClearAll },
@@ -755,6 +777,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitGroupRemove",                     sc2_UnitGroupRemove },
     { "UnitGroupTestPlane",                  sc2_UnitGroupTestPlane },
     { "UnitGroupUnit",                       sc2_UnitGroupUnit },
+    { "UnitGroupUnitFromEnd",                sc2_UnitGroupUnitFromEnd },
     { "UnitGroupWaitUntilIdle",              sc2_UnitGroupWaitUntilIdle },
     { "UnitInventoryGroup",                  sc2_UnitInventoryGroup },
     { "UnitIsAlive",                         sc2_UnitIsAlive },
@@ -868,7 +891,8 @@ static jassModule_t sc2_galaxy_natives[] = {
 jassModule_t const *galaxy_get_natives(void) { return sc2_galaxy_natives; }
 
 /* Combat publishes the same unit response handles as native property/death operations. */
-void galaxy_combat_damage(jass_t *vm, void *source, void *target, float damage, bool died) {
+void galaxy_combat_damage(jass_t *vm, void *source, void *target, float damage,
+                          bool shields_changed, bool life_changed, bool died) {
     if (!vm) return;
     int32_t source_h=0,target_h=0;
     FOR_LOOP(i,sc2_gunit_n) {
@@ -879,6 +903,35 @@ void galaxy_combat_damage(jass_t *vm, void *source, void *target, float damage, 
     sc2evresp_t event={ .unit=target_h,.source=source_h,.source_player=sc2_ev_owner(source_h),.player=sc2_ev_owner(target_h),.amount=damage,.death=died,.dmg=true };
     event.type=SC2_EV_ATTACKED; sc2_ev_emit(vm,event);
     event.type=SC2_EV_DAMAGED; sc2_ev_emit(vm,event);
-    event.type=SC2_EV_PROP; event.ival=0; sc2_ev_emit(vm,event);
+    event.type=SC2_EV_PROP;
+    if (shields_changed) { event.ival=8; sc2_ev_emit(vm,event); }
+    if (life_changed) { event.ival=0; sc2_ev_emit(vm,event); }
     if (died) { event.type=SC2_EV_DIED; sc2_ev_emit(vm,event); }
+}
+
+/* Selection changes are synchronous with the edict bit update so EventUnit and EventPlayer
+ * remain valid for the duration of the callback, including nested selection calls. */
+void galaxy_unit_selection_changed(jass_t *vm, void *unit, int player, bool selected) {
+    int32_t handle;
+    if (!vm || !unit || player < 0 || player >= 32) return;
+    handle = sc2_unit_register(vm, unit);
+    if (!handle) return;
+    sc2_ev_emit(vm, (sc2evresp_t){
+        .type = SC2_EV_SELECT,
+        .unit = handle,
+        .player = player,
+        .ival = selected,
+    });
+}
+
+/* Resource/supply updates are authoritative game-module writes, but use the
+ * same event shape as Galaxy PlayerModifyProperty natives. */
+void galaxy_player_property_changed(jass_t *vm, int player, int property, float value) {
+    if (!vm || player < 0 || player >= 32 || property < 0 || property >= 16 || !isfinite(value)) return;
+    sc2_ev_emit(vm, (sc2evresp_t){
+        .type = SC2_EV_PLAYER_PROP,
+        .player = player,
+        .ival = property,
+        .amount = value,
+    });
 }

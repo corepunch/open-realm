@@ -47,10 +47,7 @@ static bool SC2_ObjectIsMobile(sc2MapObject_t const *object) {
     if (object->unit_flags & SC2_UNIT_FLAG_MOVABLE) {
         return true;
     }
-    if (strstr(object->name, "CommandCenter") || strstr(object->model, "CommandCenter")) {
-        return false;
-    }
-    return true;
+    return object->unit_properties[20] > 0.0f;
 }
 
 static float SC2_ObjectSpawnZ(sc2MapObject_t const *object, bool flying) {
@@ -91,11 +88,27 @@ static float SC2_ObjectCollisionRadius(sc2MapObject_t const *object, float radiu
  * kills, ownership and selection. Called by SC2_UnitTransform after catalog lookup,
  * and by in-engine tests that construct objects directly. */
 static bool SC2_UnitTransformFrom(edict_t *ent, sc2MapObject_t const *obj) {
-    if (!ent || !ent->inuse || !ent->unit.initialized) return false;
+    if (!ent || !ent->inuse || !ent->unit.initialized || !obj || !obj->model[0]) return false;
+    bool const was_accounted=ent->economy.accounted;
+    if (was_accounted && !SC2_EconomyUnaccountUnit(ent)) {
+        fprintf(stderr,"SC2_UnitTransform: cannot remove previous supply accounting for unit %u\n",ent->s.number);
+        return false;
+    }
     float lp=SC2_UnitProperty(&ent->unit,1), ep=SC2_UnitProperty(&ent->unit,5), sp=SC2_UnitProperty(&ent->unit,9);
     float kills=ent->unit.kills; uint32_t player=ent->s.player, sel=ent->selected;
     sc2UnitState_t previous=ent->unit;
     SC2_UnitInit(ent,obj);
+    SC2_HarvestInitResource(ent);
+    ent->construction_complete=true;
+    ent->economy_supply_provider_active=ent->unit.supplies_made>0.0f;
+    if (was_accounted && !SC2_EconomyAccountUnit(ent)) {
+        ent->unit=previous;
+        if (!SC2_EconomyAccountUnit(ent))
+            fprintf(stderr,"SC2_UnitTransform: failed to restore supply accounting for unit %u\n",ent->s.number);
+        fprintf(stderr,"SC2_UnitTransform: cannot account transformed unit %u as '%s'\n",ent->s.number,obj->name);
+        return false;
+    }
+    SC2_HarvestEntityTransformed(ent);
     ent->unit.map_id=previous.map_id; ent->unit.states=previous.states; ent->unit.ai_options=previous.ai_options;
     memcpy(ent->unit.custom,previous.custom,sizeof(ent->unit.custom));
     memcpy(ent->unit.cooldowns,previous.cooldowns,sizeof(ent->unit.cooldowns));
@@ -113,8 +126,14 @@ static bool SC2_UnitTransformFrom(edict_t *ent, sc2MapObject_t const *obj) {
 }
 static bool SC2_UnitTransform(edict_t *ent, cstring_t newType) {
     sc2MapObject_t obj;
-    if (!SC2_MapResolveUnit(newType,&obj)) return false;
-    return SC2_UnitTransformFrom(ent,&obj);
+    if (!SC2_MapResolveUnit(newType,&obj) || !obj.model[0]) return false;
+    if (!SC2_UnitTransformFrom(ent,&obj)) return false;
+    SC2_ProductionCancel(ent,true);
+    return true;
+}
+bool SC2_ProductionTransformUnit(edict_t *ent,cstring_t newType) {
+    sc2MapObject_t obj;
+    return SC2_MapResolveUnit(newType,&obj) && obj.model[0] && SC2_UnitTransformFrom(ent,&obj);
 }
 
 static uint32_t SC2_EdictNumber(edict_t const *ent) {
@@ -152,21 +171,43 @@ static bool SC2_IsSelectable(edict_t const *ent, uint32_t player) {
 
 /* Selection replaces membership, including empty/invalid requests, then reconciles the client cache. */
 static void SC2_Select(edict_t *clent, uint32_t argc, cstring_t argv[]) {
-    uint32_t player = SC2_ClientPlayer(clent), count = 0;
+    uint32_t player = SC2_ClientPlayer(clent), request_count = 0, count = 0;
     uint32_t ids[MAX_SELECTED_ENTITIES];
+    uint32_t requested[MAX_SELECTED_ENTITIES];
+    bool desired[SC2_MAX_EDICTS] = { false };
+    bool changed[SC2_MAX_EDICTS] = { false };
 
-    FOR_LOOP(i, globals.num_edicts) sc2_edicts[i].selected &= ~(1 << player);
-    for (uint32_t i = 1; i < argc && count < MAX_SELECTED_ENTITIES; i++) {
+    for (uint32_t i = 1; i < argc && request_count < MAX_SELECTED_ENTITIES; i++) {
         uint32_t num = (uint32_t)atoi(argv[i]);
         if (num >= (uint32_t)globals.num_edicts || !SC2_CanSelectUnit(&sc2_edicts[num]) || (!sc2_edicts[num].unit.initialized && sc2_edicts[num].s.player!=player)) continue;
-        if (sc2_edicts[num].selected & (1 << player)) continue;
-        sc2_edicts[num].selected |= 1 << player;
-        ids[count++] = num;
+        if (!desired[num]) { desired[num] = true; requested[request_count++] = num; }
     }
+    FOR_LOOP(i, globals.num_edicts) {
+        bool selected = (sc2_edicts[i].selected & (1u << player)) != 0;
+        if (selected != desired[i]) changed[i] = SC2_UnitSelectionAssign(&sc2_edicts[i], (int)player, desired[i]);
+    }
+    /* Apply the full input set before firing callbacks so later entries cannot overwrite their changes. */
+    FOR_LOOP(i, globals.num_edicts) if (changed[i] && sc2_edicts[i].inuse &&
+            (((sc2_edicts[i].selected & (1u << player)) != 0) == desired[i]) &&
+            (!desired[i] || (SC2_CanSelectUnit(&sc2_edicts[i]) &&
+                (sc2_edicts[i].unit.initialized || sc2_edicts[i].s.player == player))))
+        SC2_UnitSelectionPublish(&sc2_edicts[i], (int)player, desired[i]);
+    /* Event callbacks may change membership synchronously; serialize requested survivors first. */
+    bool included[SC2_MAX_EDICTS] = { false };
+    FOR_LOOP(i, request_count) {
+        uint32_t num = requested[i];
+        if (sc2_edicts[num].inuse && (sc2_edicts[num].selected & (1u << player))) {
+            ids[count++] = num; included[num] = true;
+        }
+    }
+    FOR_LOOP(i, globals.num_edicts)
+        if ((sc2_edicts[i].selected & (1u << player)) && !included[i] && count < MAX_SELECTED_ENTITIES) ids[count++] = i;
     gi.Write(PF_BYTE, &(int32_t){svc_set_selection});
     gi.Write(PF_BYTE, &(int32_t){count});
     FOR_LOOP(i, count) gi.Write(PF_LONG, &(int32_t){ids[i]});
     gi.unicast(clent);
+    /* This packet includes the complete current set, so it also drains any script dirtiness. */
+    sc2_level.selection_dirty &= ~(1u << player);
 }
 
 /* Galaxy UnitSelect changes membership on the server; send each affected client its list once per frame. */
@@ -239,7 +280,8 @@ static void SC2_MoveSelected(edict_t *clent, vec2_t const *target) {
             continue;
         }
         /* Smart point orders use the same authored Move permission as buttons. */
-        if (ent->unit.initialized && !SC2_HUD_CommandEnabled(ent, "move,Move")) continue;
+        if (ent->unit.initialized && !SC2_CommandEnabled(ent, "move,Move", NULL)) continue;
+        SC2_HarvestCancel(ent);
         ent->order.kind=1; ent->order.target=0;
         SC2_OrderMove(ent,target);
         issued=true;
@@ -590,8 +632,10 @@ static void SC2_GalaxyPlaySound(cstring_t sound_id, int asset) {
     fprintf(stderr, "SC2_GalaxyPlaySound: %s -> %s\n", sound_id, path);
 }
 
-/* Galaxy-created units use the same catalog-derived render and movement state as map units. */
-static void *SC2_GalaxyCreateUnit(cstring_t unit_type, int player, float x, float y, float angle) {
+/* All runtime-created units share the map catalog and render initialization path. */
+static edict_t *SC2_CreateRuntimeUnit(cstring_t unit_type, int player, float x, float y,
+                                      float angle, bool commit_reserved_supply,
+                                      float reserved_supply, bool account_supply_made) {
     sc2MapObject_t object;
     cstring_t model;
     if (!SC2_MapResolveUnit(unit_type, &object)) {
@@ -599,6 +643,10 @@ static void *SC2_GalaxyCreateUnit(cstring_t unit_type, int player, float x, floa
         return NULL;
     }
     model = object.model;
+    if (!model[0]) {
+        fprintf(stderr, "SC2_GalaxyCreateUnit: catalog unit '%s' has no resolved model\n", unit_type);
+        return NULL;
+    }
     if (globals.num_edicts >= globals.max_edicts) {
         fprintf(stderr, "SC2_GalaxyCreateUnit: FATAL: edict pool full (%u/%u) — galaxy unit '%s' "
                 "(player=%d at %.1f,%.1f) DROPPED, will never render; raise SC2_MAX_EDICTS in g_sc2_local.h\n",
@@ -625,10 +673,32 @@ static void *SC2_GalaxyCreateUnit(cstring_t unit_type, int player, float x, floa
         sc2_edicts[ent->s.number].move.height = object.move_height;
         SC2_UnitAnimation(ent, "Stand");
     SC2_UnitInit(ent,&object);
+    SC2_HarvestInitResource(ent);
+    ent->construction_complete=true;
+    ent->economy_supply_provider_active=ent->unit.supplies_made>0.0f;
+    bool const accounted=commit_reserved_supply ?
+        SC2_EconomyCommitReservedUnit(ent,reserved_supply,account_supply_made) :
+        SC2_EconomyAccountUnit(ent);
+    if (!accounted) {
+        fprintf(stderr,"SC2 runtime create: cannot account supply for '%s' owner %d\n",unit_type,player);
+        SC2_UnitRemove(ent);
+        return NULL;
+    }
     SC2_LinkUnit(ent);
             fprintf(stderr, "SC2_GalaxyCreateUnit: ent=%u type=%s model=%s mover=%s mobile=%d collision=%.2f player=%d at (%.1f,%.1f)\n",
                     ent->s.number, unit_type, model, object.mover, !!sc2_edicts[ent->s.number].move.mobile, ent->collision, player, x, y);
     return ent;
+}
+
+edict_t *SC2_ProductionCreateUnit(cstring_t unit_type, int player, float x, float y,
+                                  float angle, float reserved_supply,
+                                  bool account_supply_made) {
+    return SC2_CreateRuntimeUnit(unit_type,player,x,y,angle,true,reserved_supply,
+                                 account_supply_made);
+}
+
+static void *SC2_GalaxyCreateUnit(cstring_t unit_type, int player, float x, float y, float angle) {
+    return SC2_CreateRuntimeUnit(unit_type,player,x,y,angle,false,0.0f,true);
 }
 
 static void SC2_InitGalaxyHost(void) {
@@ -687,10 +757,14 @@ static void SC2_InitClients(void) {
 }
 
 static void SC2_Init(void) {
+    SC2_ProductionReset();
+    SC2_HarvestReset();
     memset(sc2_edicts,  0, sizeof(sc2_edicts));
     memset(sc2_clients, 0, sizeof(sc2_clients));
     memset(sc2_waypoints, 0, sizeof(sc2_waypoints));
     memset(&sc2_level, 0, sizeof(sc2_level));
+    SC2_TechTreeReset();
+    SC2_TechTreeBindCatalog();
 
     globals.edicts     = sc2_edicts;
     globals.num_edicts = SC2_MAX_CLIENTS;
@@ -702,6 +776,8 @@ static void SC2_Init(void) {
 }
 
 static void SC2_Shutdown(void) {
+    SC2_ProductionReset();
+    SC2_HarvestReset();
     if (sc2_level.vm) { galaxy_close(sc2_level.vm); sc2_level.vm = NULL; }
     G_FreeModels();
     SC2_HUD_ResetMap();
@@ -711,12 +787,15 @@ static void SC2_Shutdown(void) {
 static void SC2_SpawnEntities(void);
 
 static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
+    SC2_ProductionReset();
+    SC2_HarvestReset();
     if (!CM_LoadMap(mapFilename, yield)) {
         return false;
     }
     gi.ApplyLobbySettings((mapInfo_t *)CM_GetMapInfo());
     if (sc2_level.vm) { galaxy_close(sc2_level.vm); sc2_level.vm = NULL; }
     else galaxy_reset();
+    SC2_TechTreeReset();
     gi.ClearWorld();
     SC2_SpawnEntities();
     /* Register HUD configstrings after memset(&sv,...) in SV_Map wipes them. */
@@ -752,6 +831,9 @@ static void SC2_SpawnEntities(void) {
         uint32_t number;
 
         if (!object->model[0]) {
+            if (object->type == SC2_OBJECT_UNIT)
+                fprintf(stderr, "SC2_SpawnEntities: cannot create catalog unit '%s': no resolved model\n",
+                        object->type_name[0] ? object->type_name : object->name);
             continue;
         }
         if (globals.num_edicts >= globals.max_edicts) {
@@ -785,6 +867,12 @@ static void SC2_SpawnEntities(void) {
         sc2_edicts[number].move.height = object->move_height;
         if (object->type == SC2_OBJECT_UNIT) {
             SC2_UnitInit(ent,object);
+            SC2_HarvestInitResource(ent);
+            ent->construction_complete=true;
+            ent->economy_supply_provider_active=ent->unit.supplies_made>0.0f;
+            if (!SC2_EconomyAccountUnit(ent))
+                fprintf(stderr,"SC2_SpawnEntities: cannot account supply for map unit '%s' owner %u\n",
+                        object->name,object->player);
             SC2_UnitAnimation(ent, "Stand");
             if (sc2_gunit_n < SC2_MAX_EDICTS) sc2_gunits[sc2_gunit_n++]=ent;
 
@@ -803,6 +891,8 @@ static void SC2_RunFrame(void) {
     /* Tick Galaxy VM — runs pending coroutines (cutscene waits, camera pans). */
     if (sc2_level.vm && sc2_level.scriptsStarted)
         galaxy_tick(sc2_level.vm);
+    SC2_ProductionTick();
+    SC2_HarvestTick();
     if (sc2_level.selection_dirty) SC2_FlushScriptSelection();
     SC2_UpdateCamera();
     for (uint32_t c=0;c<globals.max_clients;c++) {
@@ -985,7 +1075,7 @@ static void SC2_CmdKill(edict_t *ent) {
     if (!unit) { SC2_CheatPrintf(ent, "SC2: kill requires a selected unit"); return; }
     float health = unit->unit.vitals[0].value;
     unit->unit.vitals[0].value = 0;
-    galaxy_combat_damage(sc2_level.vm, NULL, unit, health, true);
+    galaxy_combat_damage(sc2_level.vm, NULL, unit, health, false, true, true);
     SC2_UnitChanged(unit);
     SC2_CheatPrintf(ent, "SC2: killed entity %u (%s)", unit->s.number, unit->unit.type);
 }
@@ -1041,6 +1131,8 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (!strcmp(argv[0], "morph")) { SC2_CmdMorph(ent, argc, argv); return; }
     if (!strcmp(argv[0], "burrow")) { SC2_CmdBurrow(ent); return; }
     if (!strcmp(argv[0],"button") && argc>1) { SC2_CommandButton(ent,argv[1]); return; }
+    if (!strcmp(argv[0],"cardbutton") && argc>1) { SC2_CommandCardButton(ent,(uint32_t)atoi(argv[1])); return; }
+    if (!strcmp(argv[0],"cancelproduction")) { SC2_ProductionCancelSelected(ent,true); return; }
     if (!strcmp(argv[0],"cancel")) { SC2_CancelCommand(ent); return; }
     if (!strcmp(argv[0],"minimapping")) {
         ent->client->minimap_signal=!ent->client->minimap_signal;
@@ -1050,7 +1142,10 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (!strcmp(argv[0],"minimapterrain")) { ent->client->ps.stats[UI_PLAYERSTAT_GAME_VARIANT]^=SC2_MINIMAP_HIDE_TERRAIN; return; }
     if (!strcmp(argv[0],"minimapcolors")) { ent->client->ps.stats[UI_PLAYERSTAT_GAME_VARIANT]^=SC2_MINIMAP_ALLIANCE_COLORS; return; }
     if (!strcmp(argv[0], "select")) {
-        if (argc>1 && ent->client->pending_order && SC2_CommandTarget(ent,(uint32_t)atoi(argv[1]))) return;
+        if (ent->client->pending_order || ent->client->pending_action) {
+            if (argc>1) SC2_CommandTarget(ent,(uint32_t)atoi(argv[1]));
+            return;
+        }
         SC2_CancelCommand(ent);
         SC2_Select(ent, argc, argv);
         return;
@@ -1066,6 +1161,10 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
             /* A ground click clears selection unless a command is targeting. */
             SC2_Select(ent,1,argv); return;
         }
+        if (ent->client->pending_order || ent->client->pending_action) {
+            SC2_CommandPoint(ent,&loc);
+            return;
+        }
         SC2_CancelCommand(ent);
         SC2_MoveSelected(ent,&loc);
         return;
@@ -1074,7 +1173,10 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
         if (argc < 2) {
             return;
         }
-        SC2_CancelCommand(ent);
+        if (ent->client->pending_order || ent->client->pending_action) {
+            SC2_CommandTarget(ent,(uint32_t)atoi(argv[1]));
+            return;
+        }
         if (!SC2_CommandTarget(ent,(uint32_t)atoi(argv[1]))) SC2_MoveToTargetEntity(ent,(uint32_t)atoi(argv[1]));
     }
 }
@@ -1149,4 +1251,16 @@ struct game_export *GetGameAPI(struct game_import *import) {
 
 #ifdef BZ_TESTS
 #include "tests/t_control.h"
+#include "tests/t_combat.h"
+#include "tests/t_roster_coverage.h"
+#include "tests/t_roster.h"
+#include "tests/t_tech_tree.h"
+#include "tests/t_tech_tree_chains.h"
+#include "tests/t_economy.h"
+#include "tests/t_harvest.h"
+#include "tests/t_production.h"
+#include "tests/t_unit_actions.h"
+#include "tests/t_retail_economy_actions.h"
+#include "tests/t_retail_hud_card.h"
+#include "tests/t_campaign.h"
 #endif

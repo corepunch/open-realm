@@ -1,4 +1,5 @@
 #include "games/starcraft-2/common/sc2_coords.h"
+#include "games/starcraft-2/common/sc2_target_filter.h"
 
 /* galaxy_unit.h — unit, unitgroup, and unittype natives */
 
@@ -45,30 +46,58 @@ static bool sc2_unit_location_handle(int32_t h, sc2GPoint_t *p) {
 static uint32_t sc2_UnitCreate(jass_t *j) {
     int32_t   count  = jass_checkinteger(j, 1);
     cstring_t type   = jass_checkstring(j, 2);
+    int32_t   style  = jass_checkinteger(j, 3);
     int32_t   player = jass_checkinteger(j, 4);
     int32_t   pt_h   = (int32_t)(uintptr_t)jass_checkhandle(j, 5, "point");
     float  angle  = SC2_FacingRadians(jass_checknumber(j, 6));
     float  x = 0.0f, y = 0.0f;
     if (pt_h > 0 && pt_h < sc2_gpoint_n) { x = sc2_gpoints[pt_h].x; y = sc2_gpoints[pt_h].y; }
-    int32_t handle = 0;
-    sc2_last_unit_group = sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
-    for (int32_t i = 0; i < count && sc2_gunit_n < MAX_GALAXY_UNITS; i++) {
-        void *ent = sc2_galaxy_on_unit_create ?
-            sc2_galaxy_on_unit_create(type ? type : "", (int)player, x, y, angle) : NULL;
-        if (!ent)
-            fprintf(stderr, "sc2_UnitCreate: on_unit_create returned NULL for type '%s' (%ld/%ld) — unit will be invisible\n",
-                    type ? type : "(null)", (long)(i + 1), (long)count);
-        handle = sc2_unit_register(j,ent);
-        if (handle) {
-            sc2_group_append(j,&sc2_unit_groups[sc2_last_unit_group],handle);
-            sc2_ev_note_xy(handle, x, y);
-            /* Creation is its own event; EventUnit and EventUnitCreatedUnit are the new unit. */
-            sc2_ev_emit(j, (sc2evresp_t){ .type = SC2_EV_CREATED, .unit = handle, .created = handle, .player = player });
-        }
-        sc2_last_unit_handle = handle;
+    int32_t group = 0, last_handle = 0;
+    if (jass_rterror_pending(j)) return jass_pushnullhandle(j,"unitgroup");
+    if (count < 0) { jass_rterror(j, "UnitCreate count cannot be negative"); return jass_pushnullhandle(j,"unitgroup"); }
+    if (style) { jass_rterror(j, "UnitCreate nonzero create-style flags are unsupported"); return jass_pushnullhandle(j,"unitgroup"); }
+    if ((uint32_t)count > MAX_GALAXY_UNITS - sc2_gunit_n) {
+        jass_rterror(j, "UnitCreate count exceeds available Galaxy unit handles");
+        return jass_pushnullhandle(j,"unitgroup");
     }
-    return handle ? jass_pushlighthandle(j, (handle_t)(uintptr_t)handle, "unit")
-                  : jass_pushnullhandle(j, "unit");
+    group = sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    sc2_last_unit_group = group;
+    sc2_last_unit_handle = 0;
+    if (!group) return jass_pushnullhandle(j,"unitgroup");
+    for (int32_t i = 0; i < count; i++) {
+        void *ent;
+        if (sc2_gunit_n >= MAX_GALAXY_UNITS) {
+            jass_rterror(j, "UnitCreate exhausted Galaxy unit handles during nested creation");
+            break;
+        }
+        if (!sc2_galaxy_on_unit_create) {
+            jass_rterror(j, "UnitCreate game callback is unavailable");
+            break;
+        }
+        ent = sc2_galaxy_on_unit_create(type ? type : "", (int)player, x, y, angle);
+        if (!ent) {
+            jass_rterror(j, "UnitCreate could not create unit type");
+            break;
+        }
+        int32_t handle = sc2_unit_register(j,ent);
+        if (!handle) {
+            if (sc2_galaxy_unit_remove) sc2_galaxy_unit_remove(ent);
+            break;
+        }
+        sc2_group_append(j,&sc2_unit_groups[group],handle);
+        last_handle = handle;
+        sc2_last_unit_group = group;
+        sc2_last_unit_handle = last_handle;
+        if (jass_rterror_pending(j)) break;
+        sc2_ev_note_xy(handle, x, y);
+        /* Creation is its own event; EventUnit and EventUnitCreatedUnit are the new unit. */
+        sc2_ev_emit(j, (sc2evresp_t){ .type = SC2_EV_CREATED, .unit = handle, .created = handle, .player = player });
+        /* Nested creation owns the last-created globals only while its callback is active. */
+        sc2_last_unit_group = group;
+        sc2_last_unit_handle = last_handle;
+        if (jass_rterror_pending(j)) break;
+    }
+    return jass_pushlighthandle(j, (handle_t)(uintptr_t)group, "unitgroup");
 }
 
 static uint32_t sc2_UnitLastCreated(jass_t *j) {
@@ -76,7 +105,9 @@ static uint32_t sc2_UnitLastCreated(jass_t *j) {
         jass_pushlighthandle(j, (handle_t)(uintptr_t)sc2_last_unit_handle, "unit") :
         jass_pushnullhandle(j, "unit");
 }
-static uint32_t sc2_UnitLastCreatedGroup(jass_t *j) { return jass_pushlighthandle(j,(handle_t)(uintptr_t)sc2_last_unit_group,"unitgroup"); }
+static uint32_t sc2_UnitLastCreatedGroup(jass_t *j) {
+    return sc2_last_unit_group ? jass_pushlighthandle(j,(handle_t)(uintptr_t)sc2_last_unit_group,"unitgroup") : jass_pushnullhandle(j,"unitgroup");
+}
 static void *sc2_ent_from_handle(jass_t *j, int idx) {
     int32_t h = (int32_t)(uintptr_t)jass_checkhandle(j, idx, "unit");
     return (h > 0 && h <= (int32_t)sc2_gunit_n) ? sc2_gunits[h - 1] : NULL;
@@ -520,7 +551,11 @@ static bool sc2_filter_match(jass_t *j,int32_t h,int player,sc2UnitFilter_t cons
     if (!u) return false;
     /* Visibility/cloak/construction require systems not yet implemented.
      * Reject such queries explicitly instead of falsely satisfying conditions. */
-    uint64_t supported=((1ull<<28)-1) | (1ull<<33) | (1ull<<35) | (1ull<<37) | (1ull<<38) | (1ull<<39);
+    uint64_t supported=((1ull<<(SC2_TARGET_HEROIC+1))-1) |
+                       (((1ull<<(SC2_TARGET_PREVENT_REVEAL-SC2_TARGET_WORKER+1))-1)<<SC2_TARGET_WORKER) |
+                       (1ull<<SC2_TARGET_DEAD) | (1ull<<SC2_TARGET_HIDDEN) |
+                       (1ull<<SC2_TARGET_INVULNERABLE) | (1ull<<SC2_TARGET_HAS_ENERGY) |
+                       (1ull<<SC2_TARGET_HAS_SHIELDS);
     if ((filter->required|filter->excluded)&~supported) { jass_rterror(j,"Unsupported Galaxy unit filter bits"); return false; }
     uint64_t flags=u->target_flags;
     int owner=sc2_galaxy_unit_owner ? sc2_galaxy_unit_owner(sc2_gunits[h-1]) : -1;
@@ -530,13 +565,13 @@ static bool sc2_filter_match(jass_t *j,int32_t h,int player,sc2UnitFilter_t cons
     else flags|=1ull<<4;
     bool air=sc2_galaxy_unit_is_flying && sc2_galaxy_unit_is_flying(sc2_gunits[h-1]);
     flags&=~((1ull<<5)|(1ull<<6)); flags|=1ull<<(air?5:6);
-    if (u->vitals[1].max_value>0) flags|=1ull<<24;
-    if (u->vitals[2].max_value>0) flags|=1ull<<25;
-    if (!SC2_UnitAlive(u)) flags|=1ull<<33;
-    if (SC2_UnitHidden(u)) flags|=1ull<<35;
-    if (u->states&(1u<<SC2_UNIT_INVULNERABLE)) flags|=1ull<<37;
-    if (u->vitals[1].value>0) flags|=1ull<<38;
-    if (u->vitals[2].value>0) flags|=1ull<<39;
+    if (u->vitals[1].max_value>0) flags|=1ull<<SC2_TARGET_CAN_HAVE_ENERGY;
+    if (u->vitals[2].max_value>0) flags|=1ull<<SC2_TARGET_CAN_HAVE_SHIELDS;
+    if (!SC2_UnitAlive(u)) flags|=1ull<<SC2_TARGET_DEAD;
+    if (SC2_UnitHidden(u)) flags|=1ull<<SC2_TARGET_HIDDEN;
+    if (u->states&(1u<<SC2_UNIT_INVULNERABLE)) flags|=1ull<<SC2_TARGET_INVULNERABLE;
+    if (u->vitals[1].value>0) flags|=1ull<<SC2_TARGET_HAS_ENERGY;
+    if (u->vitals[2].value>0) flags|=1ull<<SC2_TARGET_HAS_SHIELDS;
     return (flags & filter->required)==filter->required && !(flags & filter->excluded);
 }
 static uint32_t sc2_UnitFilterMatch(jass_t *j) {

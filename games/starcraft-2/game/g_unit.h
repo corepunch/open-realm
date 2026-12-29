@@ -46,6 +46,15 @@ static void SC2_UnitChanged(void *ptr) {
     if (dead) ent->svflags |= SVF_DEADMONSTER; else ent->svflags &= ~SVF_DEADMONSTER;
     if (dead != was_dead) {
         ent->move.moving=false; ent->move.path.valid=false; ent->s.ability=0; ent->selected=0;
+        if (dead) {
+            SC2_ProductionCancel(ent,true);
+            SC2_HarvestUnitDied(ent);
+            if (ent->economy.accounted && !SC2_EconomyUnitDied(ent))
+                fprintf(stderr,"SC2 UnitChanged: supply release failed on death for unit %u\n",ent->s.number);
+        } else if (!ent->economy.accounted &&
+                   !SC2_EconomyAccountUnitState(ent,ent->economy_supply_provider_active)) {
+            fprintf(stderr,"SC2 UnitChanged: supply restore failed on revive for unit %u\n",ent->s.number);
+        }
         SC2_UnitAnimation(ent,dead ? "Death" : "Stand");
     }
     if (SC2_UnitHidden(u)) ent->s.renderfx |= RF_HIDDEN;
@@ -58,9 +67,14 @@ static void SC2_UnitChanged(void *ptr) {
     if (ent->order.turreted) ent->s.hover_value=SC2_PackTurretAngle(ent->order.turret_angle);
     SC2_LinkUnit(ent);
 }
-static void SC2_UnitRemove(void *ptr) {
+void SC2_UnitRemove(void *ptr) {
     edict_t *ent=ptr;
     if (SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse) return;
+    SC2_ProductionCancel(ent,false);
+    SC2_HarvestEntityRemoved(ent);
+    if (ent->economy.accounted && !SC2_EconomyUnaccountUnit(ent))
+        fprintf(stderr,"SC2 UnitRemove: supply accounting failed for unit %u owner %u\n",
+                ent->s.number,ent->economy.player);
     sc2_level.selection_dirty|=ent->selected;
     gi.UnlinkEntity(ent); ent->inuse=false; ent->selected=0;
     memset(&ent->move,0,sizeof(ent->move));
@@ -69,23 +83,52 @@ static void SC2_UnitRemove(void *ptr) {
 static void SC2_UnitSetOwner(void *ptr,int player,bool change_color) {
     edict_t *ent=ptr;
     if (!ent || !ent->inuse) return;
-    if (change_color) ent->s.effect_flags &= ~EFX_TEAM_COLOR_MASK;
-    else if (!(ent->s.effect_flags & EFX_TEAM_COLOR_MASK)) {
-        if (ent->s.player >= 31) { fprintf(stderr,"SC2 UnitSetOwner: team color %u cannot fit the existing snapshot override\n",ent->s.player); return; }
-        ent->s.effect_flags |= (ent->s.player+1)<<EFX_TEAM_COLOR_SHIFT;
+    if (player<0 || player>=32) {
+        fprintf(stderr,"SC2 UnitSetOwner: invalid player %d for unit %u\n",player,ent->s.number);
+        return;
     }
+    uint32_t const old_player=ent->s.player;
+    if (ent->production && (uint32_t)player!=old_player) SC2_ProductionCancel(ent,true);
+    uint32_t effect_flags=ent->s.effect_flags;
+    if (change_color) effect_flags &= ~EFX_TEAM_COLOR_MASK;
+    else if (!(effect_flags & EFX_TEAM_COLOR_MASK)) {
+        if (old_player>=31) { fprintf(stderr,"SC2 UnitSetOwner: team color %u cannot fit the existing snapshot override\n",old_player); return; }
+        effect_flags |= (old_player+1)<<EFX_TEAM_COLOR_SHIFT;
+    }
+    ent->s.player=(uint32_t)player;
+    if (ent->economy.accounted && !SC2_EconomyOwnerChanged(ent,old_player)) {
+        ent->s.player=old_player;
+        fprintf(stderr,"SC2 UnitSetOwner: supply transfer failed for unit %u (%u -> %d)\n",
+                ent->s.number,old_player,player);
+        return;
+    }
+    ent->s.effect_flags=effect_flags;
     sc2_level.selection_dirty|=ent->selected;
-    ent->s.player=player; ent->selected=0;
+    ent->selected=0;
+}
+/* All selection producers apply one transition here, then publish the same event payload. */
+static bool SC2_UnitSelectionAssign(void *ptr,int player,bool select) {
+    edict_t *ent=ptr;
+    if (!ent || !ent->inuse || player<0 || player>=32) return false;
+    uint32_t bit=1u<<player, before=ent->selected;
+    if (select) ent->selected |= bit; else ent->selected &= ~bit;
+    if (ent->selected != before) {
+        sc2_level.selection_dirty |= bit;
+        return true;
+    }
+    return false;
+}
+static void SC2_UnitSelectionPublish(void *ptr,int player,bool select) {
+    galaxy_unit_selection_changed(sc2_level.vm,ptr,player,select);
 }
 /* Script selection skips the ownership test player input needs, but never selects the dead or hidden. */
 static void SC2_UnitSelect(void *ptr,int player,bool select) {
     edict_t *ent=ptr; sc2UnitState_t const *u=SC2_UnitState(ent);
     if (!ent || !ent->inuse || player<0 || player>=32) return;
-    uint32_t bit=1u<<player, before=ent->selected;
-    if (select && u && SC2_UnitAlive(u) && (u->states & (1u<<SC2_UNIT_SELECTABLE)) && !SC2_UnitHidden(u))
-        ent->selected |= bit;
-    else if (!select) ent->selected &= ~bit;
-    if (ent->selected != before) sc2_level.selection_dirty |= bit;
+    if (select) {
+        if (u && SC2_UnitAlive(u) && (u->states & (1u<<SC2_UNIT_SELECTABLE)) && !SC2_UnitHidden(u))
+            if (SC2_UnitSelectionAssign(ent,player,true)) SC2_UnitSelectionPublish(ent,player,true);
+    } else if (SC2_UnitSelectionAssign(ent,player,false)) SC2_UnitSelectionPublish(ent,player,false);
 }
 static bool SC2_UnitIsSelected(void *ptr,int player) {
     edict_t const *ent=ptr; return ent && ent->inuse && player>=0 && player<32 && (ent->selected & (1u<<player));

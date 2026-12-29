@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Catalog>
     <CUnit default="1"><LifeStart value="1"/><LifeMax value="1"/><Speed value="0"/></CUnit>
-    <CUnit id="InfantryBase"><Name value="Unit/Name/##id##"/><LifeArmor value="2"/><Attributes index="Biological" value="1"/><FlagArray index="PreventDefeat" value="1"/><CardLayouts><LayoutButtons Face="Move" Type="AbilCmd" AbilCmd="move,Move" Row="0" Column="0"/><LayoutButtons Face="Stop" Type="AbilCmd" AbilCmd="stop,Stop" Row="0" Column="1"/></CardLayouts><LifeStart value="73"/><LifeMax value="91"/><LifeRegenRate value="1.5"/>
+    <CUnit id="InfantryBase"><Name value="Unit/Name/##id##"/><LifeArmor value="2"/><Attributes index="Biological" value="1"/><FlagArray index="PreventDefeat" value="1"/><CardLayouts><LayoutButtons Face="Move" Type="AbilCmd" AbilCmd="move,Move" Row="0" Column="0"/><LayoutButtons Face="Stop" Type="AbilCmd" AbilCmd="stop,Stop" Row="0" Column="1"/></CardLayouts><CardLayouts CardId="WorkerBuild"><LayoutButtons index="0" Face="BuildFirst" Type="AbilCmd" AbilCmd="Build,Build1" Row="1" Column="0"/><LayoutButtons index="1" Face="BuildRemoved" Type="AbilCmd" AbilCmd="Build,Build2" Row="1" Column="1"/></CardLayouts><LifeStart value="73"/><LifeMax value="91"/><LifeRegenRate value="1.5"/>
         <EnergyStart value="17"/><EnergyMax value="31"/><ShieldStart value="11"/><ShieldMax value="19"/>
         <Speed value="3.75"/><Food value="-2"/>
         <AbilArray Link="stop"/><AbilArray Link="move"/></CUnit>
@@ -20,5 +20,25 @@
         <Actor value="SupplyDepotActor"/>
         <Footprint value="Footprint2x2"/>
         <Mover value="Ground"/>
+    </CUnit>
+    <CUnit id="ShieldArmorParentFixture" parent="InfantryBase">
+        <Actor value="MarineActor"/>
+        <ShieldsStart value="17"/><ShieldsMax value="29"/><ShieldRegenRate value="2.5"/><ShieldArmor value="3"/>
+    </CUnit>
+    <CUnit id="ShieldedPluralFixture" parent="ShieldArmorParentFixture"><Actor value="MarineActor"/></CUnit>
+    <CUnit id="ShieldedZeroArmorFixture" parent="ShieldArmorParentFixture"><Actor value="MarineActor"/><ShieldArmor value="0"/></CUnit>
+    <CUnit id="ShieldedSingularFixture" parent="InfantryBase">
+        <Actor value="MarineActor"/>
+        <ShieldStart value="13"/><ShieldMax value="23"/><ShieldRegenRate value="1.5"/>
+    </CUnit>
+    <CUnit id="Zealot">
+        <Actor value="ZealotFixtureActor"/><Mover value="Ground"/><Radius value="0.75"/>
+        <LifeStart value="120"/><LifeMax value="120"/><ShieldStart value="50"/><ShieldMax value="50"/>
+        <Speed value="2.25"/><Food value="2"/><AbilArray Link="Move"/><WeaponArray Link="ZealotFixtureWeapon"/>
+    </CUnit>
+    <CUnit id="Zergling">
+        <Actor value="ZerglingFixtureActor"/><Mover value="Ground"/><Radius value="0.375"/>
+        <LifeStart value="35"/><LifeMax value="35"/><Speed value="4.25"/><Food value="0.5"/>
+        <AbilArray Link="Move"/><WeaponArray Link="ZerglingFixtureWeapon"/>
     </CUnit>
 </Catalog>

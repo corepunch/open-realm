@@ -28,6 +28,7 @@ static inline float SC2_LerpDegrees(float a, float b, float k) {
 #define SC2_UNIT_FLAG_WORKER       0x00000002
 #define SC2_UNIT_FLAG_RESOURCE     0x00000004
 #define SC2_UNIT_FLAG_STRUCTURE    0x00000008
+#include "sc2_target_filter.h"
 #define SC2_LIGHT_KEY              0
 #define SC2_LIGHT_FILL             1
 #define SC2_LIGHT_BACK             2
@@ -391,6 +392,16 @@ void          SC2_MapShutdown(void);
 sc2Map_t     *SC2_MapCurrent(void);
 cstring_t        SC2_MapResolveUnitModel(cstring_t unit_type);
 bool          SC2_MapResolveUnit(cstring_t unit_type, sc2MapObject_t *object);
+#ifdef BZ_TESTS
+bool          SC2_TestModelDataDefaultSkipsPI(cstring_t xml);
+bool          SC2_TestResolveModelDataPath(cstring_t xml, cstring_t model_id, string_t output, uint32_t output_size);
+bool          SC2_TestResolveUnitStrings(cstring_t xml, cstring_t unit_id,
+                                         string_t actor, uint32_t actor_size,
+                                         string_t mover, uint32_t mover_size);
+bool          SC2_TestResolveActorModel(cstring_t actor_xml, cstring_t model_xml, cstring_t unit_xml,
+                                        cstring_t unit_id, string_t model, uint32_t model_size,
+                                        string_t footprint, uint32_t footprint_size);
+#endif
 /* Resolved CUnit AbilArray/WeaponArray/BehaviorArray links (SC2_LINK_*), in slot order; returns the count. */
 uint32_t      SC2_MapUnitLinks(cstring_t unit_type, int kind, char (*out)[SC2_LINK_LEN], uint32_t max);
 cstring_t        SC2_MapResolveSound(cstring_t sound_id, int asset);

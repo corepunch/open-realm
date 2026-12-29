@@ -56,7 +56,7 @@ sc2BaseFrame_t *SC2_HUD_EnsureLayout(uint32_t *count);
 /* Per-frame HUD writers called from G_RunFrame */
 void SC2_HUD_WriteResourcePanel(edict_t *ent);
 void SC2_HUD_WriteConsolePanel(edict_t *ent);
-void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2BaseFrame_t *root, edict_t const *unit);
+void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2BaseFrame_t *root, edict_t *client, edict_t const *unit);
 
 /* Set the model index used by FT_PORTRAIT frames on the next console write.
  * Call before SC2_HUD_WriteConsolePanel when a unit is selected. */
@@ -72,5 +72,14 @@ void SC2_HUD_PrepareMinimap(edict_t const *client, sc2BaseFrame_t *root);
 void SC2_HUD_PrepareUnitPanel(edict_t const *unit, uint32_t selected_count);
 void SC2_HUD_ReserveTree(sc2BaseFrame_t const *frames, uint32_t count, sc2BaseFrame_t const *root);
 void SC2_HUD_ReserveAncestors(sc2BaseFrame_t const *frames, sc2BaseFrame_t const *frame);
-bool SC2_HUD_CommandEnabled(edict_t const *unit, cstring_t abilcmd);
+/* Galaxy standard controls resolve against the active GameUI layout and are
+ * serialized only for players whose HUD snapshot includes the control. */
+bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control);
+int32_t SC2_HUD_DialogControlLastCreated(void);
+bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
+                                      int32_t anchor, int32_t offset_x, int32_t offset_y);
+void SC2_HUD_DialogControlsReset(void);
+void SC2_HUD_SetActivePlayer(uint32_t player);
+void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count);
+void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count);
 #endif /* SC2_HUD_H */

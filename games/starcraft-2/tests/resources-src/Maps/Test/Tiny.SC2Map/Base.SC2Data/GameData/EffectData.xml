@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="us-ascii"?>
 <Catalog>
+    <CEffectDamage id="TemplateWeapon"><Amount value="7"/></CEffectDamage>
+    <CEffectDamage id="ZeroPeriodWeapon"><Amount value="9"/></CEffectDamage>
+    <CEffectDamage id="NoLegacyEffect"><Amount value="11"/></CEffectDamage>
+    <CEffectDamage id="OverrideTemplateDamage"><Amount value="13"/></CEffectDamage>
     <CEffectDamage id="GuassRifleDamage">
         <Amount value="6"/>
     </CEffectDamage>

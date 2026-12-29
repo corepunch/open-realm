@@ -1,15 +1,13 @@
 # Galaxy Native Coverage and Implementation Priorities
 
-This is the Markdown companion to [the JSON inventory](galaxy-native-coverage.json), captured from the local client on September 27,
-2026 after the event-callback and unit-native bindings. It records **818 reachable script functions, 191 missing bindings, and 126
-placeholder candidates**. See [Galaxy scripting](galaxy-scripting.md) for protected errors and runtime evidence, and
+This is the Markdown companion to [the JSON inventory](galaxy-native-coverage.json). The 818-function snapshot captured on September 27, 2026 and the earlier TRaynor01 figures below are historical, unrerun snapshots. See [Galaxy scripting](galaxy-scripting.md) for protected errors and runtime evidence, and
 [presentation state](galaxy-presentation.md) for the implemented objective/actor/catalog subset.
 
 The unit selection, cargo and order queries, AI option, team color, plane, ability, weapon, behavior, cooldown, and charge natives are also bound now. They keep bookkeeping on the unit without running catalog behavior; see [Unit state](galaxy-scripting.md#unit-state). `GameCheatsEnabled`, `TextExpressionSetToken`/`TextExpressionAssemble` and `PlayerGroupNextPlayer` are bound for the 5.0 CampaignLib route below. The snapshot below still lists them as missing until the audit is rerun.
 
-## Current (5.0) Data
+## Historical 5.0 TRaynor01 Snapshot (Unrerun)
 
-Running the same audit over the 5.0 TRaynor01 `MapScript.galaxy`, NativeLib, LibertyLib and CampaignLib finds 876 reachable
+That unrerun audit over the 5.0 TRaynor01 `MapScript.galaxy`, NativeLib, LibertyLib and CampaignLib recorded 876 reachable
 functions, 234 missing bindings, and 121 placeholder candidates. The largest missing families are Dialog (25), Purchase (24),
 Research (20), Text (16), Trigger (14), Game (13), Mercenary (13), Victory (11) and Bank (10).
 
@@ -17,6 +15,33 @@ At runtime the 5.0 `gt_Initialization_Func` calls `libCamp_gf_LoadCampaignData` 
 the campaign meta UI, so the intro cannot start until the dialog subsystem exists. With the natives above bound, the bounded run
 stops at `DialogControlHookupStandard`, which hooks the standard `ObjectivePanel` frame. The next calls are `DialogControlLastCreated`
 and `DialogControlSetPosition`. These need a dialog-control model owned by the server-authored UI, not individual stubs.
+
+## Retail 5.0.17.98310 Static Inventory
+
+A read-only audit of all 115 retail map scripts resolves profile libraries recursively from CASC and analyzes each map independently. TriggerLib include resolution uses full case-insensitive paths and the profile package order; Nova maps use the Void campaign dependencies plus Nova assets. No includes remain unresolved. The table shows each profile’s per-map reachable-function range and the union of native prototypes reachable across that profile’s maps. “Unregistered” counts reachable native prototypes with no host binding; placeholder candidates are restricted to reachable declared natives.
+
+| Profile | Maps | Reachable functions per map | Reachable native prototypes | Registered | Unregistered | Placeholder candidates |
+|---|---:|---:|---:|---:|---:|---:|
+| Liberty | 41 | 188–2,716 | 953 | 417 | 536 | 151 |
+| Swarm | 38 | 441–1,760 | 899 | 398 | 501 | 136 |
+| Void | 26 | 1,368–2,454 | 974 | 409 | 565 | 138 |
+| Nova | 10 | 1,346–1,909 | 858 | 376 | 482 | 127 |
+
+Across the retail files, `natives.galaxy` declares 2,200 unique native prototypes. `GameDataAllNatives.galaxy` has no direct native prototypes; it is an include manifest for generated GameData declarations. The CASC listing has 1,048 `.galaxy` files and one separate `requirementsai.galaxy.unused` file. Across the 1,048 `.galaxy` files, 440 names appear outside `natives.galaxy`; one of those (`AIGetTime`) is duplicated, so the union is 2,639 names (2,200 + 439 additional). The current host registry has 607 names: 599 match `natives.galaxy`, 1,601 core declarations have no registered name, and 207 core names match the placeholder pattern. Across all retail Galaxy declarations, 600 are registered, 2,039 are unregistered, and 208 are placeholder candidates. The per-profile rows overlap; their unique union reaches 1,331 declared natives, of which 473 are registered, 858 are unregistered, and 163 are reachable placeholder candidates.
+
+There are 50 distinct `TriggerLibs/...` include spellings whose basename exists in multiple profile packages. Three candidate groups have identical bodies and 47 have differing bodies. The audit resolves them by full include path and verified profile package order; it does not silently choose an arbitrary basename match. The current counts supersede an earlier interim pass that used flattened basename matching and omitted some inherited profile libraries. This pass includes literal `TriggerCreate` callback roots from every recursively included file and masks strings and comments before ordinary call extraction. A readable per-map report was retained outside the repository during this audit; the summary above is stored in the JSON inventory.
+
+The reproducible read-only CASC staging and export process is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit). To export Galaxy sources while preserving their virtual paths and rerun the per-map analysis, use a fresh output directory:
+
+```sh
+"$SC2_AUDIT_DIR/sc2_casc_tool" "$SC2_STAGE" export-mask '*.galaxy' "$SC2_AUDIT_DIR/galaxy"
+python3 tools/sc2_galaxy_map_audit.py \
+  --maps-root "$SC2_AUDIT_DIR/galaxy" \
+  --galaxy-root "$SC2_AUDIT_DIR/galaxy" \
+  --output "$SC2_AUDIT_DIR/galaxy-map-coverage.json"
+```
+
+The repository GameData export helper creates catalog-only profile archives; Galaxy script extraction is a separate diagnostic input.
 
 ## What the Counts Mean
 

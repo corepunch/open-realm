@@ -22,8 +22,10 @@
 /* -------------------------------------------------------------------------- */
 /* Constants                                                                   */
 /* -------------------------------------------------------------------------- */
-#define SC2_MAX_FRAMES     4096
-#define SC2_MAX_TEMPLATES  8192 // native GameUI needs independent inherited descendants; deep instances exceed 4096
+#define SC2_MAX_FRAMES     16384
+#define SC2_MAX_TEMPLATES  32768 // retail GameUI inheritance expands thousands of independent descendants
+#define SC2_TEMPLATE_BLOCK_SIZE 256
+#define SC2_TEMPLATE_BLOCK_COUNT (SC2_MAX_TEMPLATES / SC2_TEMPLATE_BLOCK_SIZE)
 #define SC2_MAX_INCLUDES   128
 #define SC2_MAX_ANCHORS    4
 #define SC2_MAX_CONSTANTS  256
@@ -258,7 +260,8 @@ typedef struct sc2Frame_s {
 } sc2Frame_t;
 
 typedef struct {
-    sc2Frame_t templates[SC2_MAX_TEMPLATES];
+    sc2Frame_t *templates[SC2_MAX_TEMPLATES];
+    sc2Frame_t *template_blocks[SC2_TEMPLATE_BLOCK_COUNT];
     int num_templates;
     sc2Constant_t constants[SC2_MAX_CONSTANTS];
     int num_constants;
@@ -337,6 +340,8 @@ extern sc2Layout_t sc2_layout;
 #else
 sc2Layout_t sc2_layout = { 0 };
 #endif
+static bool sc2_template_limit_reported;
+static bool sc2_frame_limit_reported;
 
 static void SC2_Strncpyz(char *dst, cstring_t src, size_t dst_size) {
     if (!dst || dst_size == 0) return;
@@ -497,17 +502,33 @@ static color32_t SC2_ParseColor(cstring_t str) {
 static sc2Frame_t *SC2_FindTemplate(cstring_t name) {
     if (!name) return NULL;
     for (int i = 0; i < sc2_layout.num_templates; i++)
-        if (!strcasecmp(sc2_layout.templates[i].name, name))
-            return &sc2_layout.templates[i];
+        if (!strcasecmp(sc2_layout.templates[i]->name, name))
+            return sc2_layout.templates[i];
     return NULL;
 }
 
 static sc2Frame_t *SC2_AddTemplate(void) {
     if (sc2_layout.num_templates >= SC2_MAX_TEMPLATES) {
-        fprintf(stderr, "SC2_Layout: template overflow\n");
+        if (!sc2_template_limit_reported) {
+            fprintf(stderr, "SC2_Layout: template limit exhausted at %d/%d\n",
+                    sc2_layout.num_templates, SC2_MAX_TEMPLATES);
+            sc2_template_limit_reported = true;
+        }
         return NULL;
     }
-    return &sc2_layout.templates[sc2_layout.num_templates++];
+    int const index = sc2_layout.num_templates;
+    int const block = index / SC2_TEMPLATE_BLOCK_SIZE;
+    if (!sc2_layout.template_blocks[block]) {
+        sc2_layout.template_blocks[block] = calloc(SC2_TEMPLATE_BLOCK_SIZE, sizeof(sc2Frame_t));
+        if (!sc2_layout.template_blocks[block]) {
+            fprintf(stderr, "SC2_Layout: cannot allocate template block %d\n", block);
+            return NULL;
+        }
+    }
+    sc2Frame_t *frame = &sc2_layout.template_blocks[block][index % SC2_TEMPLATE_BLOCK_SIZE];
+    sc2_layout.templates[index] = frame;
+    sc2_layout.num_templates++;
+    return frame;
 }
 
 static void SC2_AddConstant(cstring_t name, cstring_t val) {
@@ -1115,7 +1136,7 @@ static void SC2_ParseDescNode(void *node) {
      * them and double the child list.  Leave template_path set on NOT FOUND so
      * the global pass can retry after all files are loaded (handles forward refs). */
     int templates_end = sc2_layout.num_templates;
-    for (int i=templates_before;i<templates_end;i++) SC2_ResolveDefinition(&sc2_layout.templates[i],0);
+    for (int i=templates_before;i<templates_end;i++) SC2_ResolveDefinition(sc2_layout.templates[i],0);
 
 }
 
@@ -1286,7 +1307,15 @@ static void SC2_ResolveNamedRelatives(void) {
 }
 
 static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
-    if (sc2_layout.num_frames >= SC2_MAX_FRAMES) return;
+    if (!frame) return;
+    if (sc2_layout.num_frames >= SC2_MAX_FRAMES) {
+        if (!sc2_frame_limit_reported) {
+            fprintf(stderr, "SC2_Layout: flattened frame limit exhausted at %d/%d\n",
+                    sc2_layout.num_frames, SC2_MAX_FRAMES);
+            sc2_frame_limit_reported = true;
+        }
+        return;
+    }
 
     int index = sc2_layout.num_frames++;
     sc2BaseFrame_t *dst = &sc2_layout.frames[index];
@@ -1359,13 +1388,17 @@ static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
 }
 
 void SC2_LayoutInit(void) {
+    for (int i = 0; i < SC2_TEMPLATE_BLOCK_COUNT; i++) free(sc2_layout.template_blocks[i]);
     memset(&sc2_layout, 0, sizeof(sc2_layout));
-    for (int i = 0; i < SC2_MAX_TEMPLATES; i++)
-        sc2_layout.templates[i].resolved_frame = NULL;
+    sc2_template_limit_reported = false;
+    sc2_frame_limit_reported = false;
 }
 
 void SC2_LayoutShutdown(void) {
+    for (int i = 0; i < SC2_TEMPLATE_BLOCK_COUNT; i++) free(sc2_layout.template_blocks[i]);
     memset(&sc2_layout, 0, sizeof(sc2_layout));
+    sc2_template_limit_reported = false;
+    sc2_frame_limit_reported = false;
 }
 
 bool SC2_LayoutParseFile(cstring_t filename) {
@@ -1473,7 +1506,7 @@ bool SC2_LayoutBuildGameUI(void) {
             fprintf(stderr, "SC2_Layout: failed to load core file '%s'\n", core_files[i]);
     int resolve_end = sc2_layout.num_templates;
     for (int i = 0; i < resolve_end; i++) {
-        sc2Frame_t *frame = &sc2_layout.templates[i];
+        sc2Frame_t *frame = sc2_layout.templates[i];
         if (frame->template_path[0]) {
             sc2Frame_t *tmpl = SC2_ResolveTemplatePath(frame->template_path);
             if (tmpl) {
@@ -1496,7 +1529,9 @@ bool SC2_LayoutFlatten(cstring_t root_name) {
         return false;
     }
     sc2_layout.num_frames = 0;
+    sc2_frame_limit_reported = false;
     SC2_FlattenFrame(root, -1);
+    if (sc2_frame_limit_reported) return false;
     SC2_ResolveNamedRelatives();
     fprintf(stderr, "SC2_Layout: built %d frames from %d templates, %d constants\n",
             sc2_layout.num_frames, sc2_layout.num_templates, sc2_layout.num_constants);
@@ -1541,7 +1576,7 @@ int SC2_LayoutNumTemplates(void) {
 
 sc2Frame_t *SC2_LayoutGetTemplate(int index) {
     if (index < 0 || index >= sc2_layout.num_templates) return NULL;
-    return &sc2_layout.templates[index];
+    return sc2_layout.templates[index];
 }
 
 void SC2_InitFrame(sc2Frame_t *frame, sc2FrameType type) {

@@ -58,11 +58,12 @@ $(SC2_BINARY) $(GAME_SC2_LIB) $(RENDERER_SC2_LIB) $(MENU_SC2_LIB) $(BIN_DIR)/tes
 
 SC2_TEST_RES_DIR := $(TESTS_DIR)/sc2-resources
 SC2_TEST_SRC_DIR := $(SC2_TEST_DIR)/resources-src
+SC2_TEST_MAP_DIRS := $(SC2_DIR)/share/Maps/TerranTest.SC2Components $(SC2_DIR)/share/Maps/ProtossTest.SC2Components $(SC2_DIR)/share/Maps/ZergTest.SC2Components
 SC2_TEST_MPQ     := $(TESTS_DIR)/test-sc2.SC2Maps
 
 $(eval $(call test_schema,test-sc2,$(SHARED_LIB) $(SHEET_LIB),$(SC2_TEST_CFLAGS),$(BIN_DIR)/test_sc2$(EXE_EXT),tests/test_runner.c $(SC2_TEST_DIR)/test_sc2_map.c $(SC2_TEST_DIR)/test_sc2_layout.c $(SC2_TEST_DIR)/test_sc2_consoleui.c $(SC2_TEST_DIR)/stb_sc2layout_impl.c $(SC2_DIR)/common/sc2_map.c common/common.c common/cmd.c common/cvar.c common/msg.c common/net.c common/mpq.c,-lsheet -lshared -lm -lz $(NET_LIBS),,test-sc2-assets))
 
-$(eval $(call test_fixture_schema,test-sc2-assets,$(SC2_TEST_MPQ),$(SC2_TEST_SRC_DIR),$(addprefix $(BIN_DIR)/,$(addsuffix $(EXE_EXT),sc2fixturegen mpqtool)),games/starcraft-2/game.mk Makefile))
+$(eval $(call test_fixture_schema,test-sc2-assets,$(SC2_TEST_MPQ),$(SC2_TEST_SRC_DIR) $(SC2_TEST_MAP_DIRS),$(addprefix $(BIN_DIR)/,$(addsuffix $(EXE_EXT),sc2fixturegen mpqtool)),games/starcraft-2/game.mk Makefile))
 
 $(SC2_TEST_MPQ): | $(TESTS_DIR)
 	@rm -rf $(SC2_TEST_RES_DIR)
@@ -85,12 +86,17 @@ $(SC2_TEST_MPQ): | $(TESTS_DIR)
 		if [ -f "$(SC2_TEST_RES_DIR)/$$rel" ]; then continue; fi; \
 		set -- "$$@" "$$f" "$$rel"; \
 	done; \
+	for f in $$(find $(SC2_TEST_MAP_DIRS) -type f | sort); do \
+		rel=$${f#$(SC2_DIR)/share/}; \
+		set -- "$$@" "$$f" "$$rel"; \
+	done; \
 	$(BIN_DIR)/mpqtool$(EXE_EXT) -mpq $(SC2_TEST_MPQ) pack "$$@"
 
 test-sc2-assets: $(BIN_DIR)/sc2map$(EXE_EXT)
 	@echo "[test-sc2-assets] verifying archive"
 	@$(BIN_DIR)/mpqtool$(EXE_EXT) -mpq $(SC2_TEST_MPQ) ls Maps/Test/Tiny.SC2Map | grep -q "MapInfo" && echo "  ls map OK"
 	@$(BIN_DIR)/mpqtool$(EXE_EXT) -mpq $(SC2_TEST_MPQ) cat Maps/Test/Tiny.SC2Map/Objects | grep -q "UnitType=\"Marine\"" && echo "  cat objects OK"
+	@$(BIN_DIR)/mpqtool$(EXE_EXT) -mpq $(SC2_TEST_MPQ) cat Maps/ProtossTest.SC2Components/Objects | grep -q 'UnitType="Zealot"' && echo "  protoss roster OK"
 	@$(BIN_DIR)/mpqtool$(EXE_EXT) -mpq $(SC2_TEST_MPQ) info Maps/Test/Tiny.SC2Map/t3CellFlags | grep -q "size=80" && echo "  binary cell flags OK"
 	@diag="$$( $(BIN_DIR)/sc2map$(EXE_EXT) -mpq $(SC2_TEST_MPQ) Maps/Test/Tiny.SC2Map )"; \
 	echo "$$diag" | grep -q "Objects: units=3 doodads=2 points=1 cameras=1 total=7" && \
@@ -110,11 +116,94 @@ $(eval $(call app_schema,$(SC2_TEST_BINARY),$(SHARED_LIB) $(SHEET_LIB) $(GAME_SC
 .PHONY: test-sc2-engine
 test-sc2-engine: $(SC2_TEST_BINARY) test-sc2-assets | $(TEST_JUNIT_DIR)
 	TEST_JUNIT="$(TEST_JUNIT_DIR)/test-sc2-engine.xml" TEST_JUNIT_SUITE="test-sc2-engine" $(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_control.*'
-test-sc2: test-sc2-engine test-sc2-parity test-sc2-galaxy-audit
+	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_economy.*'
+	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_production.*'
+	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_harvest.*'
+test-sc2: test-sc2-engine test-sc2-parity test-sc2-galaxy-audit test-sc2-unit-catalog-audit test-sc2-tech-tree-parser
+
+SC2_PRODUCTION_REPORT_DIR ?= build/reports/sc2-retail-98310/production
+.PHONY: test-sc2-retail-production-actions
+test-sc2-retail-production-actions: $(SC2_TEST_BINARY) install-share
+	@test -d "$(SC2_ROSTER_DATA)/Mods/Core.SC2Mod" || { echo "SC2_ROSTER_DATA is not a StarCraft II data root: $(SC2_ROSTER_DATA)" >&2; exit 2; }
+	@mkdir -p "$(SC2_PRODUCTION_REPORT_DIR)"
+	@status=0; \
+	SC2_ECONOMY_ACTION_MATRIX_PATH="$(abspath $(SC2_PRODUCTION_REPORT_DIR)/actions.tsv)" \
+	  $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_economy.*' || status=1; \
+	SC2_TECH_TREE_CHAIN_CSV_PATH="$(abspath $(SC2_PRODUCTION_REPORT_DIR)/unlock-sequences.csv)" \
+	  $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.unlock_sequences' || status=1; \
+	$(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_retail_hud.*' || status=1; \
+	SC2_TECH_TREE_NATIVE_CSV_PATH="$(abspath $(SC2_PRODUCTION_REPORT_DIR)/techtree-native.csv)" \
+	  $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.techtree_native_probe' || status=1; \
+	$(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_harvest.*' || status=1; \
+	exit $$status
+
+# Optional real-data roster and UnitCreate verification; set SC2_ROSTER_DATA to a local SC2 data root.
+SC2_ROSTER_DATA ?= data/StarCraft2
+.PHONY: test-sc2-roster test-sc2-roster-models test-sc2-retail-unit-audit
+test-sc2-roster: $(SC2_TEST_BINARY) install-share
+	@test -d "$(SC2_ROSTER_DATA)/Mods/Core.SC2Mod" || { echo "SC2_ROSTER_DATA is not a StarCraft II data root: $(SC2_ROSTER_DATA)" >&2; exit 2; }
+	@status=0; for map in Terran Protoss Zerg; do \
+	  $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map "Maps/$${map}Test.SC2Components" +com_frame_limit 1 +test 'sc2_roster.*' || status=1; \
+	done; exit $$status
+test-sc2-roster-models: $(SC2_TEST_BINARY) install-share
+	@test -d "$(SC2_ROSTER_DATA)/Mods/Core.SC2Mod" || { echo "SC2_ROSTER_DATA is not a StarCraft II data root: $(SC2_ROSTER_DATA)" >&2; exit 2; }
+	$(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +com_frame_limit 1 +test 'sc2_roster_models.*'
+
+SC2_RETAIL_ROSTER_JSON := $(TESTS_DIR)/sc2-retail-roster-audit.json
+SC2_RETAIL_ROSTER_MANIFEST := $(TESTS_DIR)/sc2-retail-roster-runtime.txt
+SC2_RETAIL_MODEL_PATH_MANIFEST := $(TESTS_DIR)/sc2-retail-model-paths.txt
+.PHONY: sc2-retail-roster-manifest
+sc2-retail-roster-manifest: $(BIN_DIR)/mpqtool$(EXE_EXT)
+	@test -d "$(SC2_ROSTER_DATA)/Mods/Core.SC2Mod" || { echo "SC2_ROSTER_DATA is not a StarCraft II data root: $(SC2_ROSTER_DATA)" >&2; exit 2; }
+	@mkdir -p "$(TESTS_DIR)"
+	python3 tools/sc2_unit_catalog_audit.py -data "$(SC2_ROSTER_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" > "$(SC2_RETAIL_ROSTER_JSON)"
+	python3 tools/sc2_retail_roster_manifest.py "$(SC2_RETAIL_ROSTER_JSON)" "$(SC2_RETAIL_ROSTER_MANIFEST)"
+
+test-sc2-retail-unit-audit: $(SC2_TEST_BINARY) sc2-retail-roster-manifest install-share
+	SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_RETAIL_MODEL_PATH_MANIFEST="$(abspath $(SC2_RETAIL_MODEL_PATH_MANIFEST))" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_roster_audit.*'
+
+# Optional real campaign MapInit coverage; requires retail Galaxy libraries and TRaynor01.
+SC2_CAMPAIGN_DATA ?= data/StarCraft2
+.PHONY: test-sc2-campaign
+test-sc2-campaign: $(SC2_TEST_BINARY) install-share
+	@test -f "$(SC2_CAMPAIGN_DATA)/Maps/Campaign/TRaynor01.SC2Map" || { echo "SC2_CAMPAIGN_DATA is missing Maps/Campaign/TRaynor01.SC2Map: $(SC2_CAMPAIGN_DATA)" >&2; exit 2; }
+	$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'
 
 .PHONY: test-sc2-galaxy-audit
 test-sc2-galaxy-audit:
 	python3 tests/test_galaxy_audit.py
+	python3 tests/test_sc2_galaxy_map_audit.py
+
+.PHONY: test-sc2-unit-catalog-audit
+test-sc2-unit-catalog-audit:
+	python3 tests/test_sc2_unit_catalog_audit.py
+	python3 tests/test_sc2_retail_roster_manifest.py
+
+.PHONY: test-sc2-tech-tree-parser
+test-sc2-tech-tree-parser:
+	python3 tests/test_sc2_tech_tree_audit.py
+	python3 tests/test_sc2_unit_action_report.py
+
+# Opt-in retail catalogs and server-command sweep. Reports are kept under build/reports.
+SC2_TECH_TREE_DATA ?= data/StarCraft2
+SC2_TECH_TREE_RUN_ID := $(shell date -u +%Y%m%dT%H%M%SZ)
+SC2_TECH_TREE_REPORT_DIR ?= build/reports/sc2/tech-tree-$(SC2_TECH_TREE_RUN_ID)
+SC2_TECH_TREE_SOURCE_VERSION ?=
+SC2_TECH_TREE_CHAIN_CSV_PATH ?= $(SC2_TECH_TREE_REPORT_DIR)/unlock-sequences.csv
+.PHONY: test-sc2-retail-tech-tree-audit
+test-sc2-retail-tech-tree-audit: $(SC2_TEST_BINARY) $(BIN_DIR)/mpqtool$(EXE_EXT) install-share
+	@test -d "$(SC2_TECH_TREE_DATA)/Mods/Core.SC2Mod" || { echo "SC2_TECH_TREE_DATA is not a StarCraft II data root: $(SC2_TECH_TREE_DATA)" >&2; exit 2; }
+	python3 -B tools/sc2_tech_tree_audit.py -data "$(SC2_TECH_TREE_DATA)" --mpqtool "$(BIN_DIR)/mpqtool$(EXE_EXT)" --liberty-only $(if $(SC2_TECH_TREE_SOURCE_VERSION),--source-version "$(SC2_TECH_TREE_SOURCE_VERSION)",) --out-dir "$(SC2_TECH_TREE_REPORT_DIR)"
+	@set +e; failures=0; SC2_TECH_TREE_BUILDINGS_PATH="$(abspath $(SC2_TECH_TREE_REPORT_DIR))/liberty-engine-building-roster.txt" SC2_TECH_TREE_RUNTIME_CSV_PATH="$(abspath $(SC2_TECH_TREE_REPORT_DIR))/building-runtime.csv" $(SC2_TEST_BINARY) -data "$(SC2_TECH_TREE_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.structure_card_dispatch_audit'; code=$$?; if [ $$code -ne 0 ]; then failures=1; fi; $(SC2_TEST_BINARY) -data "$(SC2_TECH_TREE_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.defensive_turret_fires'; code=$$?; if [ $$code -ne 0 ]; then failures=1; fi; SC2_TECH_TREE_CHAIN_CSV_PATH="$(abspath $(SC2_TECH_TREE_CHAIN_CSV_PATH))" $(SC2_TEST_BINARY) -data "$(SC2_TECH_TREE_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.unlock_sequences'; code=$$?; if [ $$code -ne 0 ]; then failures=1; fi; SC2_TECH_TREE_NATIVE_CSV_PATH="$(abspath $(SC2_TECH_TREE_REPORT_DIR))/techtree-native.csv" $(SC2_TEST_BINARY) -data "$(SC2_TECH_TREE_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_tech_tree_retail.techtree_native_probe'; code=$$?; if [ $$code -ne 0 ]; then failures=1; fi; exit $$failures
+
+SC2_UNIT_ACTION_MATRIX_PATH ?= build/reports/sc2/unit-actions.tsv
+SC2_UNIT_ACTION_REPORT_PATH ?= build/reports/sc2/unit-actions.md
+SC2_UNIT_ACTION_EFFECT_PATH ?= build/reports/sc2/unit-effects.tsv
+.PHONY: test-sc2-retail-unit-actions
+test-sc2-retail-unit-actions: $(SC2_TEST_BINARY) sc2-retail-roster-manifest install-share
+	@mkdir -p "$(dir $(SC2_UNIT_ACTION_MATRIX_PATH))" "$(dir $(SC2_UNIT_ACTION_REPORT_PATH))"
+	@mkdir -p "$(dir $(SC2_UNIT_ACTION_EFFECT_PATH))"
+	@set +e; SC2_RETAIL_ROSTER_MANIFEST="$(abspath $(SC2_RETAIL_ROSTER_MANIFEST))" SC2_UNIT_ACTION_MATRIX_PATH="$(abspath $(SC2_UNIT_ACTION_MATRIX_PATH))" SC2_UNIT_ACTION_EFFECT_PATH="$(abspath $(SC2_UNIT_ACTION_EFFECT_PATH))" $(SC2_TEST_BINARY) -data "$(SC2_ROSTER_DATA)" +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test 'sc2_unit_actions.*'; test_status=$$?; python3 tools/sc2_unit_action_report.py "$(SC2_UNIT_ACTION_MATRIX_PATH)" "$(SC2_UNIT_ACTION_REPORT_PATH)" --effects "$(SC2_UNIT_ACTION_EFFECT_PATH)"; report_status=$$?; if [ $$test_status -ne 0 ]; then exit $$test_status; else exit $$report_status; fi
 
 .PHONY: test-sc2-parity
 test-sc2-parity: mpqtool
@@ -127,4 +216,4 @@ $(RENDERER_SC2_LIB): renderer/r_game.h
 
 $(GAME_SC2_TEST_LIB): $(RENDERER_SC2_LIB)
 
-$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) tests/test_galaxy_foundations.h
+$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) tests/test_galaxy_foundations.h tests/test_galaxy_values.h

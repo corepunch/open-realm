@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CRequirementAnd id="AndFixture">
+        <OperandArray index="0" value="CountBarracksAtUnit"/>
+        <OperandArray index="1" value="OneFixture"/>
+        <OperandArray index="2" value="EqZeroFixture"/>
+    </CRequirementAnd>
+    <CRequirementCountUnit id="CountBarracksAtUnit">
+        <Count Link="Alias_Barracks" State="CompleteOnlyAtUnit" Unlock="Barracks"/>
+    </CRequirementCountUnit>
+    <CRequirementConst id="OneFixture"><Value value="1"/></CRequirementConst>
+    <CRequirementConst id="0"/>
+    <CRequirementEq id="EqZeroFixture"><OperandArray index="0" value="0"/><OperandArray index="1" value="0"/></CRequirementEq>
+    <CRequirementConst id="LongRequirementNode012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"><Value value="1"/></CRequirementConst>
+    <CRequirementAllowUnit id="AllowUnitMarine"><Link value="Marine"/></CRequirementAllowUnit>
+</Catalog>

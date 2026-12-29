@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<Catalog>
+    <CAbilTrain default="1"><InfoArray index="Train1"/><InfoArray index="Train2"/><CmdButtonArray index="Execute"/></CAbilTrain>
+    <CAbilBuild default="1"><InfoArray index="Build1"/><InfoArray index="Build3"/><CmdButtonArray index="Execute"/></CAbilBuild>
+    <CAbilMorph default="1"><CmdButtonArray index="Execute"/></CAbilMorph>
+    <CAbilQueue id="FixtureQueue1"><QueueSize value="1"/></CAbilQueue>
+    <CAbilQueue id="FixtureQueue5"><QueueSize value="5"/></CAbilQueue>
+    <CAbilBuild id="FixtureBuild"><InfoArray index="Build3" Unit="SupplyDepot" Time="30"/></CAbilBuild>
+    <CAbilTrain id="FixtureTrain"><InfoArray index="Train2" Unit="Marine" Time="12"><Button DefaultButtonFace="BuildMapAdded" State="Restricted" Requirements="HaveFixture"/></InfoArray></CAbilTrain>
+    <CAbilMorph id="FixtureUnindexedMorph"><InfoArray Unit="Lair"><SectionArray index="Stats"><DurationArray index="Delay" value="80"/></SectionArray></InfoArray></CAbilMorph>
+    <CAbilHarvest id="FixtureHarvestBase">
+        <AcquireRadius value="10"/>
+        <ResourceAllowed index="Minerals" value="1"/>
+        <ResourceAmountMultiplier index="Minerals" value="1"/>
+        <ResourceTimeMultiplier index="Minerals" value="1"/>
+    </CAbilHarvest>
+    <CAbilHarvest id="FixtureHarvest" parent="FixtureHarvestBase">
+        <ResourceAllowed index="Vespene" value="0"/>
+        <ResourceAmountRequest index="Minerals" value="30"/>
+    </CAbilHarvest>
+</Catalog>

@@ -140,6 +140,40 @@ TEST(sc2_control, shared_router_detours_and_arrives) {
     g_models[1] = model; gi = saved; game_test_media = saved_media_overrides;
 }
 
+TEST(sc2_control, catalog_mover_controls_frame_motion) {
+    struct game_import saved_gi=gi; struct game_export saved_globals=globals;
+    gameTestMedia_t saved_media=game_test_media; sc2Level_t saved_level=sc2_level;
+    edict_t saved_edicts[3]; memcpy(saved_edicts,sc2_edicts,sizeof(saved_edicts));
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
+    T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
+    sc2Map_t *map=SC2_MapCurrent();
+    map->MapInfo.width=map->MapInfo.height=32; map->cell_size=1; map->origin=(vec2_t){0,0};
+    uint8_t cells[32*32]={0}; CM_SetupPathMap(32,32,cells);
+    memset(sc2_edicts,0,sizeof(sc2_edicts)); memset(&sc2_level,0,sizeof(sc2_level));
+    globals.num_edicts=3; globals.max_clients=0; globals.max_edicts=SC2_MAX_EDICTS;
+    gi.LinkEntity=sc2_test_link; gi.GetTime=sc2_test_clock; game_test_media.ModelIndex=sc2_test_model_index;
+    sc2MapObject_t mobile_object,stationary_object;
+    T_ASSERT(SC2_MapResolveUnit("Marine",&mobile_object));
+    T_ASSERT(SC2_MapResolveUnit("SiegeTankSieged",&stationary_object));
+    edict_t *marine=&sc2_edicts[1], *stationary=&sc2_edicts[2];
+    *marine=(edict_t){.inuse=true,.collision=mobile_object.radius,.s={.number=1,.model=1,.origin={8,8,0}}};
+    *stationary=(edict_t){.inuse=true,.collision=stationary_object.radius,.s={.number=2,.model=1,.origin={8,12,0}}};
+    SC2_UnitInit(marine,&mobile_object); marine->move.mobile=SC2_ObjectIsMobile(&mobile_object);
+    SC2_UnitInit(stationary,&stationary_object); stationary->move.mobile=SC2_ObjectIsMobile(&stationary_object);
+    T_ASSERT(marine->move.mobile); T_ASSERT(!stationary->move.mobile);
+    vec2_t target={16,8}; SC2_OrderMove(marine,&target);
+    T_ASSERT(marine->move.moving);
+    vec2_t before=marine->s.origin2;
+    SC2_RunUnit(marine);
+    T_ASSERT(marine->s.origin2.x>before.x);
+    vec2_t stationary_before=stationary->s.origin2, stationary_target={16,12};
+    SC2_OrderMove(stationary,&stationary_target);
+    T_ASSERT(!stationary->move.moving); T_FEQ(stationary->s.origin2.x,stationary_before.x,0.001f);
+    CM_SetupPathMap(0,0,NULL); SC2_MapShutdown();
+    memcpy(sc2_edicts,saved_edicts,sizeof(saved_edicts)); sc2_level=saved_level;
+    globals=saved_globals; gi=saved_gi; game_test_media=saved_media;
+}
+
 /* Galaxy flight uses the same snapshots as ground units; interpolation needs every fractional server sample. */
 TEST(sc2_control, cutscene_flight_preserves_positions) {
     struct game_import saved = gi;
@@ -298,7 +332,7 @@ TEST(sc2_control, empty_selection_has_no_placeholder_command_art) {
         { .number=1, .sc2_type=SC2_FRAMETYPE_COMMAND_BUTTON, .name="CommandButton00", .parent_index=0 },
         { .number=2, .sc2_type=SC2_FRAMETYPE_IMAGE, .name="NormalImage", .parent_index=1 },
     };
-    SC2_HUD_PrepareCommandPanel(frames, 3, frames, NULL);
+    SC2_HUD_PrepareCommandPanel(frames, 3, frames, NULL, NULL);
     T_EQ(frames[2].image, 0);
 }
 
@@ -312,16 +346,21 @@ TEST(sc2_control, selected_paused_unit_keeps_presentation_but_cannot_order) {
     sc2_edicts[1].unit.vitals[0].value=45;
     strcpy(sc2_edicts[1].unit.abils[0].link,"move");
     T_ASSERT(SC2_SelectedUnit(&client)==&sc2_edicts[1]);
-    T_ASSERT(!SC2_HUD_CommandEnabled(&sc2_edicts[1],"move,Move"));
+    T_ASSERT(!SC2_CommandEnabled(&sc2_edicts[1],"move,Move",NULL));
     sc2_edicts[1].unit.states=0;
-    T_ASSERT(SC2_HUD_CommandEnabled(&sc2_edicts[1],"move,Move"));
+    sc2OrderKind_t move_kind=SC2_ORDER_NONE;
+    T_ASSERT(SC2_CommandEnabled(&sc2_edicts[1],"move,Move",&move_kind));
+    T_ASSERT(!SC2_CommandEnabled(&sc2_edicts[1],"move",NULL));
+    T_ASSERT(!SC2_CommandEnabled(&sc2_edicts[1],"move,Unsupported",NULL));
     SC2_CommandButton(&client,"move,Move");
-    T_ASSERT(client.client->pending_order!=0);
+    T_EQ(client.client->pending_order,move_kind);
     SC2_CancelCommand(&client); T_EQ(client.client->pending_order,0);
+    sc2OrderKind_t hold_kind=SC2_ORDER_NONE;
+    T_ASSERT(SC2_CommandEnabled(&sc2_edicts[1],"move,HoldPos",&hold_kind));
     SC2_CommandButton(&client,"move,HoldPos");
-    T_EQ(client.client->pending_order,0); T_ASSERT(sc2_edicts[1].order.kind!=0);
+    T_EQ(client.client->pending_order,0); T_EQ(sc2_edicts[1].order.kind,hold_kind);
     sc2_edicts[1].unit.abils[0].disabled=true;
-    T_ASSERT(!SC2_HUD_CommandEnabled(&sc2_edicts[1],"move,Move"));
+    T_ASSERT(!SC2_CommandEnabled(&sc2_edicts[1],"move,Move",NULL));
     sc2_edicts[1].unit.states=1u<<SC2_UNIT_HIDDEN;
     T_ASSERT(!SC2_SelectedUnit(&client));
     sc2_edicts[1]=saved_unit; sc2_clients[0]=saved_client;
@@ -407,6 +446,7 @@ TEST(sc2_control, spawn_rejects_invalid_players_and_argument_counts) {
     SC2_MapShutdown();
     sc2_edicts[0]=saved_edicts[0]; sc2_edicts[1]=saved_edicts[1];
     sc2_clients[0]=saved_client; globals=saved_globals; gi=saved;
+    game_test_media=saved_media_overrides;
 }
 
 /* spawn Unit X Y (argc==4) must pass coords to GalaxyCreateUnit, not treat X as player. */
@@ -496,7 +536,8 @@ TEST(sc2_control, transform_preserves_state_across_type_change) {
     unit->unit.states |= 1u << SC2_UNIT_INVULNERABLE;
     T_STREQ(unit->unit.type, "Marine");
     T_FEQ(unit->unit.vitals[0].value, 45.0f, 0.001f);
-    sc2MapObject_t depot = { .id = 2, .name = "SupplyDepot", .radius = 1.5f, .mover = "None" };
+    sc2MapObject_t depot = { .id = 2, .name = "SupplyDepot", .radius = 1.5f, .mover = "None",
+                             .model = "Assets\\Units\\Terran\\SupplyDepot\\SupplyDepot.m3" };
     depot.unit_properties[0] = 400; depot.unit_properties[2] = 400;
     T_ASSERT(SC2_UnitTransformFrom(unit, &depot));
     T_STREQ(unit->unit.type, "SupplyDepot");
@@ -564,6 +605,108 @@ TEST(sc2_control, burrow_command_toggles_burrowed_state) {
 }
 
 /* Real catalog -> command dispatch -> server scheduler -> damage/selection snapshots. */
+TEST(sc2_control, unit_selection_events) {
+    struct game_import saved=gi; struct game_export saved_globals=globals;
+    sc2Level_t saved_level=sc2_level; sc2PlayerState_t saved_players[32];
+    memcpy(saved_players,sc2_players,sizeof(saved_players));
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
+    T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
+    memset(sc2_edicts,0,sizeof(sc2_edicts)); memset(&sc2_level,0,sizeof(sc2_level));
+    memset(sc2_players,0,sizeof(sc2_players)); sc2_gunits[0]=NULL; sc2_gunit_n=0;
+    gi.Write=sc2_test_write; gi.unicast=sc2_test_unicast;
+    globals.max_clients=1; globals.num_edicts=3;
+    sc2_clients[0].ps.number=1; sc2_edicts[0].client=&sc2_clients[0];
+    edict_t *unit=&sc2_edicts[1]; *unit=(edict_t){.inuse=true,.s={.number=1,.player=1,.model=1}};
+    unit->unit=(sc2UnitState_t){.initialized=true,.map_id=72,.states=1u<<SC2_UNIT_SELECTABLE,.vitals={{100,100,0}}};
+    unit->move.mobile=true;
+    edict_t *sibling=&sc2_edicts[2]; *sibling=(edict_t){.inuse=true,.s={.number=2,.player=1,.model=1}};
+    sibling->unit=(sc2UnitState_t){.initialized=true,.map_id=73,.states=1u<<SC2_UNIT_SELECTABLE,.vitals={{100,100,0}}};
+    sibling->move.mobile=true;
+    SC2_InitGalaxyHost(); galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm=jass_newstate(); sc2_level.vm=vm;
+    char script[]="native unit UnitFromId(int id); native void UnitSelect(unit u,int p,bool on);"
+        "native unitgroup UnitGroupEmpty(); native void UnitGroupAdd(unitgroup g,unit u); native void UnitGroupSelect(unitgroup g,int p,bool on);"
+        "native void UnitClearSelection(int p); native bool UnitIsSelected(unit u,int p);"
+        "native trigger TriggerCreate(string n); native void TriggerAddEventUnitSelected(trigger t,unitref u,int p,bool s);"
+        "native unit EventUnit(); native int EventPlayer(); native void UnitSetCustomValue(unit u,int i,fixed v);"
+        "native fixed UnitGetCustomValue(unit u,int i);"
+        "bool Selected(bool testConds,bool runActions){if(testConds){if(EventPlayer()!=1||EventUnit()!=UnitFromId(72)){return false;}}"
+        "if(runActions){UnitSetCustomValue(EventUnit(),0,UnitGetCustomValue(EventUnit(),0)+1.0);"
+        "if(UnitGetCustomValue(EventUnit(),8)>0.0){UnitSelect(UnitFromId(73),1,true);}}return true;}"
+        "bool Deselected(bool testConds,bool runActions){if(testConds){if(EventPlayer()!=1||EventUnit()!=UnitFromId(72)){return false;}}"
+        "if(runActions){UnitSetCustomValue(EventUnit(),1,UnitGetCustomValue(EventUnit(),1)+1.0);}return true;}"
+        "bool WrongPlayer(bool testConds,bool runActions){if(runActions){UnitSetCustomValue(EventUnit(),6,1.0);}return true;}"
+        "void main(){unit u=UnitFromId(72);trigger a=TriggerCreate(\"Selected\");trigger b=TriggerCreate(\"Deselected\");"
+        "trigger c=TriggerCreate(\"WrongPlayer\");TriggerAddEventUnitSelected(a,u,1,true);TriggerAddEventUnitSelected(b,u,1,false);"
+        "TriggerAddEventUnitSelected(c,u,2,true);UnitSelect(u,1,true);UnitSelect(u,1,true);UnitSelect(u,1,false);"
+        "unitgroup g=UnitGroupEmpty();UnitGroupAdd(g,u);UnitGroupSelect(g,1,true);UnitGroupSelect(g,1,true);UnitSelect(u,1,true);"
+        "UnitClearSelection(1);UnitSetCustomValue(u,8,1.0);} ";
+    T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+    if (!jass_rterror_pending(vm)) jass_callbyname(vm,"main",false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_FEQ(unit->unit.custom[0],2,0.001f); T_FEQ(unit->unit.custom[1],2,0.001f); T_FEQ(unit->unit.custom[6],0,0.001f);
+    sc2_test_count=0;
+    SC2_Select(&sc2_edicts[0],2,(cstring_t[]){"select","1"});
+    T_FEQ(unit->unit.custom[0],3,0.001f); T_EQ(sibling->selected,2);
+    T_EQ(sc2_test_wire[0],svc_set_selection); T_EQ(sc2_test_wire[1],2); T_EQ(sc2_test_wire[2],1); T_EQ(sc2_test_wire[3],2);
+    sc2_test_count=0; SC2_Select(&sc2_edicts[0],3,(cstring_t[]){"select","1","1"});
+    T_FEQ(unit->unit.custom[0],3,0.001f); T_EQ(sibling->selected,0);
+    T_EQ(sc2_test_wire[1],1); T_EQ(sc2_test_wire[2],1);
+    jass_close(vm); galaxy_reset(); SC2_MapShutdown();
+    memcpy(sc2_players,saved_players,sizeof(saved_players)); sc2_level=saved_level; globals=saved_globals; gi=saved;
+}
+
+TEST(sc2_control, unit_create_group_native_abi) {
+    struct game_import saved=gi; struct game_export saved_globals=globals;
+    gameTestMedia_t const saved_media=game_test_media; sc2Level_t saved_level=sc2_level;
+    SC2_MapSetHost(&(sc2MapHost_t){.read_file=Game_ReadFile,.free_file=gi.MemFree,.mem_alloc=gi.MemAlloc,.mem_free=gi.MemFree});
+    T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
+    memset(sc2_edicts,0,sizeof(sc2_edicts)); memset(&sc2_level,0,sizeof(sc2_level));
+    globals.max_clients=0; globals.num_edicts=0; globals.max_edicts=SC2_MAX_EDICTS;
+    gi.LinkEntity=sc2_test_link; game_test_media.ModelIndex=sc2_test_model_index;
+    SC2_InitGalaxyHost(); galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm=jass_newstate(); sc2_level.vm=vm;
+    char script[]="native point PointFromId(int id); native trigger TriggerCreate(string n);"
+        "native void TriggerAddEventUnitCreated(trigger t,unitref u,string a,string b);"
+        "native unitgroup UnitGroupEmpty(); native unitgroup UnitCreate(int n,string t,int style,int p,point at,fixed facing);"
+        "native unit UnitLastCreated(); native unitgroup UnitLastCreatedGroup(); native unit UnitGroupUnit(unitgroup g,int i);"
+        "native unit UnitGroupUnitFromEnd(unitgroup g,int i);"
+        "native unit EventUnit(); native void UnitSetCustomValue(unit u,int i,fixed v);"
+        "void badNegative(){UnitCreate(-1,\"Marine\",0,1,PointFromId(5),0.0);}"
+        "void badStyle(){UnitCreate(1,\"Marine\",1,1,PointFromId(5),0.0);}"
+        "void badBudget(){UnitCreate(4097,\"Marine\",0,1,PointFromId(5),0.0);}"
+        "bool nested; bool OnCreated(bool testConds,bool runActions){if(runActions){"
+        "if(UnitLastCreated()!=EventUnit()||UnitLastCreatedGroup()==null){UnitSetCustomValue(EventUnit(),12,1.0);}"
+        "if(!nested){nested=true;unitgroup result=UnitCreate(1,\"Marine\",0,1,PointFromId(5),90.0);"
+        "if(UnitLastCreatedGroup()!=result||UnitLastCreated()!=UnitGroupUnit(result,1)){UnitSetCustomValue(EventUnit(),13,1.0);}}}return true;}"
+        "void main(){trigger t=TriggerCreate(\"OnCreated\");TriggerAddEventUnitCreated(t,null,\"\",\"\");"
+        "UnitGroupEmpty();UnitGroupEmpty();UnitGroupEmpty();"
+        "unitgroup outer=UnitCreate(2,\"Marine\",0,1,PointFromId(5),45.0);"
+        "unit first=UnitGroupUnit(outer,1);unit last=UnitGroupUnit(outer,2);"
+        "if(outer!=UnitLastCreatedGroup()||last!=UnitLastCreated()||first==last){UnitSetCustomValue(first,10,1.0);}"
+        "if(UnitGroupUnitFromEnd(outer,1)!=last||UnitGroupUnitFromEnd(outer,2)!=first||UnitGroupUnitFromEnd(outer,0)!=null||UnitGroupUnitFromEnd(outer,3)!=null){UnitSetCustomValue(first,14,1.0);}"
+        "int reverse=UnitGroupCount(outer,0);int visited=0;for(;;reverse-=1){unit u=UnitGroupUnitFromEnd(outer,reverse);if(u==null){break;}visited+=1;}"
+        "if(visited!=2){UnitSetCustomValue(first,15,1.0);}"
+        "unitgroup empty=UnitCreate(0,\"Marine\",0,1,PointFromId(5),45.0);"
+        "if(UnitLastCreated()!=null||empty!=UnitLastCreatedGroup()||UnitGroupUnit(empty,1)!=null||UnitGroupUnitFromEnd(empty,1)!=null){UnitSetCustomValue(first,11,1.0);} }";
+    T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+    if (!jass_rterror_pending(vm)) jass_callbyname(vm,"main",false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_EQ(globals.num_edicts,3);
+    T_FEQ(sc2_edicts[0].unit.custom[10],0,0.001f); T_FEQ(sc2_edicts[0].unit.custom[11],0,0.001f);
+    T_FEQ(sc2_edicts[0].unit.custom[12],0,0.001f); T_FEQ(sc2_edicts[0].unit.custom[13],0,0.001f);
+    T_FEQ(sc2_edicts[0].unit.custom[14],0,0.001f);
+    T_FEQ(sc2_edicts[0].unit.custom[15],0,0.001f);
+    jass_callbyname(vm,"badNegative",false); T_ASSERT(jass_rterror_pending(vm)); jass_rterror_clear(vm);
+    jass_callbyname(vm,"badStyle",false); T_ASSERT(jass_rterror_pending(vm)); jass_rterror_clear(vm);
+    jass_callbyname(vm,"badBudget",false); T_ASSERT(jass_rterror_pending(vm)); jass_rterror_clear(vm);
+    T_EQ(globals.num_edicts,3);
+    jass_close(vm); galaxy_reset(); SC2_MapShutdown();
+    sc2_level=saved_level; globals=saved_globals; gi=saved; game_test_media=saved_media;
+}
+
 TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     struct game_import saved=gi;
     uint32_t saved_n=globals.num_edicts,saved_max=globals.max_clients;
@@ -642,4 +785,84 @@ TEST(sc2_control, retail_tank_effects_turret_and_cooldown) {
     jass_close(vm); galaxy_reset();
     SC2_MapShutdown(); memset(sc2_edicts,0,sizeof(sc2_edicts));
     globals.num_edicts=saved_n; globals.max_clients=saved_max; sc2_level=saved_level; gi=saved;
+}
+
+TEST(sc2_control, unit_filter_uses_retail_target_filter_bits) {
+    struct game_import saved_gi = gi;
+    struct game_export saved_globals = globals;
+    sc2Level_t saved_level = sc2_level;
+    struct client_s saved_client = sc2_clients[0];
+    edict_t saved_edicts[3] = { sc2_edicts[0], sc2_edicts[1], sc2_edicts[2] };
+    sc2PlayerState_t saved_players[32];
+    memcpy(saved_players, sc2_players, sizeof(saved_players));
+    SC2_MapSetHost(&(sc2MapHost_t){ .read_file=Game_ReadFile, .free_file=gi.MemFree,
+        .mem_alloc=gi.MemAlloc, .mem_free=gi.MemFree });
+    T_ASSERT(SC2_MapLoad("Maps/Test/Tiny.SC2Map"));
+
+    globals.max_clients = 1; globals.num_edicts = 3;
+    sc2_edicts[0] = (edict_t){ .inuse=true, .client=&sc2_clients[0] };
+    sc2_clients[0].ps.number = 1;
+    sc2_edicts[1] = (edict_t){ .inuse=true, .s={ .number=1, .player=1, .model=1 } };
+    sc2_edicts[1].unit = (sc2UnitState_t){ .initialized=true, .map_id=72,
+        .target_flags=SC2_MapUnitTargetFlags("Marine"),
+        .states=(1u<<SC2_UNIT_HIDDEN)|(1u<<SC2_UNIT_INVULNERABLE),
+        .vitals={{100,100,0},{25,25,0},{10,10,0}} };
+    sc2_edicts[2] = (edict_t){ .inuse=true, .s={ .number=2, .player=1, .model=1 } };
+    sc2_edicts[2].unit = (sc2UnitState_t){ .initialized=true, .map_id=73,
+        .target_flags=SC2_MapUnitTargetFlags("Marine"), .vitals={{0,100,0}} };
+    SC2_InitGalaxyHost(); galaxy_reset();
+    jass_sethost(&(jassHost_t){ .MemAlloc=sc2_test_alloc, .MemFree=free,
+        .galaxy_natives=galaxy_get_natives() });
+    jass_t *vm = jass_newstate(); T_ASSERT(vm != NULL); sc2_level.vm = vm;
+    char script[] =
+        "native unit UnitFromId(int id); native unitfilter UnitFilter(int a,int b,int c,int d);"
+        "native bool UnitFilterMatch(unit u,int p,unitfilter f);"
+        "native void UnitSetCustomValue(unit u,int i,fixed v);"
+        "void main(){unit live=UnitFromId(72);unit dead=UnitFromId(73);"
+        "unitfilter rejectDead=UnitFilter(0,0,0,4);unitfilter requireDead=UnitFilter(0,4,0,0);"
+        "unitfilter requireHidden=UnitFilter(0,16,0,0);unitfilter requireInvulnerable=UnitFilter(0,64,0,0);"
+        "unitfilter requireEnergy=UnitFilter(0,128,0,0);unitfilter requireShields=UnitFilter(0,256,0,0);"
+        "unitfilter lowBits=UnitFilter(0,0,(1<<14)|(1<<21),0);"
+        "unitfilter preventDefeat=UnitFilter(0,0,1<<27,0);"
+        "if(UnitFilterMatch(live,1,rejectDead)){UnitSetCustomValue(live,0,1.0);}"
+        "if(UnitFilterMatch(live,1,requireDead)){UnitSetCustomValue(live,1,1.0);}"
+        "if(UnitFilterMatch(live,1,requireHidden)){UnitSetCustomValue(live,2,1.0);}"
+        "if(UnitFilterMatch(live,1,requireInvulnerable)){UnitSetCustomValue(live,3,1.0);}"
+        "if(UnitFilterMatch(live,1,requireEnergy)){UnitSetCustomValue(live,4,1.0);}"
+        "if(UnitFilterMatch(live,1,requireShields)){UnitSetCustomValue(live,5,1.0);}"
+        "if(UnitFilterMatch(live,1,lowBits)){UnitSetCustomValue(live,6,1.0);}"
+        "if(UnitFilterMatch(live,1,preventDefeat)){UnitSetCustomValue(live,7,1.0);}"
+        "if(UnitFilterMatch(dead,1,rejectDead)){UnitSetCustomValue(dead,0,1.0);}"
+        "if(UnitFilterMatch(dead,1,requireDead)){UnitSetCustomValue(dead,1,1.0);}}"
+        "void unsupportedUnderConstruction(){unitfilter f=UnitFilter(0,2,0,0);"
+        "UnitFilterMatch(UnitFromId(72),1,f);}"
+        "void unsupportedBit17(){unitfilter f=UnitFilter(0,0,1<<17,0);"
+        "UnitFilterMatch(UnitFromId(72),1,f);} ";
+    bool const loaded = jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY);
+    T_ASSERT(loaded);
+    if (loaded) jass_callbyname(vm, "main", false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_FEQ(sc2_edicts[1].unit.custom[0],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[1],0,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[2],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[3],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[4],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[5],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[6],1,0.001f);
+    T_FEQ(sc2_edicts[1].unit.custom[7],1,0.001f);
+    T_FEQ(sc2_edicts[2].unit.custom[0],0,0.001f);
+    T_FEQ(sc2_edicts[2].unit.custom[1],1,0.001f);
+    jass_callbyname(vm, "unsupportedUnderConstruction", false);
+    T_ASSERT(jass_rterror_pending(vm));
+    T_ASSERT(!strcmp(jass_rterror_message(vm), "Unsupported Galaxy unit filter bits"));
+    jass_rterror_clear(vm);
+    jass_callbyname(vm, "unsupportedBit17", false);
+    T_ASSERT(jass_rterror_pending(vm));
+    T_ASSERT(!strcmp(jass_rterror_message(vm), "Unsupported Galaxy unit filter bits"));
+    jass_rterror_clear(vm);
+    jass_close(vm); galaxy_reset(); SC2_MapShutdown();
+    memcpy(sc2_edicts, saved_edicts, sizeof(saved_edicts));
+    sc2_clients[0] = saved_client;
+    memcpy(sc2_players, saved_players, sizeof(saved_players));
+    globals = saved_globals; gi = saved_gi; sc2_level = saved_level;
 }
