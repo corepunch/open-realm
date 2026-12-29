@@ -408,6 +408,8 @@ uint32_t      SC2_MapUnitLinks(cstring_t unit_type, int kind, char (*out)[SC2_LI
 cstring_t        SC2_MapResolveSound(cstring_t sound_id, int asset);
 float         SC2_MapSoundLength(cstring_t sound_id, int asset);
 cstring_t        SC2_MapConversationField(cstring_t key, cstring_t field);
+uint32_t         SC2_MapConversationStateIndexCount(cstring_t state_id);
+cstring_t        SC2_MapConversationStateIndex(cstring_t state_id, uint32_t index);
 
 float         SC2_MapHeightAtPoint(float x, float y);
 float         SC2_MapAirHeightAtPoint(float x, float y);

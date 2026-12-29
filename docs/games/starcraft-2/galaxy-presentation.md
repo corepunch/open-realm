@@ -22,6 +22,8 @@ Presentation should extend the [SC2 HUD pipeline](hud-layout-pipeline.md) or gam
 become the owner of in-game objectives, help tips, or actor effects. Completing a native's script-state behavior does not establish
 that its presentation is rendered.
 
+Dynamic dialog controls are a separate, implemented server-authored HUD path. Dialog and control state serializes through `uiFrame_t`, including per-player visibility and supported position, size, color, text, tooltip, and image properties. Retail layout templates are loaded and standard panel paths can be hooked, but this does not establish all retail UI behavior. The bounded implementation supports label, image, button, and panel controls with explicit capacity limits. Modal behavior and relative positioning remain unsupported. The HUD receives serialized control state; it does not yet publish dialog-control input events back to Galaxy. The scripted panel/load/ping event registrations therefore remain distinct from an actual server event producer.
+
 ## Objective Contract
 
 The mounted map uses legacy `ObjectiveCreate(name, description, state, primary)`. The mounted Core `natives.galaxy` instead declares
@@ -114,7 +116,7 @@ CConversationState id + Indices Id
 | `InfoText` with child `Id` / `Text` value tags | `Text:<ID>` | Same schema as compact attributes |
 | `<InfoText Id="Loading Screen Restart 2"/>` | Present empty text value | Distinct from an unresolved field |
 
-InfoText IDs may contain spaces. `Name` and `Text:Name` are separate concepts. The first implementation attempt only kept
+InfoText IDs may contain spaces. `Name` and `Text:Name` are separate concepts. Empty optional DDX links in retail conversation records are valid authored values, not failed link resolution. The catalog parser must preserve their emptiness so it does not turn optional metadata into a missing-field error. The first implementation attempt only kept
 `Description`; the bounded run then stopped at `Maps|TRaynor01`, `Loading Screen Restart` during initialization. Preserve all
 InfoText IDs, not a hardcoded description slot.
 

@@ -275,7 +275,18 @@ SC2_CAMPAIGN_DATA ?= data/StarCraft2
 .PHONY: test-sc2-campaign
 test-sc2-campaign: $(SC2_TEST_BINARY) install-share
 	@test -f "$(SC2_CAMPAIGN_DATA)/Maps/Campaign/TRaynor01.SC2Map" || { echo "SC2_CAMPAIGN_DATA is missing Maps/Campaign/TRaynor01.SC2Map: $(SC2_CAMPAIGN_DATA)" >&2; exit 2; }
-	$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'
+	@mkdir -p "$(TESTS_DIR)"
+	@if [ -n "$$SC2_BANK_DIR" ]; then \
+		$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'; \
+	else bank_dir=$$(mktemp -d "$(TESTS_DIR)/.campaign-banks.XXXXXX") || exit 1; trap 'rm -rf "$$bank_dir"' EXIT; \
+		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*' && \
+		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'; fi
+
+.PHONY: test-sc2-userdata-retail
+test-sc2-userdata-retail: $(SC2_TEST_BINARY) install-share
+	@mkdir -p "$(TESTS_DIR)"
+	@bank_dir=$$(mktemp -d "$(TESTS_DIR)/.userdata-banks.XXXXXX") || exit 1; trap 'rm -rf "$$bank_dir"' EXIT; \
+	SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_COMBAT_739_PROFILE_DATA)" +set sc2_catalog_profile swarmstory +dedicated 1 +map Maps/TerranTest.SC2Components +com_frame_limit 1 +test sc2_userdata.swarmstory_maps_catalog_uses_retail_fields_and_arrays
 
 .PHONY: test-sc2-galaxy-audit
 test-sc2-galaxy-audit:
@@ -324,4 +335,4 @@ $(RENDERER_SC2_LIB): renderer/r_game.h
 
 $(GAME_SC2_TEST_LIB): $(RENDERER_SC2_LIB)
 
-$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) tests/test_galaxy_foundations.h tests/test_galaxy_groups.h tests/test_galaxy_datatable.h tests/test_galaxy_world.h tests/test_galaxy_values.h tests/test_galaxy_ui.h
+$(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) $(wildcard tests/test_galaxy_*.h)

@@ -4,6 +4,27 @@
 #include "sc2_combat.h"
 #include "sc2_tech_tree.h"
 
+/* Stable Galaxy UserData field type IDs as returned by UserDataFieldType. */
+typedef enum {
+    SC2_USERDATA_ABILCMD,
+    SC2_USERDATA_ACTOR,
+    SC2_USERDATA_COLOR,
+    SC2_USERDATA_COMPARE,
+    SC2_USERDATA_FIXED,
+    SC2_USERDATA_GAMELINK,
+    SC2_USERDATA_IMAGE,
+    SC2_USERDATA_INT,
+    SC2_USERDATA_MODEL,
+    SC2_USERDATA_MOVIE,
+    SC2_USERDATA_SOUND,
+    SC2_USERDATA_STRING,
+    SC2_USERDATA_TEXT,
+    SC2_USERDATA_UNIT,
+    SC2_USERDATA_UPGRADE,
+    SC2_USERDATA_USER,
+    SC2_USERDATA_TYPE_COUNT
+} sc2UserDataTypeId_t;
+
 #define SC2_COMMAND_SLOTS 15 // native CommandPanel is three rows of five
 #define SC2_COMBAT_GRAPH_NODES 32
 #define SC2_COMBAT_PERIODS 32
@@ -228,6 +249,18 @@ cstring_t SC2_MapAbilityClass(cstring_t link);
 bool SC2_MapAbilityBehavior(cstring_t link, sc2AbilityBehavior_t *out);
 cstring_t SC2_MapCatalogProfile(void);
 cstring_t SC2_MapCatalogRoot(uint32_t index);
+/* UserData CUser catalog queries. Mutable authored fields live until SC2_MapLoad. */
+uint32_t SC2_MapUserDataInstanceCount(cstring_t type);
+cstring_t SC2_MapUserDataInstance(cstring_t type,uint32_t index);
+uint32_t SC2_MapUserDataFieldCount(cstring_t type);
+cstring_t SC2_MapUserDataField(cstring_t type,uint32_t index);
+int32_t SC2_MapUserDataFieldType(cstring_t type,cstring_t field);
+uint32_t SC2_MapUserDataFieldValueCount(cstring_t type,cstring_t field);
+bool SC2_MapUserDataFieldModifiable(cstring_t type,cstring_t field);
+bool SC2_MapUserDataGet(cstring_t type,cstring_t instance,cstring_t field,uint32_t index,string_t out,uint32_t out_size);
+bool SC2_MapUserDataSet(cstring_t type,cstring_t instance,cstring_t field,uint32_t index,cstring_t value);
+bool SC2_MapUserDataReset(cstring_t type,cstring_t instance,cstring_t field,int32_t index);
+bool SC2_MapUserDataResetAll(void);
 /* Query count with out=NULL/capacity=0; rows are immutable until SC2_MapLoad. */
 uint32_t SC2_MapUnitMagazines(cstring_t type, sc2UnitMagazine_t *out, uint32_t capacity);
 uint32_t SC2_MapUnitBehaviorRuntime(cstring_t type, sc2UnitBehaviorRuntime_t *out, uint32_t capacity);

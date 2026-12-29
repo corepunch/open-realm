@@ -303,11 +303,27 @@ uint32_t __not(jass_t *j) {
     return jass_pushboolean(j, !jass_toboolean(j, 1));
 }
 
+/* Galaxy integer shifts operate on fixed-width bit patterns; memcpy preserves sign-bit results without an out-of-range conversion. */
+static int32_t jass_shift_i32(uint32_t bits) {
+    int32_t value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
 uint32_t __lsh(jass_t *j) {
-    return jass_pushinteger(j, (int32_t)jass_checkinteger(j, 1) << (int32_t)jass_checkinteger(j, 2));
+    int32_t value = jass_checkinteger(j, 1), count = jass_checkinteger(j, 2);
+    if (count < 0 || count >= 32) jass_rterror(j, "Galaxy shift count outside [0,31]");
+    return jass_pushinteger(j, jass_shift_i32((uint32_t)value << count));
 }
 uint32_t __rsh(jass_t *j) {
-    return jass_pushinteger(j, (int32_t)jass_checkinteger(j, 1) >> (int32_t)jass_checkinteger(j, 2));
+    int32_t value = jass_checkinteger(j, 1), count = jass_checkinteger(j, 2);
+    if (count < 0 || count >= 32) jass_rterror(j, "Galaxy shift count outside [0,31]");
+    uint32_t bits = (uint32_t)value;
+    if (count) {
+        bits >>= count;
+        if (value < 0) bits |= UINT32_MAX << (32 - count);
+    }
+    return jass_pushinteger(j, jass_shift_i32(bits));
 }
 uint32_t __bor(jass_t *j) {
     return jass_pushinteger(j, (int32_t)jass_checkinteger(j, 1) | (int32_t)jass_checkinteger(j, 2));

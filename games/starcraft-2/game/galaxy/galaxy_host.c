@@ -20,6 +20,8 @@ static char sc2_gdir[512] = "data/TRaynor01-galaxy";
 static handle_t (*sc2_orig_readfile)(cstring_t, uint32_t *);
 static handle_t (*sc2_memalloc)(long);
 static void   (*sc2_memfree)(handle_t);
+bool (*sc2_galaxy_storage_path)(cstring_t, string_t, uint32_t);
+void galaxy_set_storage_path(bool (*path)(cstring_t, string_t, uint32_t)) { sc2_galaxy_storage_path = path; }
 
 void galaxy_set_script_dir(cstring_t dir) {
     if (dir) snprintf(sc2_gdir, sizeof(sc2_gdir), "%s", dir);
@@ -65,6 +67,8 @@ void (*sc2_galaxy_on_camera)(float target_x, float target_y,
 void (*sc2_galaxy_on_cinematic)(bool enable, float duration);
 void (*sc2_galaxy_on_fade)(float alpha, float duration);
 cstring_t (*sc2_galaxy_conversation_field)(cstring_t key, cstring_t field);
+uint32_t (*sc2_galaxy_conversation_index_count)(cstring_t state_id);
+cstring_t (*sc2_galaxy_conversation_index)(cstring_t state_id, uint32_t index);
 float (*sc2_galaxy_sound_length)(cstring_t sound_id, int asset);
 void (*sc2_galaxy_on_sound)(cstring_t sound_id, int asset);
 void *(*sc2_galaxy_on_unit_create)(cstring_t model, int player,
@@ -110,6 +114,7 @@ void (*sc2_galaxy_on_actor_create)(unsigned actor_id, char const *model,
                                    unsigned unit_id, float x, float y);
 void (*sc2_galaxy_on_actor_send)(unsigned actor_id, char const *msg);
 void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
+sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 
 /* -------------------------------------------------------------------------
  * Domain modules — each brings its own state, helpers, and native functions.
@@ -133,7 +138,58 @@ void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 #include "galaxy_dialog.h"
 #include "galaxy_techtree.h"
 #include "galaxy_actor.h"
+#include "galaxy_bank.h"
+#include "galaxy_conversation.h"
+#include "galaxy_userdata.h"
 #include "galaxy_math.h"
+
+static uint32_t sc2_event_value(jass_t *j, uint8_t expected, int which) {
+    sc2evresp_t const *e = sc2_ev_now();
+    int32_t n = !e || e->type != expected ? 0 : which == 1 ? e->ival : which == 2 ? e->ival2 : e->ival3;
+    return jass_pushinteger(j, n);
+}
+static uint32_t sc2_EventBattleReportPanelMissionSelected(jass_t *j) { return sc2_event_value(j, SC2_EV_BATTLE_MISSION, 1); }
+static uint32_t sc2_EventBattleReportPanelDifficultySelected(jass_t *j) { return sc2_event_value(j, SC2_EV_BATTLE_MISSION, 2); }
+static uint32_t sc2_EventBattleReportPanelSceneSelected(jass_t *j) { return sc2_event_value(j, SC2_EV_BATTLE_SCENE, 3); }
+static uint32_t sc2_EventVictoryPanelDifficultySelected(jass_t *j) { return sc2_event_value(j, SC2_EV_VICTORY_AGAIN, 1); }
+static sc2evresp_t const *sc2_ping_now(void) { sc2evresp_t const *e = sc2_ev_now(); return e && e->type == SC2_EV_PING ? e : NULL; }
+static uint32_t sc2_EventPingUnit(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return sc2_ev_h(j, e ? e->unit : 0, "unit"); }
+static uint32_t sc2_EventPingUnitType(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushstring(j, e ? e->text : ""); }
+static uint32_t sc2_EventPingUnitControlPlayer(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushinteger(j, e ? e->source_player : 0); }
+static uint32_t sc2_EventPingUnitUpkeepPlayer(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushinteger(j, e ? e->ival2 : 0); }
+static uint32_t sc2_EventPingUnitPosition(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushlighthandle(j, (handle_t)(uintptr_t)(e && e->unit ? sc2_point_new(j, (sc2GPoint_t){e->x,e->y,e->z,0}) : 0), "point"); }
+static uint32_t sc2_EventPingPoint(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushlighthandle(j, (handle_t)(uintptr_t)(e ? sc2_point_new(j, (sc2GPoint_t){e->point_x,e->point_y,0,0}) : 0), "point"); }
+static uint32_t sc2_EventPingUnitIsUnderConstruction(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushboolean(j, e && e->down); }
+static uint32_t sc2_EventPingedMinimap(jass_t *j) { sc2evresp_t const *e = sc2_ping_now(); return jass_pushboolean(j, e && e->shift); }
+static uint32_t sc2_EventPingOption(jass_t *j) { return sc2_event_value(j, SC2_EV_PING, 1); }
+
+void galaxy_emit_event(jass_t *j, sc2GalaxyEventType_t type, sc2GalaxyEvent_t const *p) {
+    if (!j || !p) return;
+    static const uint8_t types[] = { SC2_EV_BATTLE_EXIT, SC2_EV_BATTLE_MISSION, SC2_EV_BATTLE_SCENE,
+        SC2_EV_LOAD_DONE, SC2_EV_MERC_EXIT, SC2_EV_MERC_PURCHASE, SC2_EV_MERC_SELECT,
+        SC2_EV_RESEARCH_EXIT, SC2_EV_RESEARCH_PURCHASE, SC2_EV_VICTORY_EXIT, SC2_EV_VICTORY_AGAIN,
+        SC2_EV_PING };
+    if ((unsigned)type >= sizeof(types) / sizeof(types[0])) return;
+    sc2evresp_t e = { .type = types[type], .player = p->player };
+    switch (type) {
+    case SC2_GALAXY_EVENT_BATTLE_REPORT_PLAY_MISSION:
+        e.ival = p->data.battle_report.mission; e.ival2 = p->data.battle_report.difficulty; break;
+    case SC2_GALAXY_EVENT_BATTLE_REPORT_PLAY_SCENE:
+        e.ival3 = p->data.battle_report.scene; break;
+    case SC2_GALAXY_EVENT_MERCENARY_SELECTION_CHANGED: e.ival = p->data.mercenary_selection.mercenary_id; break;
+    case SC2_GALAXY_EVENT_RESEARCH_PURCHASE: e.ival = p->data.research_selection.research_id; break;
+    case SC2_GALAXY_EVENT_VICTORY_PLAY_MISSION_AGAIN: e.ival = p->data.victory.difficulty; break;
+    case SC2_GALAXY_EVENT_PING:
+        e.ival = p->data.ping.option; e.ival2 = p->data.ping.upkeep_player;
+        e.source_player = p->data.ping.control_player; e.unit = p->data.ping.unit;
+        e.x = p->data.ping.unit_x; e.y = p->data.ping.unit_y;
+        e.point_x = p->data.ping.point_x; e.point_y = p->data.ping.point_y;
+        e.down = p->data.ping.under_construction; e.shift = p->data.ping.minimap;
+        snprintf(e.text, sizeof(e.text), "%s", p->data.ping.unit_type); break;
+    default: break;
+    }
+    sc2_ev_emit(j, e);
+}
 
 /* -------------------------------------------------------------------------
  * VM lifecycle — resets all domain state and drives the JASS VM.
@@ -142,6 +198,8 @@ void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 void galaxy_loaded_reset(void);
 
 void galaxy_reset(void) {
+    sc2_conversation_values_clear();
+    sc2_banks_reset();
     sc2_galaxy_cheats_reset();
     sc2_world_reset();
     sc2_objectives_reset();
@@ -258,19 +316,25 @@ void galaxy_close(jass_t *vm) {
 }
 
 void galaxy_start(jass_t *vm) {
-    /* Library variables own the cinematic player groups. Their authored
-     * initializers must run before map globals and triggers.
-     * TODO: full InitLibs also installs UI/AI event producers that this host
-     * does not implement yet (including mercenary-panel selection). Keep this
-     * limitation explicit instead of aborting map startup inside InitLibs. */
+    if (!vm) return;
+    if (jass_hasfunction(vm, "InitMap")) {
+        fprintf(stderr, "galaxy_start: calling InitMap\n");
+        jass_callbyname(vm, "InitMap", false);
+        if (jass_rterror_pending(vm)) {
+            fprintf(stderr, "galaxy_start: InitMap error: %s\n", jass_rterror_message(vm));
+            return;
+        }
+        fprintf(stderr, "galaxy_start: done, %u triggers registered\n", sc2_trig_n);
+        return;
+    }
+    /* Compatibility for scripts predating the authored InitMap entry point. */
     static cstring_t const libraries[]={"libNtve_InitVariables"};
-    fprintf(stderr,"galaxy_start: initializing NativeLib variables; full library UI/AI initialization remains unsupported\n");
     for (uint32_t i=0;i<sizeof(libraries)/sizeof(*libraries);i++) {
         if (!jass_hasfunction(vm,libraries[i])) continue; /* Maps may omit a library. */
         jass_callbyname(vm,libraries[i],false);
         if (jass_rterror_pending(vm)) {
             fprintf(stderr,"galaxy_start: %s error: %s\n",libraries[i],jass_rterror_message(vm));
-            jass_rterror_clear(vm); return;
+            return;
         }
     }
     static cstring_t const entry[] = { "InitGlobals", "InitTriggers" };
@@ -279,7 +343,6 @@ void galaxy_start(jass_t *vm) {
         jass_callbyname(vm, entry[i], false);
         if (jass_rterror_pending(vm)) {
             fprintf(stderr, "galaxy_start: %s error: %s\n", entry[i], jass_rterror_message(vm));
-            jass_rterror_clear(vm);
             return;
         }
     }
@@ -374,10 +437,32 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "BitMaskTrueIndex", sc2_BitMaskTrueIndex },
     { "BitMaskXorBitMask", sc2_BitMaskXorBitMask },
     { "BankExists",                          sc2_BankExists },
-    { "BankKeyRemove",                       sc2_BankKeyRemove },
     { "BankLastCreated",                     sc2_BankLastCreated },
     { "BankLoad",                            sc2_BankLoad },
+    { "BankName",                            sc2_BankName },
+    { "BankPlayer",                          sc2_BankPlayer },
+    { "BankReload",                          sc2_BankReload },
+    { "BankWait",                            sc2_BankWait },
+    { "BankSectionCount",                    sc2_BankSectionCount },
+    { "BankSectionName",                     sc2_BankSectionName },
+    { "BankKeyName",                         sc2_BankKeyName },
+    { "BankKeyCount",                        sc2_BankKeyCount },
+    { "BankValueIsType",                     sc2_BankValueIsType },
+    { "BankValueGetAsFixed",                 sc2_BankValueGetAsFixed },
+    { "BankValueGetAsPoint",                 sc2_BankValueGetAsPoint },
+    { "BankValueSetFromFixed",               sc2_BankValueSetFromFixed },
+    { "BankValueSetFromPoint",               sc2_BankValueSetFromPoint },
+    { "BankKeyExists",                       sc2_BankKeyExists },
+    { "BankKeyRemove",                       sc2_BankKeyRemove },
+    { "BankRemove",                          sc2_BankRemove },
     { "BankSave",                            sc2_BankSave },
+    { "BankSectionCreate",                   sc2_BankSectionCreate },
+    { "BankSectionExists",                   sc2_BankSectionExists },
+    { "BankSectionRemove",                   sc2_BankSectionRemove },
+    { "BankValueGetAsFlag",                  sc2_BankValueGetAsFlag },
+    { "BankValueGetAsInt",                   sc2_BankValueGetAsInt },
+    { "BankValueGetAsString",                sc2_BankValueGetAsString },
+    { "BankValueGetAsText",                  sc2_BankValueGetAsText },
     { "BankValueSetFromFlag",                sc2_BankValueSetFromFlag },
     { "BankValueSetFromInt",                 sc2_BankValueSetFromInt },
     { "BankValueSetFromString",              sc2_BankValueSetFromString },
@@ -417,16 +502,34 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "ColorWithAlpha",                      sc2_ColorWithAlpha },
     { "ConversationDataResetNodeState",       sc2_ConversationDataResetNodeState },
     { "ConversationDataResetStateValues",    sc2_ConversationDataResetStateValues },
+    { "ConversationDataChoiceGetPicked",      sc2_ConversationDataChoiceGetPicked },
+    { "ConversationDataChoiceGetPickedCount", sc2_ConversationDataChoiceGetPickedCount },
+    { "ConversationDataChoiceGetState",       sc2_ConversationDataChoiceGetState },
+    { "ConversationDataChoiceSetPicked",      sc2_ConversationDataChoiceSetPicked },
+    { "ConversationDataChoiceSetPickedCount", sc2_ConversationDataChoiceSetPickedCount },
+    { "ConversationDataChoiceSetState",       sc2_ConversationDataChoiceSetState },
+    { "ConversationDataLoadStateValues",     sc2_ConversationDataLoadStateValues },
+    { "ConversationDataLoadStateValue",      sc2_ConversationDataLoadStateValue },
+    { "ConversationDataLoadNodeState",        sc2_ConversationDataLoadNodeState },
+    { "ConversationDataLineGetPickedCount",   sc2_ConversationDataLineGetPickedCount },
+    { "ConversationDataLineSetPickedCount",   sc2_ConversationDataLineSetPickedCount },
     { "ConversationDataSaveNodeState",       sc2_ConversationDataSaveNodeState },
     { "ConversationDataSaveStateValues",     sc2_ConversationDataSaveStateValues },
+    { "ConversationDataSaveStateValue",      sc2_ConversationDataSaveStateValue },
     { "ConversationDataStateFixedValue",     sc2_ConversationDataStateFixedValue },
+    { "ConversationDataStateAbilCmd",        sc2_ConversationDataStateAbilCmd },
+    { "ConversationDataStateAttachPoint",    sc2_ConversationDataStateAttachPoint },
     { "ConversationDataStateGetValue",       sc2_ConversationDataStateGetValue },
+    { "ConversationDataStateImageEdge",      sc2_ConversationDataStateImageEdge },
     { "ConversationDataStateImagePath",     sc2_ConversationDataStateImagePath },
     { "ConversationDataStateIndex",          sc2_ConversationDataStateIndex },
     { "ConversationDataStateIndexCount",     sc2_ConversationDataStateIndexCount },
     { "ConversationDataStateName",           sc2_ConversationDataStateName },
+    { "ConversationDataStateModel",          sc2_ConversationDataStateModel },
+    { "ConversationDataStateMoviePath",      sc2_ConversationDataStateMoviePath },
     { "ConversationDataStateSetValue",       sc2_ConversationDataStateSetValue },
     { "ConversationDataStateText",           sc2_ConversationDataStateText },
+    { "ConversationDataStateUpgrade",        sc2_ConversationDataStateUpgrade },
     { "Cos",                                 sc2_Cos },
     { "DataTableClear", sc2_DataTableClear },
     { "DataTableGetAIFilter", sc2_DataTableGetAIFilter },
@@ -524,18 +627,38 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "DialogCreate",                        sc2_DialogCreate },
     { "DialogLastCreated",                   sc2_DialogLastCreated },
     { "DialogDestroy",                       sc2_DialogDestroy },
+    { "DialogDestroyAll",                    sc2_DialogDestroyAll },
     { "DialogSetPosition",                   sc2_DialogSetPosition },
+    { "DialogSetPositionRelative",           sc2_DialogSetPositionRelative },
+    { "DialogSetTitle",                       sc2_DialogSetTitle },
+    { "DialogGetOffsetX",                     sc2_DialogGetOffsetX },
+    { "DialogGetOffsetY",                     sc2_DialogGetOffsetY },
+    { "DialogSetSize",                       sc2_DialogSetSize },
+    { "DialogSetTransparency",              sc2_DialogSetTransparency },
+    { "DialogGetWidth",                      sc2_DialogGetWidth },
+    { "DialogGetHeight",                     sc2_DialogGetHeight },
+    { "DialogIsVisible",                     sc2_DialogIsVisible },
     { "DialogSetVisible",                    sc2_DialogSetVisible },
     { "DialogSetImage",                      sc2_DialogSetImage },
     { "DialogSetImageVisible",               sc2_DialogSetImageVisible },
     { "DialogControlCreate",                 sc2_DialogControlCreate },
     { "DialogControlDestroy",                sc2_DialogControlDestroy },
     { "DialogControlSetSize",                sc2_DialogControlSetSize },
+    { "DialogControlGetDialog",              sc2_DialogControlGetDialog },
+    { "DialogControlGetWidth",               sc2_DialogControlGetWidth },
+    { "DialogControlGetHeight",              sc2_DialogControlGetHeight },
+    { "DialogControlIsVisible",              sc2_DialogControlIsVisible },
+    { "DialogControlIsEnabled",              sc2_DialogControlIsEnabled },
+    { "DialogControlSetEnabled",              sc2_DialogControlSetEnabled },
     { "DialogControlLastCreated",             sc2_DialogControlLastCreated },
     { "DialogControlSetPosition",             sc2_DialogControlSetPosition },
+    { "DialogControlSetPositionRelative",      sc2_DialogControlSetPositionRelative },
     { "DialogControlSetPropertyAsText",      sc2_DialogControlSetPropertyAsText },
     { "DialogControlSetPropertyAsString",    sc2_DialogControlSetPropertyAsString },
     { "DialogControlSetPropertyAsInt",       sc2_DialogControlSetPropertyAsInt },
+    { "DialogControlSetPropertyAsFixed",     sc2_DialogControlSetPropertyAsFixed },
+    { "DialogControlGetPropertyAsFixed",     sc2_DialogControlGetPropertyAsFixed },
+    { "DialogControlFadeTransparency",        sc2_DialogControlFadeTransparency },
     { "DialogControlSetPropertyAsBool",      sc2_DialogControlSetPropertyAsBool },
     { "DialogControlSetPropertyAsColor",     sc2_DialogControlSetPropertyAsColor },
     { "DialogControlSetVisible",             sc2_DialogControlSetVisible },
@@ -544,6 +667,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "DifficultyNameCampaign",              sc2_DifficultyNameCampaign },
     { "DistanceBetweenPoints",               sc2_DistanceBetweenPoints },
     { "EventButtonPressed",                  sc2_EventButtonPressed },
+    { "EventBattleReportPanelMissionSelected", sc2_EventBattleReportPanelMissionSelected },
+    { "EventBattleReportPanelDifficultySelected", sc2_EventBattleReportPanelDifficultySelected },
+    { "EventBattleReportPanelSceneSelected", sc2_EventBattleReportPanelSceneSelected },
     { "EventChatMessage",                    sc2_EventChatMessage },
     { "EventCheatUsed",                      sc2_EventCheatUsed },
     { "EventCustomDialogResult",             sc2_EventCustomDialogResult },
@@ -562,6 +688,16 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "EventMouseClickedPosZWorld",          sc2_EventMouseClickedPosZWorld },
     { "EventPlayer",                         sc2_EventPlayer },
     { "EventPlayerProperty",                 sc2_EventPlayerProperty },
+    { "EventVictoryPanelDifficultySelected", sc2_EventVictoryPanelDifficultySelected },
+    { "EventPingUnit",                        sc2_EventPingUnit },
+    { "EventPingUnitType",                    sc2_EventPingUnitType },
+    { "EventPingUnitControlPlayer",           sc2_EventPingUnitControlPlayer },
+    { "EventPingUnitUpkeepPlayer",            sc2_EventPingUnitUpkeepPlayer },
+    { "EventPingUnitPosition",                sc2_EventPingUnitPosition },
+    { "EventPingUnitIsUnderConstruction",     sc2_EventPingUnitIsUnderConstruction },
+    { "EventPingPoint",                       sc2_EventPingPoint },
+    { "EventPingedMinimap",                   sc2_EventPingedMinimap },
+    { "EventPingOption",                      sc2_EventPingOption },
     { "EventPurchaseMade",                   sc2_EventPurchaseMade },
     { "EventTimer",                          sc2_EventTimer },
     { "EventUnit",                           sc2_EventUnit },
@@ -819,6 +955,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TransmissionSourceFromUnit",          sc2_TransmissionSourceFromUnit },
     { "TransmissionWait",                    sc2_TransmissionWait },
     { "TriggerAddEventAbortMission",         sc2_TriggerAddEventAbortMission },
+    { "TriggerAddEventBattleReportPanelExit", sc2_TriggerAddEventBattleReportPanelExit },
+    { "TriggerAddEventBattleReportPanelPlayMission", sc2_TriggerAddEventBattleReportPanelPlayMission },
+    { "TriggerAddEventBattleReportPanelPlayScene", sc2_TriggerAddEventBattleReportPanelPlayScene },
     { "TriggerAddEventButtonPressed",        sc2_TriggerAddEventButtonPressed },
     { "TriggerAddEventChatMessage",          sc2_TriggerAddEventChatMessage },
     { "TriggerAddEventCheatUsed",            sc2_TriggerAddEventCheatUsed },
@@ -828,8 +967,17 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventGeneric",              sc2_TriggerAddEventGeneric },
     { "TriggerAddEventGameMenuItemSelected", sc2_TriggerAddEventGameMenuItemSelected },
     { "TriggerAddEventKeyPressed",           sc2_TriggerAddEventKeyPressed },
+    { "TriggerAddEventLoadGameDone",          sc2_TriggerAddEventLoadGameDone },
     { "TriggerAddEventMapInit",              sc2_TriggerAddEventMapInit },
     { "TriggerAddEventMouseClicked",         sc2_TriggerAddEventMouseClicked },
+    { "TriggerAddEventMercenaryPanelExit",   sc2_TriggerAddEventMercenaryPanelExit },
+    { "TriggerAddEventMercenaryPanelPurchase", sc2_TriggerAddEventMercenaryPanelPurchase },
+    { "TriggerAddEventMercenaryPanelSelectionChanged", sc2_TriggerAddEventMercenaryPanelSelectionChanged },
+    { "TriggerAddEventResearchPanelExit",    sc2_TriggerAddEventResearchPanelExit },
+    { "TriggerAddEventResearchPanelPurchase", sc2_TriggerAddEventResearchPanelPurchase },
+    { "TriggerAddEventVictoryPanelExit",     sc2_TriggerAddEventVictoryPanelExit },
+    { "TriggerAddEventVictoryPanelPlayMissionAgain", sc2_TriggerAddEventVictoryPanelPlayMissionAgain },
+    { "TriggerAddEventPing",                 sc2_TriggerAddEventPing },
     { "TriggerAddEventPlayerAIWave",         sc2_TriggerAddEventPlayerAIWave },
     { "TriggerAddEventPlayerAllianceChange", sc2_TriggerAddEventPlayerAllianceChange },
     { "TriggerAddEventPlayerLeft",           sc2_TriggerAddEventPlayerLeft },
@@ -1042,6 +1190,60 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitWeaponSetPeriodRemaining",       sc2_UnitWeaponSetPeriodRemaining },
     { "UnitWeaponAdd",                      sc2_UnitWeaponAdd },
     { "UnitWeaponRemove",                   sc2_UnitWeaponRemove },
+    { "UserDataField", sc2_UserDataField },
+    { "UserDataFieldCount", sc2_UserDataFieldCount },
+    { "UserDataFieldIsModifiable", sc2_UserDataFieldIsModifiable },
+    { "UserDataFieldType", sc2_UserDataFieldType },
+    { "UserDataFieldValueCount", sc2_UserDataFieldValueCount },
+    { "UserDataGetAbilCmd", sc2_UserDataGetAbilCmd },
+    { "UserDataGetActor", sc2_UserDataGetActor },
+    { "UserDataGetColor", sc2_UserDataGetColor },
+    { "UserDataGetCompare", sc2_UserDataGetCompare },
+    { "UserDataGetFixed", sc2_UserDataGetFixed },
+    { "UserDataGetGameLink", sc2_UserDataGetGameLink },
+    { "UserDataGetImagePath", sc2_UserDataGetImagePath },
+    { "UserDataGetImageEdge", sc2_UserDataGetImageEdge },
+    { "UserDataGetImageAttachPoint", sc2_UserDataGetImageAttachPoint },
+    { "UserDataGetInt", sc2_UserDataGetInt },
+    { "UserDataGetModel", sc2_UserDataGetModel },
+    { "UserDataGetMovie", sc2_UserDataGetMovie },
+    { "UserDataGetSound", sc2_UserDataGetSound },
+    { "UserDataGetString", sc2_UserDataGetString },
+    { "UserDataGetText", sc2_UserDataGetText },
+    { "UserDataGetUnit", sc2_UserDataGetUnit },
+    { "UserDataGetUpgrade", sc2_UserDataGetUpgrade },
+    { "UserDataGetUserType", sc2_UserDataGetUserType },
+    { "UserDataGetUserInstance", sc2_UserDataGetUserInstance },
+    { "UserDataInstance", sc2_UserDataInstance },
+    { "UserDataInstanceCount", sc2_UserDataInstanceCount },
+    { "UserDataResetValue", sc2_UserDataResetValue },
+    { "UserDataResetInstance", sc2_UserDataResetInstance },
+    { "UserDataResetType", sc2_UserDataResetType },
+    { "UserDataResetAll", sc2_UserDataResetAll },
+    { "UserDataSetInt", sc2_UserDataSetInt },
+    { "UserDataSetFixed", sc2_UserDataSetFixed },
+    { "UserDataSetAbilCmd", sc2_UserDataSetAbilCmd },
+    { "UserDataSetActor", sc2_UserDataSetActor },
+    { "UserDataSetColor", sc2_UserDataSetColor },
+    { "UserDataSetCompare", sc2_UserDataSetCompare },
+    { "UserDataSetGameLink", sc2_UserDataSetGameLink },
+    { "UserDataSetImagePath", sc2_UserDataSetImagePath },
+    { "UserDataSetImageEdge", sc2_UserDataSetImageEdge },
+    { "UserDataSetImageAttachPoint", sc2_UserDataSetImageAttachPoint },
+    { "UserDataSetModel", sc2_UserDataSetModel },
+    { "UserDataSetMovie", sc2_UserDataSetMovie },
+    { "UserDataSetSound", sc2_UserDataSetSound },
+    { "UserDataSetString", sc2_UserDataSetString },
+    { "UserDataSetText", sc2_UserDataSetText },
+    { "UserDataSetUnit", sc2_UserDataSetUnit },
+    { "UserDataSetUpgrade", sc2_UserDataSetUpgrade },
+    { "UserDataSetUser", sc2_UserDataSetUser },
+    { "UserDataSaveInstance", sc2_UserDataSaveInstance },
+    { "UserDataLoadInstance", sc2_UserDataLoadInstance },
+    { "UserDataSaveType", sc2_UserDataSaveType },
+    { "UserDataLoadType", sc2_UserDataLoadType },
+    { "UserDataTypeFromReference", sc2_UserDataTypeFromReference },
+    { "UserDataInstanceFromReference", sc2_UserDataInstanceFromReference },
     { "UnitBehaviorAddPlayer",              sc2_UnitBehaviorAddPlayer },
     { "UnitBehaviorRemovePlayer",           sc2_UnitBehaviorRemovePlayer },
     { "UnitBehaviorTransfer",               sc2_UnitBehaviorTransfer },

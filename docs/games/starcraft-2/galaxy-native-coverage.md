@@ -1,21 +1,21 @@
 # Galaxy Native Coverage and Implementation Priorities
 
-Current static coverage is from retail build 5.0.17.98310. The current bounded MapInit regression registers 127 TRaynor01 triggers and reaches `gt_Initialization_Func`; this validates startup through MapInit and does not establish subsequent full-campaign behavior. The generated JSON is an ignored local artifact at `build/reports/sc2-retail-98310/galaxy-followup/final-coverage.json`. The checked-in `galaxy-native-coverage.json` is the older 818-function snapshot captured September 27, 2026. See [Galaxy scripting](galaxy-scripting.md) for runtime evidence and [presentation state](galaxy-presentation.md) for implemented objective, actor, and catalog behavior.
+Current static coverage is from retail build 5.0.17.98310. The first follow-up report is the ignored local artifact `build/reports/sc2-retail-98310/galaxy-followup/wave1-coverage.json`. Across 115 map reports it analyzes 2,639 distinct retail native declarations and finds 1,331 reachable declared native names. Of those reachable names, 625 have host registrations, 124 are heuristic placeholder candidates, and 706 have no binding. Registration does not prove correct ABI or behavior. The report is a static inventory, not runtime evidence. See [Galaxy scripting](galaxy-scripting.md) for startup and event evidence and [presentation state](galaxy-presentation.md) for objective, actor, catalog, and dynamic dialog behavior.
 
 The unit selection, cargo and order queries, AI option, team color, plane, ability, weapon, behavior, cooldown, and charge natives are registered and retain their current documented behavior; see [Unit state](galaxy-scripting.md#unit-state). `GameCheatsEnabled`, `TextExpressionSetToken`/`TextExpressionAssemble`, and `PlayerGroupNextPlayer` are also registered.
 
 ## Current Retail 5.0.17.98310 Static Inventory
 
-A read-only audit of all 115 retail map scripts resolves profile libraries recursively from CASC and analyzes each map independently. TriggerLib include resolution uses full case-insensitive paths and the profile package order; Nova maps use the Void campaign dependencies plus Nova assets. No includes remain unresolved. The table shows each profile’s per-map reachable-function range and the union of native prototypes reachable across that profile’s maps. “Unregistered” counts reachable native prototypes with no host binding; placeholder candidates are restricted to reachable declared natives.
+A read-only audit of all 115 retail map scripts resolves profile libraries recursively from CASC and analyzes each map independently. TriggerLib include resolution uses full case-insensitive paths and the profile package order; Nova maps use the Void campaign dependencies plus Nova assets. No includes remain unresolved. The table shows each profile’s per-map reachable-function range and the union of native prototypes reachable across that profile’s maps. “Registered” includes heuristic placeholder candidates. “Unregistered” counts reachable native prototypes with no host binding; placeholder candidates are restricted to reachable declared natives.
 
-| Profile | Maps | Reachable functions per map | Reachable native prototypes | Implemented registrations | Placeholder candidates | Missing |
+| Profile | Maps | Reachable functions per map | Reachable native prototypes | Registered | Placeholder candidates | Missing |
 |---|---:|---:|---:|---:|---:|---:|
-| Liberty | 41 | 188–2,716 | 953 | 315 | 134 | 504 |
-| Swarm | 38 | 441–1,760 | 899 | 331 | 118 | 450 |
-| Void | 26 | 1,368–2,454 | 974 | 349 | 119 | 506 |
-| Nova | 10 | 1,346–1,909 | 858 | 321 | 109 | 428 |
+| Liberty | 41 | 188–2,716 | 953 | 503 | 117 | 450 |
+| Swarm | 38 | 441–1,760 | 899 | 504 | 106 | 395 |
+| Void | 26 | 1,368–2,454 | 974 | 528 | 107 | 446 |
+| Nova | 10 | 1,346–1,909 | 858 | 488 | 97 | 370 |
 
-Across all 115 maps, the unique reachable union is 1,331 native names: 397 have non-placeholder registrations, 142 have heuristic placeholder-candidate registrations, and 792 have no host binding. A registered native is not thereby proven semantically complete or ABI-correct. Profile rows overlap. The host registry contains 780 entries; 772 names match the 2,200 declarations in `natives.galaxy`, and 773 match any of the 2,639 unique retail declarations. Across all retail declarations, 593 names have non-placeholder registrations, 180 have heuristic placeholder-candidate registrations, and 1,866 have no host binding. The report's `game_data_all_natives_direct` count is zero because that file does not directly declare natives.
+Across all 115 maps, the unique reachable union is 1,331 native names: 625 have registrations, of which 124 match the audit's placeholder heuristic, and 706 have no host binding. A registered native is not thereby proven semantically complete or ABI-correct. Profile rows overlap. The host registry contains 923 entries; 911 names match the 2,200 declarations in `natives.galaxy`, and 912 match any of the 2,639 unique retail declarations. Across all retail declarations, 912 names have registrations, 162 of which are heuristic placeholder candidates, and 1,727 have no host binding. The report's `game_data_all_natives_direct` count is zero because that file does not directly declare natives.
 
 The audit also inventories 47 unit properties, 40 unit states, 3 height selectors, 97 unit flags, and 13 ordinary unit attributes plus the defined `c_unitAttributeNone = -1` and `c_unitAttributeShielded = -2` exceptions. Signed values and declaration comments are retained. The API method lists are lexical candidates. The opt-in ABI report retains return type, parameter order and names, declaration count and source, registration state, resolved host symbol, registration file, and implementation file when uniquely resolved. These are static findings, not proof of runtime semantics.
 
@@ -25,7 +25,7 @@ Reproduce the exact report with the current CLI flags:
 python3 -B tools/sc2_galaxy_map_audit.py \
   --maps-root build/reports/sc2-retail-98310/galaxy-followup/retail-source/galaxy \
   --galaxy-root build/reports/sc2-retail-98310/galaxy-followup/retail-source/galaxy \
-  --output build/reports/sc2-retail-98310/galaxy-followup/final-coverage.json
+  --output build/reports/sc2-retail-98310/galaxy-followup/wave1-coverage.json
 ```
 
 The JSON also groups retail declarations into inferred API families, including unit properties and states, height selectors, game clock, weather/environment, DataTable and flag/mask operations. Selector declarations cannot establish the original engine's memory layout, and weather declarations do not establish weather implementations. These lexical groupings do not prove runtime semantics. Conflicting retail prototypes and duplicate host declarations are errors; repeated prototypes differing only in parameter names or whitespace are accepted.
@@ -67,7 +67,7 @@ The repository GameData export helper creates catalog-only profile archives; Gal
 - A successful intro covers only one route through these scripts. A native present in the table can still have the wrong ABI or
   insufficient state behavior; `ActorCreate` demonstrated this directly.
 
-The checked-in JSON and the family table below are historical snapshots. Use the current report path and totals above for current static coverage; neither snapshot nor current report proves complete campaign conformance.
+The checked-in JSON and the family table below are historical snapshots. The inventory labels and family table are not wave 1 results. Use the report path and totals above for current static coverage; neither snapshot nor current report proves complete campaign conformance.
 
 The generated audit JSON contains the opt-in `signature_inventory` and `engine_field_model`. Registration states distinguish `missing`, `registered`, and `placeholder_candidate`; placeholder detection is syntactic evidence only. Host locations identify the implementation file and symbol, without claiming semantic completeness. The selector model preserves numeric values and possible ambiguity instead of fabricating engine fields. No retail source exports belong in the repository.
 

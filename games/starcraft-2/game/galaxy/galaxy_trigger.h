@@ -167,7 +167,11 @@ enum {
     SC2_EV_ALLIANCE, SC2_EV_LEFT, SC2_EV_PLAYER_PROP, SC2_EV_AI_WAVE, SC2_EV_CHAT, SC2_EV_CHEAT,
     SC2_EV_DIALOG, SC2_EV_SAVE, SC2_EV_SAVE_DONE, SC2_EV_ABORT, SC2_EV_CUSTOM_DIALOG, SC2_EV_MENU,
     SC2_EV_MOUSE, SC2_EV_KEY, SC2_EV_BUTTON, SC2_EV_CREDITS, SC2_EV_PURCHASE, SC2_EV_PURCHASE_EXIT,
-    SC2_EV_PURCHASE_ITEM, SC2_EV_PURCHASE_CAT, SC2_EV_GENERIC
+    SC2_EV_PURCHASE_ITEM, SC2_EV_PURCHASE_CAT, SC2_EV_GENERIC,
+    SC2_EV_BATTLE_EXIT, SC2_EV_BATTLE_MISSION, SC2_EV_BATTLE_SCENE, SC2_EV_LOAD_DONE,
+    SC2_EV_MERC_EXIT, SC2_EV_MERC_PURCHASE, SC2_EV_MERC_SELECT,
+    SC2_EV_RESEARCH_EXIT, SC2_EV_RESEARCH_PURCHASE, SC2_EV_VICTORY_EXIT,
+    SC2_EV_VICTORY_AGAIN, SC2_EV_PING
 };
 
 typedef struct {
@@ -186,7 +190,7 @@ typedef struct {
     int32_t player, source_player, ival, ival2, ival3;
     int32_t region, order, abil, timer;
     int16_t mod_s, mod_c, mod_a;
-    float amount, x, y, z;
+    float amount, x, y, z, point_x, point_y;
     bool has_point, death, dmg, down, shift, ctrl, alt;
     char text[SC2_EV_RESP_TEXT], text2[SC2_EV_TEXT], text3[SC2_EV_TEXT];
     sc2DataTable_t *local_table;
@@ -278,6 +282,8 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
     case SC2_EV_CONSTRUCT: case SC2_EV_TRAIN: case SC2_EV_RESEARCH: case SC2_EV_MAGAZINE: case SC2_EV_SPECIALIZE:
     case SC2_EV_PURCHASE: case SC2_EV_PURCHASE_ITEM: case SC2_EV_PURCHASE_CAT:
     case SC2_EV_MENU: case SC2_EV_CUSTOM_DIALOG:
+        return r->ival == e->ival;
+    case SC2_EV_MERC_SELECT:
         return r->ival == e->ival;
     case SC2_EV_ORDER: return !r->other || r->other == e->abil;
     case SC2_EV_ABILITY:
@@ -557,6 +563,26 @@ static uint32_t sc2_TriggerAddEventSelectedPurchaseItemChanged(jass_t *j) {
 static uint32_t sc2_TriggerAddEventSelectedPurchaseCategoryChanged(jass_t *j) {
     return sc2_ev_on_player_int(j, SC2_EV_PURCHASE_CAT);
 }
+
+static uint32_t sc2_ev_on_panel(jass_t *j, uint8_t type) {
+    sc2evreg_t r = sc2_ev_new(j, type); r.player = sc2_ev_player(j, 2); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_ev_on_panel_item(jass_t *j, uint8_t type) {
+    sc2evreg_t r = sc2_ev_new(j, type); r.player = sc2_ev_player(j, 2);
+    r.ival = jass_checkinteger(j, 3); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventBattleReportPanelExit(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_BATTLE_EXIT); }
+static uint32_t sc2_TriggerAddEventBattleReportPanelPlayMission(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_BATTLE_MISSION); }
+static uint32_t sc2_TriggerAddEventBattleReportPanelPlayScene(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_BATTLE_SCENE); }
+static uint32_t sc2_TriggerAddEventLoadGameDone(jass_t *j) { return sc2_ev_on(j, SC2_EV_LOAD_DONE); }
+static uint32_t sc2_TriggerAddEventMercenaryPanelExit(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_MERC_EXIT); }
+static uint32_t sc2_TriggerAddEventMercenaryPanelPurchase(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_MERC_PURCHASE); }
+static uint32_t sc2_TriggerAddEventMercenaryPanelSelectionChanged(jass_t *j) { return sc2_ev_on_panel_item(j, SC2_EV_MERC_SELECT); }
+static uint32_t sc2_TriggerAddEventResearchPanelExit(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_RESEARCH_EXIT); }
+static uint32_t sc2_TriggerAddEventResearchPanelPurchase(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_RESEARCH_PURCHASE); }
+static uint32_t sc2_TriggerAddEventVictoryPanelExit(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_VICTORY_EXIT); }
+static uint32_t sc2_TriggerAddEventVictoryPanelPlayMissionAgain(jass_t *j) { return sc2_ev_on_panel(j, SC2_EV_VICTORY_AGAIN); }
+static uint32_t sc2_TriggerAddEventPing(jass_t *j) { return sc2_ev_on_player(j, SC2_EV_PING); }
 
 static uint32_t sc2_TriggerAddEventUnitCreated(jass_t *j) {
     sc2evreg_t r = sc2_ev_new(j, SC2_EV_CREATED);

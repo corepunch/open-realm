@@ -719,6 +719,15 @@ TEST(sc2_map, sc2_map_loads_xml_objects_and_terrain) {
     setup_sc2_tests();
     use_sc2_fs_host();
     T_ASSERT(SC2_MapLoad("Maps\\Test\\Tiny.SC2Map"));
+    T_ASSERT(SC2_MapConversationStateIndexCount("StoryTips") == 1);
+    T_STREQ(SC2_MapConversationStateIndex("StoryTips", 1), "StoryTips|Marine");
+    T_NULL(SC2_MapConversationStateIndex("StoryTips", 2));
+    T_ASSERT(SC2_MapConversationStateIndexCount("OrderedTest") == 2);
+    T_ASSERT(SC2_MapConversationStateIndexCount("OrderedAlias") == 2);
+    T_STREQ(SC2_MapConversationStateIndex("OrderedAlias", 1), "OrderedAlias|First");
+    T_STREQ(SC2_MapConversationStateIndex("OrderedAlias", 2), "OrderedAlias|Second");
+    T_STREQ(SC2_MapConversationField("OrderedAlias|Second", "Name"), "Alias Name");
+    T_STREQ(SC2_MapConversationField("OrderedAlias|Second", "Value:Default"), "7");
     T_STREQ(SC2_MapConversationField("StoryTips|Marine", "Name"), "ConversationState/StoryTips/Marine");
     T_STREQ(SC2_MapConversationField("StoryTips|Marine", "ImagePath"), "Assets/Textures/MarineOverride.dds");
     T_STREQ(SC2_MapConversationField("StoryTips|Marine", "Text:Description"), "Map description");

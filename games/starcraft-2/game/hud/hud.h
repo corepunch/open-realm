@@ -89,6 +89,7 @@ bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
                                       int32_t anchor, int32_t offset_x, int32_t offset_y);
 void SC2_HUD_DialogControlsReset(void);
 void SC2_HUD_SetActivePlayer(uint32_t player);
+bool SC2_HUD_DialogFadeActive(uint32_t player);
 void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count);
 void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count);
 int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor, int32_t x, int32_t y, bool modal);
@@ -107,6 +108,24 @@ bool SC2_HUD_DialogControlSetTooltip(int32_t control, uint32_t player, cstring_t
 bool SC2_HUD_DialogControlSetImage(int32_t control, uint32_t player, cstring_t image);
 bool SC2_HUD_DialogControlSetColor(int32_t control, uint32_t player, uint32_t rgba);
 bool SC2_HUD_DialogSetPosition(int32_t dialog, int32_t anchor, int32_t x, int32_t y);
+bool SC2_HUD_DialogSetPositionRelative(int32_t dialog, int32_t anchor, int32_t relative, int32_t relative_anchor, int32_t x, int32_t y);
+bool SC2_HUD_DialogSetSize(int32_t dialog, int32_t width, int32_t height);
+bool SC2_HUD_DialogSetTransparency(int32_t dialog, float transparency);
+bool SC2_HUD_DialogIsVisible(int32_t dialog, uint32_t player, bool *visible);
+bool SC2_HUD_DialogControlGetDialog(int32_t control, int32_t *dialog);
+bool SC2_HUD_DialogControlGetSize(int32_t control, uint32_t player, int32_t *width, int32_t *height);
+bool SC2_HUD_DialogControlIsVisible(int32_t control, uint32_t player, bool *visible);
+bool SC2_HUD_DialogControlSetValue(int32_t control, uint32_t player, float value);
+bool SC2_HUD_DialogControlSetFixed(int32_t control, uint32_t player, int32_t property, float value);
+bool SC2_HUD_DialogControlGetFixed(int32_t control, uint32_t player, int32_t property, float *value);
+bool SC2_HUD_DialogControlFadeTransparency(int32_t control, uint32_t player, float duration, float target);
+bool SC2_HUD_DialogControlSetEnabled(int32_t control, uint32_t player, bool enabled);
+bool SC2_HUD_DialogControlIsEnabled(int32_t control, uint32_t player, bool *enabled);
+bool SC2_HUD_DialogGetSize(int32_t dialog, int32_t *width, int32_t *height);
 bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player, int32_t anchor, int32_t x, int32_t y);
+bool SC2_HUD_DialogControlSetPositionRelative(int32_t control, uint32_t player, int32_t anchor, int32_t relative, int32_t relative_anchor, int32_t x, int32_t y);
+bool SC2_HUD_DialogDestroyAll(void);
+bool SC2_HUD_DialogSetTitle(int32_t dialog, cstring_t title);
+bool SC2_HUD_DialogGetOffset(int32_t dialog, bool y_axis, int32_t *offset);
 int32_t SC2_HUD_DialogLastCreated(void);
 #endif /* SC2_HUD_H */

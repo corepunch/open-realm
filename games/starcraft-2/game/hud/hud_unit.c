@@ -92,6 +92,7 @@ void SC2_HUD_Update(edict_t *client) {
     hash=(hash^client->client->ps.stats[PLAYERSTATE_RESOURCE_FOOD_CAP])*1099511628211ull;
     hash=(hash^client->client->ps.stats[UI_PLAYERSTAT_GAME_VARIANT])*1099511628211ull;
     hash=(hash^client->client->ps.client_ui_state)*1099511628211ull;
+    if (SC2_HUD_DialogFadeActive(player)) hash=(hash^gi.GetTime())*1099511628211ull;
     if (hash==client->client->hud_hash) return;
     client->client->hud_hash=hash;
     SC2_HUD_PrepareUnitPanel(selected,count);

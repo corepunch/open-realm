@@ -1,8 +1,101 @@
 /* Optional real retail campaign startup and MapInit coverage. */
 #include "shared/test.h"
 
+static uint32_t sc2_userdata_test_fail(jass_t *vm) {
+    jass_rterror(vm, jass_checkstring(vm, 1));
+    return 0;
+}
+static jassModule_t const sc2_userdata_test_natives[] = {
+    { "TestFail", sc2_userdata_test_fail },
+    { NULL, NULL },
+};
+
+TEST(sc2_userdata, swarmstory_maps_catalog_uses_retail_fields_and_arrays) {
+    char value[256];
+    T_STREQ(SC2_MapCatalogProfile(), "swarmstory");
+    T_ASSERT(SC2_MapUserDataFieldCount("Maps") >= 20);
+    T_ASSERT(SC2_MapUserDataInstanceCount("Maps") >= 35);
+    T_ASSERT(SC2_MapUserDataFieldType("Maps", "Pitch") == 5);
+    T_ASSERT(SC2_MapUserDataFieldValueCount("Maps", "CompletionAchievementTerms") == 4);
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "Pitch", 0, value, sizeof(value)));
+    T_STREQ(value, "zPitch_Lab01");
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "CompletionAchievementTerms", 1, value, sizeof(value)));
+    T_STREQ(value, "Swarm20Normal_ZLab01");
+    T_ASSERT(SC2_MapUserDataGet("Maps", "[Default]", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "-1");
+    T_ASSERT(SC2_MapUserDataFieldModifiable("Maps", "BestTime"));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "-1");
+    T_ASSERT(SC2_MapUserDataSet("Maps", "ZLab1", "BestTime", 0, "77"));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "77");
+    T_ASSERT(!SC2_MapUserDataReset("Maps", "ZLab1", "BestTime", 4));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "77");
+    T_ASSERT(SC2_MapUserDataReset("Maps", "ZLab1", "BestTime", 0));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "-1");
+    T_ASSERT(SC2_MapUserDataSet("Maps", "ZLab1", "BestTime", 3, "88"));
+    T_ASSERT(SC2_MapUserDataReset("Maps", "ZLab1", "BestTime", 3));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 3, value, sizeof(value)));
+    T_STREQ(value, "-1");
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "MissingInstance", "BestTime", 0, value, sizeof(value)));
+
+    char bank_dir[1024];
+    snprintf(bank_dir, sizeof(bank_dir), "%s", Test_TempPath(""));
+    char const *old_bank_dir = getenv("SC2_BANK_DIR");
+    char saved_bank_dir[1024] = "";
+    if (old_bank_dir) snprintf(saved_bank_dir, sizeof(saved_bank_dir), "%s", old_bank_dir);
+    setenv("SC2_BANK_DIR", bank_dir, 1);
+    SC2_InitGalaxyHost();
+    galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.natives=sc2_userdata_test_natives,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm = jass_newstate();
+    T_NOT_NULL(vm);
+    if (!vm) return;
+    char script[] =
+        "native int UserDataInstanceCount(string inType);"
+        "native string UserDataInstance(string inType, int inIndex);"
+        "native int UserDataFieldCount(string inType);"
+        "native int UserDataFieldType(string inType, string inField);"
+        "native int UserDataFieldValueCount(string inType, string inField);"
+        "native string UserDataGetGameLink(string inType, string inInstance, string inField, int inIndex);"
+        "native int UserDataGetInt(string inType, string inInstance, string inField, int inIndex);"
+        "native void UserDataSetInt(string inType, string inInstance, string inField, int inIndex, int inValue);"
+        "native void UserDataResetValue(string inType, string inInstance, string inField, int inIndex);"
+        "native bank BankLoad(string inName, int inPlayer);"
+        "native void BankSave(bank inBank);"
+        "native void UserDataSaveInstance(string inType, string inInstance, bank inBank, string inSection);"
+        "native void UserDataLoadInstance(string inType, string inInstance, bank inBank, string inSection);"
+        "native void TestFail(string message);"
+        "void main() {"
+        "if (UserDataInstanceCount(\"Maps\") < 35 || UserDataInstance(\"Maps\", 1) != \"[Default]\") { TestFail(\"instance selectors\"); }"
+        "if (UserDataFieldCount(\"Maps\") < 20 || UserDataFieldType(\"Maps\", \"Pitch\") != 5 || UserDataFieldValueCount(\"Maps\", \"CompletionAchievementTerms\") != 4) { TestFail(\"field selectors\"); }"
+        "if (UserDataGetGameLink(\"Maps\", \"ZLab1\", \"Pitch\", 1) != \"zPitch_Lab01\") { TestFail(\"retail game link\"); }"
+        "if (UserDataGetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1) != -1) { TestFail(\"default value\"); }"
+        "bank b = BankLoad(\"userdata_probe\", 1);"
+        "UserDataSetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1, 77);"
+        "UserDataSaveInstance(\"Maps\", \"ZLab1\", b, \"probe\");"
+        "UserDataSetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1, 99);"
+        "UserDataLoadInstance(\"Maps\", \"ZLab1\", b, \"probe\");"
+        "if (UserDataGetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1) != 77) { TestFail(\"bank round trip\"); }"
+        "UserDataResetValue(\"Maps\", \"ZLab1\", \"BestTime\", 1);"
+        "if (UserDataGetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1) != -1) { TestFail(\"reset fallback\"); }"
+        "BankSave(b);"
+        "}";
+    T_ASSERT(jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY));
+    jass_callbyname(vm, "main", false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 0, value, sizeof(value)));
+    T_STREQ(value, "-1");
+    jass_close(vm);
+    galaxy_reset();
+    if (old_bank_dir) setenv("SC2_BANK_DIR", saved_bank_dir, 1); else unsetenv("SC2_BANK_DIR");
+}
+
 static uiFrame_t sc2_campaign_frames[16];
 static uint32_t sc2_campaign_frame_count;
+static uint32_t sc2_campaign_clock(void) { return sc2_test_time; }
 static void sc2_campaign_capture_write(pfWriteType_t type, void const *value) {
     if (type == PF_UIFRAME && sc2_campaign_frame_count < 16)
         sc2_campaign_frames[sc2_campaign_frame_count++] = *(uiFrame_t const *)value;
@@ -26,59 +119,139 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
         SC2_HUD_DialogControlsReset();
         return;
     }
+    int32_t peer = SC2_HUD_DialogCreate(100, 40, 4, 0, 0, false);
+    T_ASSERT(peer > 0);
+    T_ASSERT(SC2_HUD_DialogSetTitle(peer, "Relative target"));
+    T_ASSERT(SC2_HUD_DialogSetPositionRelative(dialog, 0, peer, 8, 7, 9));
+    int32_t offset = 0;
+    T_ASSERT(SC2_HUD_DialogGetOffset(dialog, false, &offset)); T_EQ(offset, 7);
+    T_ASSERT(SC2_HUD_DialogGetOffset(dialog, true, &offset)); T_EQ(offset, 9);
+    T_ASSERT(SC2_HUD_DialogControlSetPositionRelative(control, 1, 0, peer, 8, 3, 5));
+    T_ASSERT(!SC2_HUD_DialogSetPositionRelative(peer, 0, control, 8, 0, 0));
+    T_ASSERT(!SC2_HUD_DialogControlSetPositionRelative(control, 1, 0, control, 8, 0, 0));
+    T_ASSERT(SC2_HUD_DialogSetTitle(dialog, "Layout probe"));
     T_ASSERT(SC2_HUD_DialogSetVisible(dialog, 1, true));
+    bool dialog_visible = false;
+    int32_t dialog_width = 0, dialog_height = 0, child_dialog = 0;
+    T_ASSERT(SC2_HUD_DialogIsVisible(dialog, 1, &dialog_visible) && dialog_visible);
+    T_ASSERT(SC2_HUD_DialogSetSize(dialog, 240, 90));
+    T_ASSERT(SC2_HUD_DialogGetSize(dialog, &dialog_width, &dialog_height));
+    T_EQ(dialog_width, 240); T_EQ(dialog_height, 90);
+    T_ASSERT(SC2_HUD_DialogControlGetDialog(control, &child_dialog)); T_EQ(child_dialog, dialog);
     T_ASSERT(SC2_HUD_DialogControlSetSize(control, 1, 150, 28));
+    T_ASSERT(SC2_HUD_DialogControlSetValue(control, 1, 0.75f));
+    T_ASSERT(SC2_HUD_DialogControlSetPosition(control, 1, 8, 12, 15));
+    T_ASSERT(SC2_HUD_DialogControlSetPositionRelative(control, 1, 8, peer, 8, 12, 15));
+    struct game_import saved = gi;
+    uint32_t saved_time = sc2_test_time;
+    gi.GetTime = sc2_campaign_clock;
+    sc2_test_time = 1000;
+    T_ASSERT(SC2_HUD_DialogControlFadeTransparency(control, 1, 2.0f, 100.0f));
+    T_ASSERT(SC2_HUD_DialogControlFadeTransparency(control, 2, 2.0f, 0.0f));
+    T_ASSERT(SC2_HUD_DialogFadeActive(1));
+    T_ASSERT(SC2_HUD_DialogFadeActive(2));
+    sc2_test_time = 2000;
+    T_ASSERT(SC2_HUD_DialogControlSetEnabled(control, 1, false));
+    bool control_enabled = true;
+    T_ASSERT(SC2_HUD_DialogControlIsEnabled(control, 1, &control_enabled));
+    T_ASSERT(!control_enabled);
+    T_ASSERT(SC2_HUD_DialogControlGetSize(control, 1, &dialog_width, &dialog_height));
+    T_EQ(dialog_width, 150); T_EQ(dialog_height, 28);
+    T_ASSERT(SC2_HUD_DialogControlIsVisible(control, 1, &dialog_visible) && dialog_visible);
     T_ASSERT(SC2_HUD_DialogControlSetText(control, 1, "Player one"));
     T_ASSERT(SC2_HUD_DialogSetVisible(dialog, 2, true));
     T_ASSERT(SC2_HUD_DialogControlSetSize(control, 2, 170, 32));
     T_ASSERT(SC2_HUD_DialogControlSetText(control, 2, "Player two"));
 
-    struct game_import saved = gi;
     edict_t client = { .client = &sc2_clients[0] };
     gi.Write = sc2_campaign_capture_write;
     sc2BaseFrame_t *root = SC2_LayoutFindFrameByType(SC2_FRAMETYPE_GAME_UI);
     T_NOT_NULL(root);
     if (root) SC2_HUD_ReserveAncestors(frames, root);
-    SC2_HUD_ReserveDialogControls(frames, count);
     SC2_HUD_SetActivePlayer(1);
     sc2_campaign_frame_count = 0;
     SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
     SC2_HUD_WriteDialogControls(&client, frames, count);
     SC2_HUD_WriteEnd(NULL);
     T_ASSERT(sc2_campaign_frame_count >= 2);
-    bool player_one_text = false, player_one_size = false;
-    uint32_t child_wire_number = 0;
+    bool player_one_text = false, player_one_size = false, player_one_value = false;
+    bool player_one_fade = false, player_one_position = false;
+    bool dialog_relative_position = false;
+    uint32_t child_wire_number = 0, peer_wire_number = 0;
+    for (uint32_t i = 0; i < sc2_campaign_frame_count; i++)
+        if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Relative target"))
+            peer_wire_number = sc2_campaign_frames[i].number;
     for (uint32_t i = 0; i < sc2_campaign_frame_count; i++) {
+        if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Layout probe"))
+            dialog_relative_position = sc2_campaign_frames[i].points.x[0].relativeTo == peer_wire_number &&
+                sc2_campaign_frames[i].points.x[0].targetPos == 2;
         if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Player one")) {
             player_one_text = true;
             child_wire_number = sc2_campaign_frames[i].number;
             player_one_size = sc2_campaign_frames[i].size.width == 150 &&
                               sc2_campaign_frames[i].size.height == 28;
+            player_one_value = sc2_campaign_frames[i].value == 0.75f;
+            player_one_fade = sc2_campaign_frames[i].color.a == 127 || sc2_campaign_frames[i].color.a == 128;
+            player_one_position = sc2_campaign_frames[i].points.x[2].used &&
+                sc2_campaign_frames[i].points.x[2].relativeTo == peer_wire_number &&
+                sc2_campaign_frames[i].points.x[2].offset == (int16_t)(12 * UI_FRAMEPOINT_SCALE) &&
+                sc2_campaign_frames[i].points.y[2].used &&
+                sc2_campaign_frames[i].points.y[2].relativeTo == peer_wire_number &&
+                sc2_campaign_frames[i].points.y[2].offset == (int16_t)(-15 * UI_FRAMEPOINT_SCALE);
         }
     }
     T_ASSERT(player_one_text);
+    bool title_seen = false;
+    for (uint32_t i = 0; i < sc2_campaign_frame_count; i++)
+        if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Layout probe")) title_seen = true;
+    T_ASSERT(title_seen);
     T_ASSERT(player_one_size);
+    T_ASSERT(player_one_value);
+    T_ASSERT(player_one_fade);
+    T_ASSERT(player_one_position);
+    T_ASSERT(dialog_relative_position);
 
     SC2_HUD_SetActivePlayer(2);
+    sc2_test_time = 2000;
     sc2_campaign_frame_count = 0;
     SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
     SC2_HUD_WriteDialogControls(&client, frames, count);
     SC2_HUD_WriteEnd(NULL);
-    bool player_two_text = false, player_two_size = false;
+    bool player_two_text = false, player_two_size = false, player_two_fade = false;
     for (uint32_t i = 0; i < sc2_campaign_frame_count; i++) {
         if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Player two")) {
             player_two_text = true;
             player_two_size = sc2_campaign_frames[i].size.width == 170 &&
                               sc2_campaign_frames[i].size.height == 32;
+            player_two_fade = sc2_campaign_frames[i].color.a == 255;
         }
     }
     T_ASSERT(player_two_text);
     T_ASSERT(player_two_size);
+    T_ASSERT(player_two_fade);
 
+    sc2_test_time = 3000;
+    for (uint32_t player = 1; player <= 2; player++) {
+        SC2_HUD_SetActivePlayer(player);
+        sc2_campaign_frame_count = 0;
+        SC2_HUD_WriteStart(LAYER_BACKGROUND);
+        SC2_HUD_ReserveDialogControls(frames, count);
+        SC2_HUD_WriteDialogControls(&client, frames, count);
+        SC2_HUD_WriteEnd(NULL);
+        T_ASSERT(!SC2_HUD_DialogFadeActive(player));
+    }
+
+    T_ASSERT(SC2_HUD_DialogDestroy(peer));
+    T_ASSERT(!SC2_HUD_DialogSetPositionRelative(dialog, 0, peer, 8, 0, 0));
+    T_ASSERT(SC2_HUD_DialogGetOffset(dialog, false, &offset)); T_EQ(offset, 7);
     T_ASSERT(SC2_HUD_DialogDestroy(dialog));
+    T_ASSERT(SC2_HUD_DialogDestroyAll());
     SC2_HUD_SetActivePlayer(1);
     sc2_campaign_frame_count = 0;
     SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
     SC2_HUD_WriteDialogControls(&client, frames, count);
     SC2_HUD_WriteEnd(NULL);
     bool hidden_child = false;
@@ -89,12 +262,16 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     T_ASSERT(hidden_child);
     SC2_HUD_SetActivePlayer(UINT32_MAX);
     gi = saved;
+    sc2_test_time = saved_time;
     SC2_HUD_DialogControlsReset();
 }
 
 TEST(sc2_campaign, retail_mapinit_executes_registered_trigger) {
     T_ASSERT(sc2_level.vm != NULL);
     if (!sc2_level.vm) return;
+    T_ASSERT(jass_hasfunction(sc2_level.vm, "InitMap"));
+    T_ASSERT(jass_hasfunction(sc2_level.vm, "InitLibs"));
+    T_ASSERT(jass_hasfunction(sc2_level.vm, "libCamp_InitLib"));
     uint32_t missing_before = jass_missingcount(sc2_level.vm);
     T_ASSERT(jass_hasfunction(sc2_level.vm, "gt_Initialization_Func"));
     galaxy_fire_mapinit(sc2_level.vm);
@@ -108,6 +285,81 @@ TEST(sc2_campaign, retail_mapinit_executes_registered_trigger) {
         T_ASSERT(false);
         jass_rterror_clear(sc2_level.vm);
     }
+}
+
+TEST(sc2_campaign, conversation_catalog_and_optional_native_fields) {
+    jass_t *vm = sc2_level.vm;
+    T_NOT_NULL(vm);
+    if (!vm) return;
+    char const *index = SC2_MapConversationStateIndex("LabResearchCompleted", 2);
+    T_NOT_NULL(index);
+    if (!index) return;
+    T_STREQ(index, "LabResearchCompleted|ResearchZ1_2");
+    T_STREQ(SC2_MapConversationField(index, "MoviePath"), "Assets\\Textures\\research_fortifiedbunkercarapace.ogv");
+    T_STREQ(SC2_MapConversationField(index, "Upgrade:Upgrade 1"), "FortifiedBunkerCarapace");
+    T_STREQ(SC2_MapConversationField(index, "AbilCmd:Ability Command 1"), "UpgradeToFortifiedBunker");
+    T_STREQ(SC2_MapConversationField(index, "AbilCmd:Ability Command 1:Cmd"), "1");
+    T_ASSERT(SC2_MapConversationField(index, "Upgrade:Upgrade 2") == NULL);
+    char const *first_research = SC2_MapConversationStateIndex("LabResearchUnlocked", 1);
+    T_NOT_NULL(first_research);
+    if (!first_research) return;
+    T_STREQ(first_research, "LabResearchUnlocked|ResearchZ1_1");
+    T_STREQ(SC2_MapConversationField(first_research, "MoviePath"), "Assets\\Textures\\research_shrikeautoturret.ogv");
+    T_STREQ(SC2_MapConversationField("Hotspots|MarSaraTychus", "ImageEdge"), "Left");
+    T_STREQ(SC2_MapConversationField("Hotspots|MarSaraTychus", "ImageAttach"), "Ref_StatusBar");
+    cstring_t empty_ability = SC2_MapConversationField("Tech|Tech_Ghost_1", "AbilCmd:AC1");
+    T_NOT_NULL(empty_ability);
+    if (empty_ability) T_STREQ(empty_ability, "");
+    char script[] =
+        "native abilcmd ConversationDataStateAbilCmd(string stateIndex, string inInfoName);"
+        "native string AbilityCommandGetAbility(abilcmd inCommand);"
+        "native int AbilityCommandGetCommand(abilcmd inCommand);"
+        "native string ConversationDataStateUpgrade(string stateIndex, string inInfoName);"
+        "native string ConversationDataStateModel(string stateIndex, string inInfoName);"
+        "native int ConversationDataStateImageEdge(string stateIndex);"
+        "native string ConversationDataStateAttachPoint(string stateIndex);"
+        "native void ConversationDataStateSetValue(string stateIndex, int value);"
+        "native int ConversationDataStateGetValue(string stateIndex);"
+        "native bank BankLoad(string inName, int inPlayer);"
+        "native void ConversationDataSaveStateValue(string stateIndex, bank inBank, string inSection);"
+        "native void ConversationDataLoadStateValue(string stateIndex, bank inBank, string inSection);"
+        "native unit UnitGroupUnit(unitgroup inGroup, int inIndex);"
+        "native unitgroup UnitCreate(int inCount, string inType, int inVariation, int inPlayer, point inPoint, fixed inFacing);"
+        "native void UnitSetCustomValue(unit inUnit, int inIndex, fixed inValue);"
+        "void sc2_conversation_probe(){int result=0;"
+        "abilcmd c=ConversationDataStateAbilCmd(\"LabResearchCompleted|ResearchZ1_2\",\"Ability Command 1\");"
+        "if(c!=null && AbilityCommandGetAbility(c)==\"UpgradeToFortifiedBunker\" && AbilityCommandGetCommand(c)==1){result+=1;}"
+        "if(ConversationDataStateAbilCmd(\"LabResearchCompleted|ResearchZ1_1\",\"Ability Command 1\")==null){result+=2;}"
+        "if(ConversationDataStateUpgrade(\"LabResearchCompleted|ResearchZ1_2\",\"Upgrade 1\")==\"FortifiedBunkerCarapace\"){result+=4;}"
+        "if(ConversationDataStateUpgrade(\"LabResearchCompleted|ResearchZ1_2\",\"Upgrade 2\")==null){result+=8;}"
+        "if(ConversationDataStateModel(\"LabResearchCompleted|ResearchZ1_2\",\"missing\")==null){result+=16;}"
+        "if(ConversationDataStateImageEdge(\"Hotspots|MarSaraTychus\")==1 && ConversationDataStateAttachPoint(\"Hotspots|MarSaraTychus\")==\"Ref_StatusBar\"){result+=64;}"
+        "if(ConversationDataStateAbilCmd(\"Tech|Tech_Ghost_1\",\"AC1\")==null){result+=128;}"
+        "bank b=BankLoad(\"conversation_single_value_probe\",1);"
+        "ConversationDataStateSetValue(\"LabResearchCompleted|ResearchZ1_2\",77);"
+        "ConversationDataSaveStateValue(\"LabResearchCompleted|ResearchZ1_2\",b,\"probe\");"
+        "ConversationDataStateSetValue(\"LabResearchCompleted|ResearchZ1_2\",99);"
+        "ConversationDataLoadStateValue(\"LabResearchCompleted|ResearchZ1_2\",b,\"probe\");"
+        "if(ConversationDataStateGetValue(\"LabResearchCompleted|ResearchZ1_2\")==77){result+=32;}"
+        "unit u=UnitGroupUnit(UnitCreate(1,\"Marine\",0,1,Point(8.0,6.0),0.0),1);"
+        "if(u!=null){UnitSetCustomValue(u,63,result);}}";
+    bool loaded = jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY);
+    T_ASSERT(loaded);
+    if (!loaded || jass_rterror_pending(vm)) return;
+    uint32_t first_edict = globals.num_edicts;
+    jass_callbyname(vm, "sc2_conversation_probe", false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    bool found_probe = false;
+    for (uint32_t i = first_edict; i < globals.num_edicts; i++) {
+        edict_t *ent = &sc2_edicts[i];
+        if (ent->inuse && ent->unit.initialized && !strcasecmp(ent->unit.type, "Marine")) {
+            found_probe = true;
+            T_FEQ(ent->unit.custom[63], 255.0f, 0.001f);
+            SC2_UnitRemove(ent);
+            break;
+        }
+    }
+    T_ASSERT(found_probe);
 }
 
 TEST(sc2_campaign, retail_terrain_natives_match_loaded_map) {

@@ -3,6 +3,21 @@
 
 #include "games/warcraft-3/jass/jass_api.h"
 
+typedef struct {
+    uint32_t (*instance_count)(cstring_t type);
+    cstring_t (*instance)(cstring_t type,uint32_t index);
+    uint32_t (*field_count)(cstring_t type);
+    cstring_t (*field)(cstring_t type,uint32_t index);
+    int32_t (*field_type)(cstring_t type,cstring_t field);
+    uint32_t (*field_value_count)(cstring_t type,cstring_t field);
+    bool (*modifiable)(cstring_t type,cstring_t field);
+    bool (*get)(cstring_t type,cstring_t instance,cstring_t field,uint32_t index,string_t out,uint32_t out_size);
+    bool (*set)(cstring_t type,cstring_t instance,cstring_t field,uint32_t index,cstring_t value);
+    bool (*reset)(cstring_t type,cstring_t instance,cstring_t field,int32_t index);
+    bool (*reset_all)(void);
+} sc2GalaxyUserDataApi_t;
+extern sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
+
 /* galaxy_set_script_dir — override the default "data/TRaynor01-galaxy" base
  * path used when resolving Galaxy include directives and script file paths. */
 void galaxy_set_script_dir(cstring_t dir);
@@ -14,8 +29,41 @@ jass_t *galaxy_open(handle_t (*readfile)(cstring_t, uint32_t *),
                    handle_t (*memalloc)(long),
                    void   (*memfree)(handle_t));
 
-/* galaxy_start — initialize map globals, then register map triggers. Library initialization remains diagnosed. */
+/* galaxy_start — run authored InitMap when present; retain the legacy entry sequence otherwise. */
 void galaxy_start(jass_t *vm);
+
+/* Host-originated story UI events. Values carry mission/difficulty/scene,
+ * mercenary or research ids, and the victory difficulty as appropriate. */
+typedef enum {
+    SC2_GALAXY_EVENT_BATTLE_REPORT_EXIT,
+    SC2_GALAXY_EVENT_BATTLE_REPORT_PLAY_MISSION,
+    SC2_GALAXY_EVENT_BATTLE_REPORT_PLAY_SCENE,
+    SC2_GALAXY_EVENT_LOAD_GAME_DONE,
+    SC2_GALAXY_EVENT_MERCENARY_EXIT,
+    SC2_GALAXY_EVENT_MERCENARY_PURCHASE,
+    SC2_GALAXY_EVENT_MERCENARY_SELECTION_CHANGED,
+    SC2_GALAXY_EVENT_RESEARCH_EXIT,
+    SC2_GALAXY_EVENT_RESEARCH_PURCHASE,
+    SC2_GALAXY_EVENT_VICTORY_EXIT,
+    SC2_GALAXY_EVENT_VICTORY_PLAY_MISSION_AGAIN,
+    SC2_GALAXY_EVENT_PING
+} sc2GalaxyEventType_t;
+typedef struct {
+    int32_t player;
+    union {
+        struct { int32_t mission, difficulty, scene; } battle_report;
+        struct { int32_t mercenary_id; } mercenary_selection;
+        struct { int32_t research_id; } research_selection;
+        struct { int32_t difficulty; } victory;
+        struct {
+            int32_t option, unit, control_player, upkeep_player;
+            float point_x, point_y, unit_x, unit_y;
+            bool has_unit, under_construction, minimap;
+            char unit_type[64];
+        } ping;
+    } data;
+} sc2GalaxyEvent_t;
+void galaxy_emit_event(jass_t *vm, sc2GalaxyEventType_t type, sc2GalaxyEvent_t const *event);
 
 /* galaxy_fire_mapinit — fire the MapInit event; call after galaxy_start(). */
 void galaxy_fire_mapinit(jass_t *vm);
@@ -32,6 +80,7 @@ void galaxy_reset(void);
 /* galaxy_get_natives — return the SC2 native function table for JASSHOST. */
 jassModule_t const *galaxy_get_natives(void);
 void galaxy_set_server_cheat_query(bool (*query)(void));
+void galaxy_set_storage_path(bool (*path)(cstring_t name, string_t out, uint32_t size));
 
 /* -------------------------------------------------------------------------
  * Callbacks from Galaxy natives into g_sc2.c.
@@ -52,6 +101,8 @@ extern void (*sc2_galaxy_on_fade)(float alpha, float duration);
 
 /* Sound catalog lookup: returns the selected asset duration in seconds. */
 extern cstring_t (*sc2_galaxy_conversation_field)(cstring_t key, cstring_t field);
+extern uint32_t (*sc2_galaxy_conversation_index_count)(cstring_t state_id);
+extern cstring_t (*sc2_galaxy_conversation_index)(cstring_t state_id, uint32_t index);
 extern float (*sc2_galaxy_sound_length)(cstring_t sound_id, int asset);
 extern void (*sc2_galaxy_on_sound)(cstring_t sound_id, int asset);
 

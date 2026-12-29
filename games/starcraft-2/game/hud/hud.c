@@ -22,6 +22,8 @@
 #include <limits.h>
 #include <math.h>
 
+static void sc2_hud_apply_dynamic_state(uiFrame_t *out, sc2BaseFrame_t const *frame);
+
 /* sc2_layout_import — host services for menu_layout.c when compiled into the game module.
  * Game_ReadFile signature (handle_t, uint32_t *) differs from sc2_layout_import.FS_ReadFile
  * (int, void**), so we wrap it. */
@@ -177,11 +179,14 @@ typedef struct sc2DialogText_s {
     char *value;
     struct sc2DialogText_s *next;
 } sc2DialogText_t;
-typedef struct { bool set; uint8_t anchor; int32_t offset_x, offset_y; } sc2DialogPosition_t;
+typedef struct { bool set; uint8_t anchor, relative_anchor; uint32_t relative_frame; int32_t offset_x, offset_y; } sc2DialogPosition_t;
 typedef struct {
     uint32_t frame_number;
     sc2DialogPosition_t position[SC2_DIALOG_PLAYER_MAX];
     bool visible_set[SC2_DIALOG_PLAYER_MAX], visible[SC2_DIALOG_PLAYER_MAX];
+    int32_t anchor, relative_anchor, relative_dialog, offset_x, offset_y, render_priority;
+    bool fullscreen;
+    bool enabled_set[SC2_DIALOG_PLAYER_MAX], enabled[SC2_DIALOG_PLAYER_MAX];
     bool width_set[SC2_DIALOG_PLAYER_MAX], height_set[SC2_DIALOG_PLAYER_MAX];
     bool color_set[SC2_DIALOG_PLAYER_MAX];
     int32_t width[SC2_DIALOG_PLAYER_MAX], height[SC2_DIALOG_PLAYER_MAX];
@@ -189,6 +194,7 @@ typedef struct {
     sc2DialogText_t *texts;
 } sc2DialogControl_t;
 static sc2DialogControl_t dialog_controls[SC2_MAX_DIALOG_CONTROLS];
+static uint16_t dialog_control_by_frame[SC2_MAX_FRAMES];
 static uint32_t dialog_control_n;
 static int32_t dialog_last_created;
 static uint32_t hud_active_player = UINT32_MAX;
@@ -290,10 +296,12 @@ bool SC2_HUD_BuildFrameForWrite(sc2BaseFrame_t const *frame, uiFrame_t *out) {
     }
     copy_points(out, frame);
     sc2_hud_apply_dialog_position(out, frame);
+    sc2_hud_apply_dynamic_state(out, frame);
     bool dialog_hidden=false;
-    if(hud_active_player<SC2_DIALOG_PLAYER_MAX) for(uint32_t i=0;i<dialog_control_n;i++) {
-        sc2DialogControl_t const *c=&dialog_controls[i];
-        if(c->frame_number!=frame->number)continue;
+    if (hud_active_player < SC2_DIALOG_PLAYER_MAX && frame->number < SC2_MAX_FRAMES) {
+        uint16_t const index = dialog_control_by_frame[frame->number];
+        if (index) {
+        sc2DialogControl_t const *c=&dialog_controls[index - 1];
         uint32_t p=hud_active_player;
         if(c->width_set[p])out->size.width=(float)CLAMP(c->width[p],0,UINT16_MAX);
         if(c->height_set[p])out->size.height=(float)CLAMP(c->height[p],0,UINT16_MAX);
@@ -303,7 +311,7 @@ bool SC2_HUD_BuildFrameForWrite(sc2BaseFrame_t const *frame, uiFrame_t *out) {
         if(text)out->text=text;
         if(tooltip)out->tooltip=tooltip;
         if(c->visible_set[p]&&!c->visible[p])dialog_hidden=true;
-        break;
+        }
     }
     if ((frame->ui_flags & SC2_UIFLAG_HIDDEN) || dialog_hidden) {
         out->flags.type=FT_FRAME; out->color.a=0; out->tex.index=0;
@@ -390,8 +398,10 @@ static void sc2_dialog_text_free(sc2DialogText_t *list) {
 typedef struct {
     bool live, ever_used, visible[SC2_DIALOG_PLAYER_MAX];
     bool image_visible;
+    char *title;
     int32_t handle;
     int32_t frame_number;
+    int32_t anchor, relative_anchor, relative_dialog, offset_x, offset_y;
 } sc2Dialog_t;
 typedef struct {
     bool live, ever_used;
@@ -403,8 +413,12 @@ typedef struct {
 } sc2DynamicDialogControl_t;
 typedef struct sc2DynamicPlayerState_s {
     uint32_t player;
-    bool visible, position_set, color_set;
-    int32_t width, height, anchor, offset_x, offset_y;
+    bool visible, position_set, color_set, value_set, enabled_set, enabled;
+    int32_t width, height, anchor, relative_anchor, offset_x, offset_y;
+    uint32_t relative_frame;
+    float value, min_value, max_value, transparency_from, transparency_to;
+    uint32_t transparency_start, transparency_duration;
+    bool min_value_set, max_value_set, transparency_fading, transparency_set;
     uint32_t image;
     color32_t color;
     struct sc2DynamicPlayerState_s *next;
@@ -415,7 +429,9 @@ static sc2DynamicDialogControl_t dynamic_dialog_controls[SC2_MAX_DIALOG_CONTROLS
 static int32_t dialog_n, dialog_last, dialog_control_last;
 static int32_t dialog_handle_next, dialog_control_handle_next;
 static uint32_t dynamic_frame_base;
+static uint16_t dialog_fades[SC2_DIALOG_PLAYER_MAX];
 static void sc2_hud_invalidate_player(uint32_t player);
+static void sc2_dialog_clear_references(uint32_t target);
 
 static int32_t sc2_dialog_slot(int32_t handle) {
     for (int32_t i=0;i<SC2_MAX_DIALOGS;i++) if (dialogs[i].live && dialogs[i].handle==handle) return i;
@@ -449,9 +465,16 @@ static sc2BaseFrame_t *sc2_hud_find_path_from(sc2BaseFrame_t *frames, uint32_t c
 }
 
 void SC2_HUD_DialogControlsReset(void) {
+    for (uint32_t i = 0; i < SC2_MAX_DIALOGS; i++) free(dialogs[i].title);
     for (uint32_t i=0;i<SC2_MAX_DIALOG_CONTROLS;i++) {
         sc2_dialog_text_free(dialog_controls[i].texts);
         sc2_dialog_text_free(dynamic_dialog_controls[i].texts);
+        sc2DynamicPlayerState_t *state = dynamic_dialog_controls[i].players;
+        while (state) {
+            sc2DynamicPlayerState_t *next = state->next;
+            free(state);
+            state = next;
+        }
     }
     memset(dialogs, 0, sizeof(dialogs));
     memset(dialog_frames, 0, sizeof(dialog_frames));
@@ -459,7 +482,9 @@ void SC2_HUD_DialogControlsReset(void) {
     dialog_n = dialog_last = dialog_control_last = 0;
     dialog_handle_next = dialog_control_handle_next = 0;
     dynamic_frame_base = 0;
+    memset(dialog_fades, 0, sizeof(dialog_fades));
     memset(dialog_controls, 0, sizeof(dialog_controls));
+    memset(dialog_control_by_frame, 0, sizeof(dialog_control_by_frame));
     dialog_control_n = 0;
     dialog_last_created = 0;
 }
@@ -513,7 +538,8 @@ int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor,
     frame.points.x[ax] = (sc2BaseFramePoint_t){ .used=true, .targetPos=(uiFramePointPos_t)ax, .relative_index=parent, .offset=(float)x };
     frame.points.y[ay] = (sc2BaseFramePoint_t){ .used=true, .targetPos=(uiFramePointPos_t)ay, .relative_index=parent, .offset=-(float)y };
     dialog_frames[slot] = frame;
-    dialogs[slot] = (sc2Dialog_t){ .live=true, .ever_used=true, .handle=id, .frame_number=(int32_t)frame.number };
+    dialogs[slot] = (sc2Dialog_t){ .live=true, .ever_used=true, .handle=id, .frame_number=(int32_t)frame.number,
+        .anchor=anchor, .relative_anchor=anchor, .offset_x=x, .offset_y=y };
     for (uint32_t p=0; p<SC2_DIALOG_PLAYER_MAX; p++) dialogs[slot].visible[p]=true;
     dialog_n++;
     dialog_last = id;
@@ -544,19 +570,42 @@ bool SC2_HUD_DialogDestroy(int32_t dialog) {
     if(dialog==0)return true;
     int32_t slot=sc2_dialog_slot(dialog);
     if(slot<0)return false;
+    sc2_dialog_clear_references((uint32_t)dialogs[slot].frame_number);
     dialogs[slot].live=false;
+    free(dialogs[slot].title);dialogs[slot].title=NULL;
     for (uint32_t i=0;i<SC2_MAX_DIALOG_CONTROLS;i++)
         if (dynamic_dialog_controls[i].live && dynamic_dialog_controls[i].dialog==dialog)
             SC2_HUD_DialogControlDestroy(dynamic_dialog_controls[i].handle);
     sc2_hud_invalidate_player(UINT32_MAX); return true;
 }
+bool SC2_HUD_DialogDestroyAll(void) {
+    bool ok=true;
+    for(int32_t i=0;i<SC2_MAX_DIALOGS;i++)if(dialogs[i].live&&!SC2_HUD_DialogDestroy(dialogs[i].handle))ok=false;
+    return ok;
+}
+bool SC2_HUD_DialogSetTitle(int32_t dialog,cstring_t title) {
+    int32_t slot=sc2_dialog_slot(dialog);
+    if(slot<0||!title)return false;
+    char *copy=strdup(title);if(!copy)return false;
+    free(dialogs[slot].title);dialogs[slot].title=copy;
+    sc2_hud_invalidate_player(UINT32_MAX);return true;
+}
+bool SC2_HUD_DialogGetOffset(int32_t dialog,bool y_axis,int32_t *offset) {
+    int32_t slot=sc2_dialog_slot(dialog);if(slot<0||!offset)return false;
+    *offset=y_axis?dialogs[slot].offset_y:dialogs[slot].offset_x;return true;
+}
 bool SC2_HUD_DialogControlDestroy(int32_t control) {
     if(control==0)return true;
     int32_t i=sc2_dynamic_control_slot(control);
     if (i<0) return false;
+    sc2_dialog_clear_references(dynamic_dialog_controls[i].frame.number);
     sc2DynamicDialogControl_t *c=&dynamic_dialog_controls[i];
     sc2_dialog_text_free(c->texts);c->texts=NULL;
-    while(c->players){sc2DynamicPlayerState_t *next=c->players->next;free(c->players);c->players=next;}
+    while(c->players){
+        sc2DynamicPlayerState_t *next=c->players->next;
+        if(c->players->transparency_fading&&dialog_fades[c->players->player])dialog_fades[c->players->player]--;
+        free(c->players);c->players=next;
+    }
     c->live=false; sc2_hud_invalidate_player(UINT32_MAX); return true;
 }
 bool SC2_HUD_DialogSetVisible(int32_t dialog,uint32_t player,bool visible) {
@@ -658,19 +707,252 @@ static void sc2_dialog_anchor(sc2BaseFrame_t *frame,int32_t anchor,int32_t x,int
     frame->points.x[ax]=(sc2BaseFramePoint_t){.used=true,.targetPos=(uiFramePointPos_t)ax,.relative_index=parent,.offset=(float)x};
     frame->points.y[ay]=(sc2BaseFramePoint_t){.used=true,.targetPos=(uiFramePointPos_t)ay,.relative_index=parent,.offset=-(float)y};
 }
+static void sc2_dialog_anchor_relative(sc2BaseFrame_t *frame, int32_t anchor, int32_t relative_anchor,
+                                       int32_t x, int32_t y, uint32_t relative) {
+    memset(frame->points.x, 0, sizeof(frame->points.x));
+    memset(frame->points.y, 0, sizeof(frame->points.y));
+    uint32_t const ax = (uint32_t)anchor % 3, ay = (uint32_t)anchor / 3;
+    uint32_t const rx = (uint32_t)relative_anchor % 3, ry = (uint32_t)relative_anchor / 3;
+    frame->points.x[ax] = (sc2BaseFramePoint_t){
+        .used = true, .targetPos = (uiFramePointPos_t)rx, .relative_index = relative, .offset = (float)x };
+    frame->points.y[ay] = (sc2BaseFramePoint_t){
+        .used = true, .targetPos = (uiFramePointPos_t)ry, .relative_index = relative, .offset = -(float)y };
+}
+static void sc2_dialog_clear_references(uint32_t target) {
+    for (uint32_t i = 0; i < SC2_MAX_DIALOGS; i++) {
+        if (!dialogs[i].live) continue;
+        sc2BaseFrame_t *frame = &dialog_frames[i];
+        bool refers = false;
+        for (uint32_t k = 0; k < FPP_COUNT; k++) {
+            if ((frame->points.x[k].used && frame->points.x[k].relative_index == target) ||
+                (frame->points.y[k].used && frame->points.y[k].relative_index == target)) refers = true;
+        }
+        if (refers) {
+            sc2_dialog_anchor(frame, dialogs[i].anchor, dialogs[i].offset_x, dialogs[i].offset_y, frame->parent_index);
+            dialogs[i].relative_dialog = 0;
+            dialogs[i].relative_anchor = dialogs[i].anchor;
+        }
+    }
+    for (uint32_t i = 0; i < SC2_MAX_DIALOG_CONTROLS; i++) {
+        sc2DynamicDialogControl_t *control = &dynamic_dialog_controls[i];
+        for (sc2DynamicPlayerState_t *state = control->players; state; state = state->next) {
+            if (state->position_set && state->relative_frame == target) {
+                state->relative_frame = control->frame.parent_index;
+                state->relative_anchor = state->anchor;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < dialog_control_n; i++) {
+        for (uint32_t player = 0; player < SC2_DIALOG_PLAYER_MAX; player++) {
+            sc2DialogPosition_t *position = &dialog_controls[i].position[player];
+            if (position->set && position->relative_frame == target) {
+                position->relative_frame = UINT32_MAX;
+                position->relative_anchor = position->anchor;
+            }
+        }
+    }
+}
 static bool sc2_dialog_position_valid(int32_t anchor,int32_t x,int32_t y) {
     float scaled_x=(float)x*UI_FRAMEPOINT_SCALE,scaled_y=-(float)y*UI_FRAMEPOINT_SCALE;
     return anchor>=0&&anchor<=8&&isfinite(scaled_x)&&isfinite(scaled_y)&&
         scaled_x>=INT16_MIN&&scaled_x<=INT16_MAX&&scaled_y>=INT16_MIN&&scaled_y<=INT16_MAX;
 }
 bool SC2_HUD_DialogSetPosition(int32_t dialog,int32_t anchor,int32_t x,int32_t y) {
-    if(dialog==0)return sc2_dialog_position_valid(anchor,x,y);
-    int32_t slot=sc2_dialog_slot(dialog);
-    if(slot<0||!sc2_dialog_position_valid(anchor,x,y))return false;
-    sc2_dialog_anchor(&dialog_frames[slot],anchor,x,y,dialog_frames[slot].parent_index);
+    if (dialog == 0) return sc2_dialog_position_valid(anchor, x, y);
+    int32_t const slot = sc2_dialog_slot(dialog);
+    if (slot < 0 || !sc2_dialog_position_valid(anchor, x, y)) return false;
+    sc2_dialog_anchor(&dialog_frames[slot], anchor, x, y, dialog_frames[slot].parent_index);
+    dialogs[slot].anchor = anchor;
+    dialogs[slot].relative_anchor = anchor;
+    dialogs[slot].relative_dialog = 0;
+    dialogs[slot].offset_x = x;
+    dialogs[slot].offset_y = y;
+    sc2_hud_invalidate_player(UINT32_MAX);
+    return true;
+}
+static bool sc2_dialog_relative_target(int32_t relative,uint32_t *frame) {
+    if (!frame || relative < 0) return false;
+    if (relative == 0) { *frame = UINT32_MAX; return true; }
+    int32_t const slot = sc2_dialog_slot(relative);
+    if (slot >= 0) { *frame = (uint32_t)dialogs[slot].frame_number; return true; }
+    int32_t const control = sc2_dynamic_control_slot(relative);
+    if (control >= 0) { *frame = dynamic_dialog_controls[control].frame.number; return true; }
+    int32_t const index = relative - 1;
+    if (index >= 0 && (uint32_t)index < dialog_control_n) {
+        *frame = dialog_controls[index].frame_number;
+        return true;
+    }
+    return false;
+}
+static bool sc2_dialog_relative_valid(uint32_t source, uint32_t target, int32_t anchor,
+                                      int32_t relative_anchor, int32_t x, int32_t y) {
+    if (anchor < 0 || anchor > 8 || relative_anchor < 0 || relative_anchor > 8 ||
+        !sc2_dialog_position_valid(anchor, x, y)) return false;
+    if (target == UINT32_MAX) return true;
+    if (target == source) return false;
+    /* A proposed edge is rejected when following existing single-parent anchors reaches its source. */
+    for (uint32_t n = 0; n < SC2_MAX_FRAMES; n++) {
+        if (target == source) return false;
+        if (target >= dynamic_frame_base && target < dynamic_frame_base + SC2_MAX_DIALOGS) {
+            sc2BaseFrame_t const *frame = &dialog_frames[target - dynamic_frame_base];
+            uint32_t next = UINT32_MAX;
+            for (uint32_t k = 0; k < FPP_COUNT; k++) {
+                if (frame->points.x[k].used && frame->points.x[k].relative_index != frame->parent_index) {
+                    next = frame->points.x[k].relative_index;
+                    break;
+                }
+            }
+            if (next == UINT32_MAX) {
+                for (uint32_t k = 0; k < FPP_COUNT; k++) {
+                    if (frame->points.y[k].used && frame->points.y[k].relative_index != frame->parent_index) {
+                        next = frame->points.y[k].relative_index;
+                        break;
+                    }
+                }
+            }
+            if (next == UINT32_MAX) break;
+            target = next;
+            continue;
+        }
+        if (target >= dynamic_frame_base + SC2_MAX_DIALOGS &&
+            target < dynamic_frame_base + SC2_MAX_DIALOGS + SC2_MAX_DIALOG_CONTROLS) {
+            sc2DynamicDialogControl_t const *control =
+                &dynamic_dialog_controls[target - dynamic_frame_base - SC2_MAX_DIALOGS];
+            sc2DynamicPlayerState_t const *state = control->players;
+            if (!state || !state->position_set) break;
+            target = state->relative_frame;
+            continue;
+        }
+        uint16_t const index = target < SC2_MAX_FRAMES ? dialog_control_by_frame[target] : 0;
+        if (!index) break;
+        sc2DialogPosition_t const *position = &dialog_controls[index - 1].position[0];
+        if (!position->set || position->relative_frame == UINT32_MAX) break;
+        target = position->relative_frame;
+    }
+    return true;
+}
+bool SC2_HUD_DialogSetPositionRelative(int32_t dialog, int32_t anchor, int32_t relative,
+                                       int32_t relative_anchor, int32_t x, int32_t y) {
+    int32_t const slot = sc2_dialog_slot(dialog);
+    uint32_t target;
+    if (slot < 0 || !sc2_dialog_relative_target(relative, &target) ||
+        !sc2_dialog_relative_valid((uint32_t)dialogs[slot].frame_number, target, anchor, relative_anchor, x, y))
+        return false;
+    sc2_dialog_anchor_relative(&dialog_frames[slot], anchor, relative_anchor, x, y, target);
+    dialogs[slot].anchor = anchor;
+    dialogs[slot].relative_anchor = relative_anchor;
+    dialogs[slot].relative_dialog = relative;
+    dialogs[slot].offset_x = x;
+    dialogs[slot].offset_y = y;
+    sc2_hud_invalidate_player(UINT32_MAX);
+    return true;
+}
+bool SC2_HUD_DialogSetSize(int32_t dialog,int32_t width,int32_t height) {
+    if(width<0||height<0)return false;
+    if(dialog==0)return true;
+    int32_t slot=sc2_dialog_slot(dialog);if(slot<0)return false;
+    dialog_frames[slot].size.width=(float)width;dialog_frames[slot].size.height=(float)height;
     sc2_hud_invalidate_player(UINT32_MAX);return true;
 }
+bool SC2_HUD_DialogSetTransparency(int32_t dialog,float transparency) {
+    if(!isfinite(transparency)||transparency<0.0f||transparency>100.0f)return false;
+    if(dialog==0)return true;
+    int32_t slot=sc2_dialog_slot(dialog);if(slot<0)return false;
+    dialog_frames[slot].alpha=1.0f-transparency/100.0f;sc2_hud_invalidate_player(UINT32_MAX);return true;
+}
+bool SC2_HUD_DialogGetSize(int32_t dialog,int32_t *width,int32_t *height) {
+    int32_t slot=sc2_dialog_slot(dialog);if(slot<0||!width||!height)return false;
+    *width=(int32_t)dialog_frames[slot].size.width;*height=(int32_t)dialog_frames[slot].size.height;return true;
+}
+bool SC2_HUD_DialogIsVisible(int32_t dialog,uint32_t player,bool *visible) {
+    int32_t slot=sc2_dialog_slot(dialog);if(slot<0||player>=SC2_DIALOG_PLAYER_MAX||!visible)return false;
+    *visible=dialogs[slot].visible[player];return true;
+}
+bool SC2_HUD_DialogControlGetDialog(int32_t control,int32_t *dialog) {
+    int32_t slot=sc2_dynamic_control_slot(control);if(slot<0||!dialog)return false;
+    *dialog=dynamic_dialog_controls[slot].dialog;return true;
+}
+bool SC2_HUD_DialogControlGetSize(int32_t control,uint32_t player,int32_t *width,int32_t *height) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!width||!height)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);
+    if(slot>=0){sc2DynamicPlayerState_t *s=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,false);
+        *width=s?s->width:(int32_t)dynamic_dialog_controls[slot].frame.size.width;
+        *height=s?s->height:(int32_t)dynamic_dialog_controls[slot].frame.size.height;return true;}
+    int32_t index=control-1;if(index<0||index>=dialog_control_n)return false;
+    sc2DialogControl_t *c=&dialog_controls[index];
+    *width=c->width_set[player]?c->width[player]:0;*height=c->height_set[player]?c->height[player]:0;return true;
+}
+bool SC2_HUD_DialogControlIsVisible(int32_t control,uint32_t player,bool *visible) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!visible)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);
+    if(slot>=0){sc2DynamicPlayerState_t *s=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,false);*visible=!s||s->visible;return true;}
+    int32_t index=control-1;if(index<0||index>=dialog_control_n)return false;
+    *visible=!dialog_controls[index].visible_set[player]||dialog_controls[index].visible[player];return true;
+}
+bool SC2_HUD_DialogControlSetValue(int32_t control,uint32_t player,float value) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!isfinite(value))return false;
+    int32_t slot=sc2_dynamic_control_slot(control);if(slot<0)return false;
+    sc2DynamicPlayerState_t *s=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,true);if(!s)return false;
+    s->value=value;s->value_set=true;sc2_hud_invalidate_player(player);return true;
+}
+bool SC2_HUD_DialogControlSetFixed(int32_t control,uint32_t player,int32_t property,float value) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!isfinite(value)||property<8||property>10)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);if(slot<0)return false;
+    sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,true);
+    if(!state)return false;
+    if(property==8){state->min_value=value;state->min_value_set=true;}
+    else if(property==9){state->max_value=value;state->max_value_set=true;}
+    else {state->value=value;state->value_set=true;}
+    sc2_hud_invalidate_player(player);return true;
+}
+bool SC2_HUD_DialogControlGetFixed(int32_t control,uint32_t player,int32_t property,float *value) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!value||property<8||property>10)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);if(slot<0)return false;
+    sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,false);
+    *value=0.0f;
+    if(state&&property==8&&state->min_value_set)*value=state->min_value;
+    else if(state&&property==9&&state->max_value_set)*value=state->max_value;
+    else if(state&&property==10&&state->value_set)*value=state->value;
+    return true;
+}
+bool SC2_HUD_DialogControlFadeTransparency(int32_t control,uint32_t player,float duration,float target) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!isfinite(duration)||duration<0.0f||duration>4294967.0f||
+       !isfinite(target)||target<0.0f||target>100.0f)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);if(slot<0)return false;
+    sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,true);
+    if(!state)return false;
+    uint32_t now=gi.GetTime();
+    bool was_fading=state->transparency_fading;
+    float current=state->transparency_set?state->transparency_to:0.0f;
+    if(state->transparency_fading&&state->transparency_duration) {
+        float progress=(float)(uint32_t)(now-state->transparency_start)/(float)state->transparency_duration;
+        if(progress<1.0f)current=state->transparency_from+(state->transparency_to-state->transparency_from)*progress;
+        else { state->transparency_fading=false;was_fading=false;dialog_fades[player]--; }
+    }
+    state->transparency_from=current;state->transparency_to=target;
+    state->transparency_start=now;state->transparency_duration=(uint32_t)lrintf(duration*1000.0f);
+    state->transparency_fading=state->transparency_duration>0;state->transparency_set=true;
+    if(state->transparency_fading&&!was_fading)dialog_fades[player]++;
+    if(!state->transparency_fading&&was_fading)dialog_fades[player]--;
+    if(!state->transparency_fading)state->transparency_from=target;
+    sc2_hud_invalidate_player(player);return true;
+}
+bool SC2_HUD_DialogControlSetEnabled(int32_t control,uint32_t player,bool enabled) {
+    if(player>=SC2_DIALOG_PLAYER_MAX)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);
+    if(slot>=0){sc2DynamicPlayerState_t *s=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,true);if(!s)return false;s->enabled=enabled;s->enabled_set=true;}
+    else {int32_t index=control-1;if(index<0||index>=dialog_control_n)return false;dialog_controls[index].enabled[player]=enabled;dialog_controls[index].enabled_set[player]=true;}
+    sc2_hud_invalidate_player(player);return true;
+}
+bool SC2_HUD_DialogControlIsEnabled(int32_t control,uint32_t player,bool *enabled) {
+    if(player>=SC2_DIALOG_PLAYER_MAX||!enabled)return false;
+    int32_t slot=sc2_dynamic_control_slot(control);
+    if(slot>=0){sc2DynamicPlayerState_t *s=sc2_dynamic_player_state(&dynamic_dialog_controls[slot],player,false);*enabled=!s||!s->enabled_set||s->enabled;return true;}
+    int32_t index=control-1;if(index<0||index>=dialog_control_n)return false;
+    *enabled=!dialog_controls[index].enabled_set[player]||dialog_controls[index].enabled[player];return true;
+}
 void SC2_HUD_SetActivePlayer(uint32_t player) { hud_active_player = player; }
+bool SC2_HUD_DialogFadeActive(uint32_t player) { return player<SC2_DIALOG_PLAYER_MAX&&dialog_fades[player]>0; }
 
 static void sc2_hud_invalidate_player(uint32_t player) {
     for (uint32_t i = 0; i < globals.max_clients; i++) {
@@ -717,6 +999,7 @@ bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control)
     }
     if (dialog_control_n >= SC2_MAX_DIALOG_CONTROLS) return false;
     dialog_controls[dialog_control_n].frame_number = frame->number;
+    dialog_control_by_frame[frame->number] = (uint16_t)(dialog_control_n + 1);
     dialog_last_created = (int32_t)++dialog_control_n;
     dialog_control_last = dialog_last_created;
     if (control) *control = dialog_last_created;
@@ -734,7 +1017,8 @@ bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
     if (dynamic_index >= 0) {
         if (player >= SC2_DIALOG_PLAYER_MAX || !sc2_dialog_position_valid(anchor,offset_x,offset_y)) return false;
         sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[dynamic_index],player,true);
-        if(!state)return false;state->position_set=true;state->anchor=anchor;state->offset_x=offset_x;state->offset_y=offset_y;
+        if(!state)return false;state->position_set=true;state->anchor=anchor;state->relative_anchor=anchor;
+        state->relative_frame=dynamic_dialog_controls[dynamic_index].frame.parent_index;state->offset_x=offset_x;state->offset_y=offset_y;
         sc2_hud_invalidate_player(player); return true;
     }
     if (control <= 0 || player >= SC2_DIALOG_PLAYER_MAX || anchor < 0 || anchor > 8)
@@ -746,32 +1030,65 @@ bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
     uint32_t index = (uint32_t)(control - 1);
     if (index >= dialog_control_n) return false;
     dialog_controls[index].position[player] = (sc2DialogPosition_t){
-        .set = true, .anchor = (uint8_t)anchor,
+        .set = true, .anchor = (uint8_t)anchor, .relative_anchor = (uint8_t)anchor,
+        .relative_frame = UINT32_MAX,
         .offset_x = offset_x, .offset_y = offset_y,
     };
     sc2_hud_invalidate_player(player);
     return true;
 }
+bool SC2_HUD_DialogControlSetPositionRelative(int32_t control,uint32_t player,int32_t anchor,int32_t relative,
+                                               int32_t relative_anchor,int32_t x,int32_t y) {
+    if (player >= SC2_DIALOG_PLAYER_MAX) return false;
+    uint32_t target;
+    if (!sc2_dialog_relative_target(relative, &target)) return false;
+    int32_t const dynamic_index = sc2_dynamic_control_slot(control);
+    uint32_t source;
+    if (dynamic_index >= 0) source = dynamic_dialog_controls[dynamic_index].frame.number;
+    else {
+        if (control <= 0 || (uint32_t)(control - 1) >= dialog_control_n) return false;
+        source = dialog_controls[control - 1].frame_number;
+    }
+    if (!sc2_dialog_relative_valid(source, target, anchor, relative_anchor, x, y)) return false;
+    uint32_t const actual = target;
+    if (dynamic_index >= 0) {
+        sc2DynamicPlayerState_t *state = sc2_dynamic_player_state(&dynamic_dialog_controls[dynamic_index], player, true);
+        if (!state) return false;
+        state->position_set = true;
+        state->anchor = anchor;
+        state->relative_anchor = relative_anchor;
+        state->relative_frame = actual;
+        state->offset_x = x;
+        state->offset_y = y;
+    } else {
+        dialog_controls[control - 1].position[player] = (sc2DialogPosition_t){
+            .set = true, .anchor = (uint8_t)anchor, .relative_anchor = (uint8_t)relative_anchor,
+            .relative_frame = actual, .offset_x = x, .offset_y = y };
+    }
+    sc2_hud_invalidate_player(player);
+    return true;
+}
 
 static void sc2_hud_apply_dialog_position(uiFrame_t *out, sc2BaseFrame_t const *frame) {
-    if (hud_active_player >= SC2_DIALOG_PLAYER_MAX) return;
-    sc2DialogPosition_t const *position = NULL;
-    for (uint32_t i = 0; i < dialog_control_n; i++)
-        if (dialog_controls[i].frame_number == frame->number) {
-            position = &dialog_controls[i].position[hud_active_player];
-            break;
-        }
-    if (!position) return;
+    if (hud_active_player >= SC2_DIALOG_PLAYER_MAX || frame->number >= SC2_MAX_FRAMES) return;
+    uint16_t const index = dialog_control_by_frame[frame->number];
+    if (!index) return;
+    sc2DialogPosition_t const *position = &dialog_controls[index - 1].position[hud_active_player];
     if (!position->set) return;
     uint8_t const x = position->anchor % 3;
     uint8_t const y = position->anchor / 3;
     memset(out->points.x, 0, sizeof(out->points.x));
     memset(out->points.y, 0, sizeof(out->points.y));
-    out->points.x[x] = (uiFramePoint_t){ .used = 1, .targetPos = (uiFramePointPos_t)x,
-        .relativeTo = UI_PARENT, .offset = (int16_t)((float)position->offset_x * UI_FRAMEPOINT_SCALE) };
-    out->points.y[y] = (uiFramePoint_t){ .used = 1, .targetPos = (uiFramePointPos_t)y,
-        .relativeTo = UI_PARENT, .offset = (int16_t)(-(float)position->offset_y * UI_FRAMEPOINT_SCALE) };
+    uint8_t const relative = position->relative_frame == UINT32_MAX ? UI_PARENT : (uint8_t)get_wire(position->relative_frame);
+    out->points.x[x] = (uiFramePoint_t){ .used = 1,
+        .targetPos = (uiFramePointPos_t)(position->relative_anchor % 3), .relativeTo = relative,
+        .offset = (int16_t)((float)position->offset_x * UI_FRAMEPOINT_SCALE) };
+    out->points.y[y] = (uiFramePoint_t){ .used = 1,
+        .targetPos = (uiFramePointPos_t)(position->relative_anchor / 3), .relativeTo = relative,
+        .offset = (int16_t)(-(float)position->offset_y * UI_FRAMEPOINT_SCALE) };
 }
+
+#include "hud_dialog_dynamic.h"
 
 void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count) {
     if (!frames) return;
@@ -783,6 +1100,12 @@ void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count)
             SC2_HUD_ReserveTree(frames, count, &frames[frame]);
         }
     }
+    for(uint32_t i=0;i<SC2_MAX_DIALOGS;i++)if(dialogs[i].live) {
+        if(dialog_frames[i].parent_index<count) SC2_HUD_ReserveAncestors(frames,&frames[dialog_frames[i].parent_index]);
+        assign_number(dialog_frames[i].number);
+    }
+    for(uint32_t i=0;i<SC2_MAX_DIALOG_CONTROLS;i++)if(dynamic_dialog_controls[i].live)
+        assign_number(dynamic_dialog_controls[i].frame.number);
 }
 
 void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count) {
@@ -799,21 +1122,25 @@ void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uin
     for (uint32_t d=0; d<SC2_MAX_DIALOGS; d++) {
         if (!dialogs[d].ever_used) continue;
         sc2BaseFrame_t root=dialog_frames[d];
+        if(dialogs[d].title){root.type=FT_TEXT;root.sc2_type=SC2_FRAMETYPE_LABEL;root.text=dialogs[d].title;}
         if (!dialogs[d].live || !dialogs[d].visible[hud_active_player]) root.ui_flags |= SC2_UIFLAG_HIDDEN;
-        if (!dialogs[d].image_visible) { root.type=FT_FRAME; root.image=0; }
+        if (!dialogs[d].image_visible && !dialogs[d].title) { root.type=FT_FRAME; root.image=0; }
         if (root.parent_index < count) SC2_HUD_WriteAncestors(frames,count,&frames[root.parent_index]);
         SC2_HUD_WriteFrame(&root);
         for (uint32_t i=0;i<SC2_MAX_DIALOG_CONTROLS;i++) {
             sc2DynamicDialogControl_t *c=&dynamic_dialog_controls[i];
             if (!c->ever_used || c->dialog != dialogs[d].handle) continue;
             sc2BaseFrame_t child=c->frame;
-            sc2DynamicPlayerState_t const *state=sc2_dynamic_player_state((sc2DynamicDialogControl_t *)c,hud_active_player,false);
-            if(state&&state->position_set)sc2_dialog_anchor(&child,state->anchor,state->offset_x,state->offset_y,child.parent_index);
+            sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(c,hud_active_player,false);
+            if(state&&state->position_set)sc2_dialog_anchor_relative(&child,state->anchor,state->relative_anchor,
+                state->offset_x,state->offset_y,state->relative_frame);
             if(state){child.size.width=(float)state->width;child.size.height=(float)state->height;}
             child.text=sc2_dialog_text_get(c->texts,hud_active_player,false);
             child.tooltip=sc2_dialog_text_get(c->texts,hud_active_player,true);
             if(state&&state->color_set)child.color=state->color;
             if(state&&state->image) { child.type=FT_TEXTURE;child.sc2_type=SC2_FRAMETYPE_IMAGE;child.image=state->image; }
+            if(state&&state->transparency_set)
+                child.alpha=1.0f-sc2_hud_dialog_transparency(state,gi.GetTime())/100.0f;
             if (!c->live || !dialogs[d].live || !dialogs[d].visible[hud_active_player] || (state&&!state->visible)) child.ui_flags |= SC2_UIFLAG_HIDDEN;
             SC2_HUD_WriteFrame(&child);
         }
