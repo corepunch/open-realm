@@ -1,45 +1,57 @@
 # Galaxy Native Coverage and Implementation Priorities
 
-This is the Markdown companion to [the JSON inventory](galaxy-native-coverage.json). The 818-function snapshot captured on September 27, 2026 and the earlier TRaynor01 figures below are historical, unrerun snapshots. See [Galaxy scripting](galaxy-scripting.md) for protected errors and runtime evidence, and
-[presentation state](galaxy-presentation.md) for the implemented objective/actor/catalog subset.
+Current static coverage is from retail build 5.0.17.98310. The current bounded MapInit regression registers 127 TRaynor01 triggers and reaches `gt_Initialization_Func`; this validates startup through MapInit and does not establish subsequent full-campaign behavior. The generated JSON is an ignored local artifact at `build/reports/sc2-retail-98310/galaxy-followup/final-coverage.json`. The checked-in `galaxy-native-coverage.json` is the older 818-function snapshot captured September 27, 2026. See [Galaxy scripting](galaxy-scripting.md) for runtime evidence and [presentation state](galaxy-presentation.md) for implemented objective, actor, and catalog behavior.
 
-The unit selection, cargo and order queries, AI option, team color, plane, ability, weapon, behavior, cooldown, and charge natives are also bound now. They keep bookkeeping on the unit without running catalog behavior; see [Unit state](galaxy-scripting.md#unit-state). `GameCheatsEnabled`, `TextExpressionSetToken`/`TextExpressionAssemble` and `PlayerGroupNextPlayer` are bound for the 5.0 CampaignLib route below. The snapshot below still lists them as missing until the audit is rerun.
+The unit selection, cargo and order queries, AI option, team color, plane, ability, weapon, behavior, cooldown, and charge natives are registered and retain their current documented behavior; see [Unit state](galaxy-scripting.md#unit-state). `GameCheatsEnabled`, `TextExpressionSetToken`/`TextExpressionAssemble`, and `PlayerGroupNextPlayer` are also registered.
 
-## Historical 5.0 TRaynor01 Snapshot (Unrerun)
-
-That unrerun audit over the 5.0 TRaynor01 `MapScript.galaxy`, NativeLib, LibertyLib and CampaignLib recorded 876 reachable
-functions, 234 missing bindings, and 121 placeholder candidates. The largest missing families are Dialog (25), Purchase (24),
-Research (20), Text (16), Trigger (14), Game (13), Mercenary (13), Victory (11) and Bank (10).
-
-At runtime the 5.0 `gt_Initialization_Func` calls `libCamp_gf_LoadCampaignData` before the intro trigger. That function sets up
-the campaign meta UI, so the intro cannot start until the dialog subsystem exists. With the natives above bound, the bounded run
-stops at `DialogControlHookupStandard`, which hooks the standard `ObjectivePanel` frame. The next calls are `DialogControlLastCreated`
-and `DialogControlSetPosition`. These need a dialog-control model owned by the server-authored UI, not individual stubs.
-
-## Retail 5.0.17.98310 Static Inventory
+## Current Retail 5.0.17.98310 Static Inventory
 
 A read-only audit of all 115 retail map scripts resolves profile libraries recursively from CASC and analyzes each map independently. TriggerLib include resolution uses full case-insensitive paths and the profile package order; Nova maps use the Void campaign dependencies plus Nova assets. No includes remain unresolved. The table shows each profile’s per-map reachable-function range and the union of native prototypes reachable across that profile’s maps. “Unregistered” counts reachable native prototypes with no host binding; placeholder candidates are restricted to reachable declared natives.
 
-| Profile | Maps | Reachable functions per map | Reachable native prototypes | Registered | Unregistered | Placeholder candidates |
+| Profile | Maps | Reachable functions per map | Reachable native prototypes | Implemented registrations | Placeholder candidates | Missing |
 |---|---:|---:|---:|---:|---:|---:|
-| Liberty | 41 | 188–2,716 | 953 | 417 | 536 | 151 |
-| Swarm | 38 | 441–1,760 | 899 | 398 | 501 | 136 |
-| Void | 26 | 1,368–2,454 | 974 | 409 | 565 | 138 |
-| Nova | 10 | 1,346–1,909 | 858 | 376 | 482 | 127 |
+| Liberty | 41 | 188–2,716 | 953 | 315 | 134 | 504 |
+| Swarm | 38 | 441–1,760 | 899 | 331 | 118 | 450 |
+| Void | 26 | 1,368–2,454 | 974 | 349 | 119 | 506 |
+| Nova | 10 | 1,346–1,909 | 858 | 321 | 109 | 428 |
 
-Across the retail files, `natives.galaxy` declares 2,200 unique native prototypes. `GameDataAllNatives.galaxy` has no direct native prototypes; it is an include manifest for generated GameData declarations. The CASC listing has 1,048 `.galaxy` files and one separate `requirementsai.galaxy.unused` file. Across the 1,048 `.galaxy` files, 440 names appear outside `natives.galaxy`; one of those (`AIGetTime`) is duplicated, so the union is 2,639 names (2,200 + 439 additional). The current host registry has 607 names: 599 match `natives.galaxy`, 1,601 core declarations have no registered name, and 207 core names match the placeholder pattern. Across all retail Galaxy declarations, 600 are registered, 2,039 are unregistered, and 208 are placeholder candidates. The per-profile rows overlap; their unique union reaches 1,331 declared natives, of which 473 are registered, 858 are unregistered, and 163 are reachable placeholder candidates.
+Across all 115 maps, the unique reachable union is 1,331 native names: 397 have non-placeholder registrations, 142 have heuristic placeholder-candidate registrations, and 792 have no host binding. A registered native is not thereby proven semantically complete or ABI-correct. Profile rows overlap. The host registry contains 780 entries; 772 names match the 2,200 declarations in `natives.galaxy`, and 773 match any of the 2,639 unique retail declarations. Across all retail declarations, 593 names have non-placeholder registrations, 180 have heuristic placeholder-candidate registrations, and 1,866 have no host binding. The report's `game_data_all_natives_direct` count is zero because that file does not directly declare natives.
 
-There are 50 distinct `TriggerLibs/...` include spellings whose basename exists in multiple profile packages. Three candidate groups have identical bodies and 47 have differing bodies. The audit resolves them by full include path and verified profile package order; it does not silently choose an arbitrary basename match. The current counts supersede an earlier interim pass that used flattened basename matching and omitted some inherited profile libraries. This pass includes literal `TriggerCreate` callback roots from every recursively included file and masks strings and comments before ordinary call extraction. A readable per-map report was retained outside the repository during this audit; the summary above is stored in the JSON inventory.
+The audit also inventories 47 unit properties, 40 unit states, 3 height selectors, 97 unit flags, and 13 ordinary unit attributes plus the defined `c_unitAttributeNone = -1` and `c_unitAttributeShielded = -2` exceptions. Signed values and declaration comments are retained. The API method lists are lexical candidates. The opt-in ABI report retains return type, parameter order and names, declaration count and source, registration state, resolved host symbol, registration file, and implementation file when uniquely resolved. These are static findings, not proof of runtime semantics.
 
-The reproducible read-only CASC staging and export process is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit). To export Galaxy sources while preserving their virtual paths and rerun the per-map analysis, use a fresh output directory:
+Reproduce the exact report with the current CLI flags:
+
+```sh
+python3 -B tools/sc2_galaxy_map_audit.py \
+  --maps-root build/reports/sc2-retail-98310/galaxy-followup/retail-source/galaxy \
+  --galaxy-root build/reports/sc2-retail-98310/galaxy-followup/retail-source/galaxy \
+  --output build/reports/sc2-retail-98310/galaxy-followup/final-coverage.json
+```
+
+The JSON also groups retail declarations into inferred API families, including unit properties and states, height selectors, game clock, weather/environment, DataTable and flag/mask operations. Selector declarations cannot establish the original engine's memory layout, and weather declarations do not establish weather implementations. These lexical groupings do not prove runtime semantics. Conflicting retail prototypes and duplicate host declarations are errors; repeated prototypes differing only in parameter names or whitespace are accepted.
+
+There are 50 distinct `TriggerLibs/...` include spellings whose basename exists in multiple profile packages. Three candidate groups have identical bodies and 47 have differing bodies. The audit resolves them by full include path and verified profile package order. It includes literal `TriggerCreate` callback roots from recursively included files and masks strings and comments before extracting ordinary calls.
+
+## Historical 5.0 TRaynor01 Snapshot (Unrerun)
+
+An earlier, unrerun audit of the 5.0 TRaynor01 `MapScript.galaxy`, NativeLib, LibertyLib, and CampaignLib recorded 876 reachable
+functions, 234 missing bindings, and 121 placeholder candidates. Its largest missing families were Dialog (25), Purchase (24),
+Research (20), Text (16), Trigger (14), Game (13), Mercenary (13), Victory (11), and Bank (10).
+
+That historical runtime observation stopped at `DialogControlHookupStandard`, which hooked the standard `ObjectivePanel` frame;
+its next calls were `DialogControlLastCreated` and `DialogControlSetPosition`. Current dialog-control behavior is documented in
+[Galaxy scripting](galaxy-scripting.md#traynor01-post-intro-failure-september-2026). The historical stop point does not describe
+the current MapInit regression or establish later full-campaign behavior.
+
+The reproducible read-only CASC staging and export process is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit). To run a fresh audit, export Galaxy sources while preserving their virtual paths into a fresh output directory, then pass that directory to both `--maps-root` and `--galaxy-root` and choose an output path. The exact current command is shown above.
+
+For a fresh staging directory, the export step is:
 
 ```sh
 "$SC2_AUDIT_DIR/sc2_casc_tool" "$SC2_STAGE" export-mask '*.galaxy' "$SC2_AUDIT_DIR/galaxy"
-python3 tools/sc2_galaxy_map_audit.py \
-  --maps-root "$SC2_AUDIT_DIR/galaxy" \
-  --galaxy-root "$SC2_AUDIT_DIR/galaxy" \
-  --output "$SC2_AUDIT_DIR/galaxy-map-coverage.json"
 ```
+
+Then use the single audit command shown above with the staged directory as both inputs.
 
 The repository GameData export helper creates catalog-only profile archives; Galaxy script extraction is a separate diagnostic input.
 
@@ -55,25 +67,15 @@ The repository GameData export helper creates catalog-only profile archives; Gal
 - A successful intro covers only one route through these scripts. A native present in the table can still have the wrong ABI or
   insufficient state behavior; `ActorCreate` demonstrated this directly.
 
-The JSON remains the machine-readable snapshot. Regenerate it with the audit tool and refresh the tables/counts below when changing
-coverage; neither representation is a promise of complete campaign conformance.
+The checked-in JSON and the family table below are historical snapshots. Use the current report path and totals above for current static coverage; neither snapshot nor current report proves complete campaign conformance.
+
+The generated audit JSON contains the opt-in `signature_inventory` and `engine_field_model`. Registration states distinguish `missing`, `registered`, and `placeholder_candidate`; placeholder detection is syntactic evidence only. Host locations identify the implementation file and symbol, without claiming semantic completeness. The selector model preserves numeric values and possible ambiguity instead of fabricating engine fields. No retail source exports belong in the repository.
 
 ## Reproduce From Authoritative Archives
 
 From the repository root (local Blizzard assets are required only for this diagnostic, not for unit tests):
 
-```sh
-mkdir -p /tmp/sc2-galaxy-audit
-build/bin/mpqtool -mpq data/StarCraft2/Campaigns/Liberty.SC2Campaign/Base.SC2Maps cat Maps/Campaign/TRaynor01.SC2Map/MapScript.galaxy > /tmp/sc2-galaxy-audit/MapScript.galaxy
-build/bin/mpqtool -mpq data/StarCraft2/Mods/Core.SC2Mod/Base.SC2Data cat TriggerLibs/NativeLib.galaxy > /tmp/sc2-galaxy-audit/NativeLib.galaxy
-build/bin/mpqtool -mpq data/StarCraft2/Mods/Core.SC2Mod/Base.SC2Data cat TriggerLibs/natives.galaxy > /tmp/sc2-galaxy-audit/natives.galaxy
-build/bin/mpqtool -mpq data/StarCraft2/Mods/Liberty.SC2Mod/Base.SC2Data cat TriggerLibs/LibertyLib.galaxy > /tmp/sc2-galaxy-audit/LibertyLib.galaxy
-build/bin/mpqtool -mpq data/StarCraft2/Campaigns/LibertyStory.SC2Campaign/Base.SC2Data cat TriggerLibs/CampaignLib.galaxy > /tmp/sc2-galaxy-audit/CampaignLib.galaxy
-python3 tools/galaxy_audit.py /tmp/sc2-galaxy-audit/MapScript.galaxy /tmp/sc2-galaxy-audit/NativeLib.galaxy /tmp/sc2-galaxy-audit/LibertyLib.galaxy /tmp/sc2-galaxy-audit/CampaignLib.galaxy > /tmp/sc2-galaxy-audit/coverage.json
-```
-
-Use the extracted `natives.galaxy` to check parameter order and return types. The audit needs script bodies and the local C registry;
-it does not need native declarations as an additional input. Preserve archive paths when creating focused test fixtures.
+Stage retail Galaxy sources with their virtual paths preserved as described in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit), then run the multi-map command above. Use the extracted `natives.galaxy` to inspect ABI declarations; do not copy retail source exports into the repository.
 
 ## Proposed Implementation Order
 
@@ -95,7 +97,7 @@ data rather than importing WC3-specific assumptions. Do not register empty event
 For each subsystem: inspect the mounted declaration and reachable script uses; capture a bounded failing trace; implement retained
 state plus its producer/consumer; add focused fixture regressions; rerun the affected mission route; update this inventory.
 
-## Complete Snapshot by Native Family
+## Historical Complete Snapshot by Native Family (Unrerun)
 
 Family headings group names for navigation only; they do not introduce new module ownership. Each name appears exactly once.
 

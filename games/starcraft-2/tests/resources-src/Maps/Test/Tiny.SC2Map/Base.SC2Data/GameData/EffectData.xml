@@ -82,6 +82,7 @@
     <CEffectSet id="RuntimeTransferRoot"><EffectArray value="RuntimeTransferChild"/></CEffectSet>
     <CEffectTransferBehavior id="RuntimeTransferChild"><Behavior value="RuntimePassiveBehavior"/><LaunchUnit Effect="RuntimeTransferRoot" Value="Source"/><ImpactUnit Value="Target"/></CEffectTransferBehavior>
     <CEffectTransferBehavior id="RuntimeMissingTransferRef"><Behavior value="RuntimePassiveBehavior"/><LaunchUnit Effect="MissingTransferTarget" Value="Source"/><ImpactUnit Value="Target"/></CEffectTransferBehavior>
+    <CEffectSet id="RuntimeUnknownLinkRoot"><EffectArray value="RuntimeUnknownLinkTarget"/></CEffectSet>
     <CEffectSet id="RuntimeIssueOrderRoot"><EffectArray value="RuntimeIssueOrderChild"/></CEffectSet>
     <CEffectIssueOrder id="RuntimeIssueOrderChild"><Abil value="attack"/><WhichUnit Value="Source"/><Target Effect="RuntimeIssueOrderRoot" Value="TargetUnitOrPoint"/></CEffectIssueOrder>
     <CEffectRemoveBehavior id="RuntimeRemoveTemplateFilter"><Behavior value="RuntimePassiveBehavior"/></CEffectRemoveBehavior>

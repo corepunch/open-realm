@@ -26,6 +26,7 @@ typedef struct {
     vec2_t target;
     routePath_t path;
     float speed, height;
+    float height_start, height_target, height_elapsed, height_duration;
     animation_t const *anim;
     uint32_t animtime;
 } sc2MoveState_t;

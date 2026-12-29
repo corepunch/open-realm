@@ -131,7 +131,7 @@ bool SC2_BuildStart(edict_t *producer, sc2ProductionItem_t *item) {
     item->result_number = building->s.number;
     item->source_number = producer->s.number;
     if (item->action->peon_hide) {
-        producer->unit.states |= 1u << SC2_UNIT_HIDDEN;
+        producer->unit.states |= 1ull << SC2_UNIT_HIDDEN;
         SC2_UnitChanged(producer);
     }
     return true;
@@ -157,7 +157,7 @@ bool SC2_BuildComplete(edict_t *producer, sc2ProductionItem_t *item) {
     edict_t *worker = item->source_number < globals.num_edicts ?
         &globals.edicts[item->source_number] : NULL;
     if (worker && worker->inuse && item->action->peon_hide) {
-        worker->unit.states &= ~(1u << SC2_UNIT_HIDDEN);
+        worker->unit.states &= ~(1ull << SC2_UNIT_HIDDEN);
         SC2_UnitChanged(worker);
     }
     if (worker && worker->inuse && item->action->peon_kill_finish) SC2_UnitRemove(worker);
@@ -174,7 +174,7 @@ void SC2_BuildCancel(edict_t *producer, sc2ProductionItem_t *item, bool refund) 
     uint32_t const source = item ? item->source_number : globals.num_edicts;
     edict_t *worker = source < globals.num_edicts ? &globals.edicts[source] : producer;
     if (worker && worker->inuse && item && item->action && item->action->peon_hide) {
-        worker->unit.states &= ~(1u << SC2_UNIT_HIDDEN);
+        worker->unit.states &= ~(1ull << SC2_UNIT_HIDDEN);
         SC2_UnitChanged(worker);
     }
 }

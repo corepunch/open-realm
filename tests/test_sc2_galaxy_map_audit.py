@@ -9,6 +9,79 @@ import sc2_galaxy_map_audit as audit
 
 
 class GalaxyIncludeResolutionTests(unittest.TestCase):
+    def test_native_collection_preserves_two_same_return_signatures_and_ignores_comments(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            file = root / "natives.galaxy"
+            file.write_text('// native int Fake(int x);\n/* native bool Nope(); */\nnative int First(int value);\nnative int Second(bool flag);\n')
+            signatures = audit.collect_native_signatures([file], root, {})
+            self.assertEqual(set(signatures), {"First", "Second"})
+            self.assertEqual(signatures["Second"]["return_type"], "int")
+            self.assertEqual(signatures["Second"]["parameters"], "bool flag")
+
+    def test_identical_native_repeat_is_counted_but_conflicting_repeat_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "a.galaxy", root / "b.galaxy"
+            first.write_text("native fixed AIGetTime();\n")
+            second.write_text("native fixed AIGetTime();\n")
+            self.assertEqual(audit.collect_native_signatures([first, second], root, {})["AIGetTime"]["declaration_count"], 2)
+            second.write_text("native int AIGetTime();\n")
+            with self.assertRaisesRegex(audit.AuditInputError, "conflicting native declarations"):
+                audit.collect_native_signatures([first, second], root, {})
+
+    def test_native_parameter_names_and_spacing_do_not_create_abi_conflicts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "a.galaxy", root / "b.galaxy"
+            first.write_text("native int GetValue(int player, fixed amount);\n")
+            second.write_text("native int GetValue ( int which , fixed value );\n")
+            result = audit.collect_native_signatures([first, second], root, {})
+            self.assertEqual(result["GetValue"]["declaration_count"], 2)
+
+    def test_host_registry_ignores_comments_and_string_examples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "registry.c").write_text('/* {"Fake", Fake} */\nconst char *x = "{\\\"AlsoFake\\\", Nope}";\n{"Real", HostReal},\n')
+            self.assertEqual(set(audit.host_bindings(root)), {"Real"})
+
+    def test_duplicate_host_names_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "a.c").write_text('{"Foo", HostFoo},\n')
+            (root / "b.h").write_text('{"Foo", OtherFoo},\n')
+            with self.assertRaisesRegex(audit.AuditInputError, "duplicate host declaration"):
+                audit.host_bindings(root)
+
+    def test_identical_duplicate_host_declaration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "a.c").write_text('{"Foo", HostFoo},\n{"Foo", HostFoo},\n')
+            with self.assertRaisesRegex(audit.AuditInputError, "duplicate host declaration"):
+                audit.host_bindings(root)
+
+    def test_engine_selectors_preserve_domains_and_numbers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            file = root / "natives.galaxy"
+            file.write_text("const int c_unitPropLevel = 25; // Read-only\nconst int c_unitStatePaused = 9;\nconst int c_heightMapGround = 0;\nconst int c_unitFlagWorker = 3; // Worker flag\nconst int c_unitAttributeShielded = -2; // Shield exception\n/*\nconst int c_unitPropFake = 99;\n*/\nnative int UnitLevel(unit inUnit);\nnative bool UnitTypeTestFlag(int type, int flag);\nnative fixed UnitWeaponDamage(unit u, int attribute);\nnative fixed AIGetTime();\n")
+            model = audit.engine_field_model([file], root, {})
+            self.assertEqual(model["domains"]["unit_property"]["selectors"][0]["field"], "Level")
+            self.assertTrue(model["domains"]["unit_property"]["selectors"][0]["read_only"])
+            self.assertEqual(model["domains"]["unit_flag"]["selectors"][0]["value"], 3)
+            self.assertIn("UnitTypeTestFlag", model["domains"]["unit_flag"]["api_methods"])
+            self.assertEqual(model["domains"]["unit_attribute"]["selectors"][0]["value"], -2)
+            self.assertEqual(model["domains"]["unit_attribute"]["selectors"][0]["comment"], "Shield exception")
+            self.assertIn("UnitLevel", model["domains"]["unit_property"]["api_methods"])
+            self.assertEqual(model["domains"]["unit_state"]["selectors"][0]["value"], 9)
+            self.assertEqual(model["domains"]["height_map_selector"]["selectors"][0]["selector"], "c_heightMapGround")
+            self.assertEqual(len(model["domains"]["unit_property"]["selectors"]), 1)
+
+    def test_native_regex_preserves_abi_signature(self):
+        match = audit.NATIVE.search("native fixed UnitGetLife(unit u, bool bonus);\n")
+        self.assertEqual(match.groups(), ("fixed", "UnitGetLife", "unit u, bool bonus"))
+        self.assertEqual(match.group(2), "UnitGetLife")
+
     def test_string_literals_and_comments_do_not_add_calls(self):
         source = 'Run(); "FakeStringCall()"; // FakeLineCall()\n/* FakeBlockCall() */'
         self.assertEqual(audit.ga.CALL.findall(audit.code_only(source)), ["Run"])

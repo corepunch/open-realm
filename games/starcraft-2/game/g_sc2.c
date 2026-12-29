@@ -156,6 +156,128 @@ static void SC2_LinkUnit(edict_t *ent) {
     gi.LinkEntity(ent);
 }
 
+/* Galaxy UnitSetHeight takes an absolute world-space height. Movement stores the
+ * clearance above local terrain, so convert at each step instead of treating
+ * the requested world Z as a terrain-relative offset. */
+static void SC2_GalaxyUnitSetHeight(void *ptr,float world_z,float duration) {
+    edict_t *ent=ptr;
+    uint32_t number=SC2_EdictNumber(ent);
+    if (number>=SC2_MAX_EDICTS || !ent->inuse || !isfinite(world_z) || !isfinite(duration) || duration<0.0f) return;
+    float terrain=ent->move.flying ? SC2_MapAirHeightAtPoint(ent->s.origin2.x,ent->s.origin2.y) :
+                                      SC2_MapHeightAtPoint(ent->s.origin2.x,ent->s.origin2.y);
+    float current_world=terrain+ent->move.height;
+    if (duration==0.0f) {
+        ent->move.height=world_z-terrain;
+        ent->move.height_duration=0.0f;
+        ent->unit.height=ent->move.height;
+        SC2_LinkUnit(ent);
+        return;
+    }
+    ent->move.height_start=current_world;
+    ent->move.height_target=world_z;
+    ent->move.height_elapsed=0.0f;
+    ent->move.height_duration=duration;
+}
+static float SC2_GalaxyUnitWeaponCooldown(void *ptr) {
+    edict_t *ent=ptr;
+    if (SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse) return 0.0f;
+    int32_t remaining=(int32_t)(ent->order.next_attack-gi.GetTime());
+    return remaining>0 ? (float)remaining/1000.0f : 0.0f;
+}
+static void SC2_GalaxyUnitSetWeaponCooldown(void *ptr,float seconds) {
+    edict_t *ent=ptr;
+    if (SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse || !isfinite(seconds) || seconds<0.0f) return;
+    double ms=(double)seconds*1000.0;
+    if (ms>UINT32_MAX/2u) ms=UINT32_MAX/2u;
+    ent->order.next_attack=gi.GetTime()+(uint32_t)lrint(ms);
+}
+static void SC2_GalaxyUnitSetScale(void *ptr,float scale) {
+    edict_t *ent=ptr;
+    if (!ent || SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse || !isfinite(scale) || scale<=0.0f) return;
+    ent->s.scale=scale;
+    if (gi.LinkEntity) gi.LinkEntity(ent);
+}
+
+static bool SC2_GalaxyWeaponExists(cstring_t link) {
+    sc2WeaponPresentation_t view;
+    return link && SC2_MapWeaponFields(link,&view);
+}
+static bool SC2_GalaxyUnitWeaponQuery(void *ptr,int index,int query,int argument,bool maximum,float *value) {
+    edict_t *ent=ptr;
+    if (!ent || SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse || !ent->unit.initialized || !value) return false;
+    sc2UnitState_t *unit=&ent->unit; sc2WeaponPresentation_t weapon;
+    if (index<1 || index>unit->weapon_n) return false;
+    bool fields=SC2_MapWeaponFields(unit->weapons[index-1].link,&weapon);
+    if (!fields) return false;
+    if (query==SC2_GALAXY_WEAPON_PERIOD) *value=weapon.period;
+    else if (query==SC2_GALAXY_WEAPON_RANGE) *value=weapon.range;
+    else if (query==SC2_GALAXY_WEAPON_TARGET_PLANE) {
+        if (argument<0 || argument>1) return false;
+        uint64_t bit=1ull<<(argument?SC2_TARGET_AIR:SC2_TARGET_GROUND);
+        uint64_t other=1ull<<(argument?SC2_TARGET_GROUND:SC2_TARGET_AIR);
+        uint64_t plane_required=weapon.target_required&((1ull<<SC2_TARGET_AIR)|(1ull<<SC2_TARGET_GROUND));
+        *value=!(weapon.target_excluded&bit) && !(plane_required&other);
+    } else if (query==SC2_GALAXY_WEAPON_DAMAGE) {
+        if (argument < -1 || argument>=SC2_DAMAGE_ATTRIBUTE_COUNT) return false;
+        if (!SC2_MapWeaponPresentation(unit->weapons[index-1].link,&weapon)) return false;
+        float result=maximum?0.0f:INFINITY;
+        for (int i=0;i<weapon.effect_count;i++) {
+            sc2DamageEffect_t const *effect=&weapon.effects[i]; float amount=effect->amount;
+            if (argument >= 0 && (effect->attribute_bonus_mask&(1u<<argument)))
+                amount+=effect->attribute_bonus[argument];
+            result=maximum?MAX(result,amount):MIN(result,amount);
+        }
+        if (!isfinite(result)) result=weapon.damage;
+        *value=result;
+    } else return false;
+    return true;
+}
+static bool SC2_GalaxyUnitHarvest(void *ptr,int resource_kind,bool *harvesting,float *carried) {
+    edict_t *worker=ptr;
+    if (!worker || SC2_EdictNumber(worker)>=SC2_MAX_EDICTS || !worker->inuse ||
+        resource_kind<SC2_TECH_RESOURCE_MINERALS || resource_kind>SC2_TECH_RESOURCE_CUSTOM || !harvesting || !carried) return false;
+    *harvesting=worker->harvest.phase!=SC2_HARVEST_IDLE && worker->harvest.resource_kind==resource_kind;
+    *carried=*harvesting ? worker->harvest.carried : 0.0f;
+    return true;
+}
+static bool SC2_GalaxyUnitThreatens(void *attacker_ptr,void *target_ptr,cstring_t alternate_type) {
+    edict_t *attacker=attacker_ptr,*target=target_ptr;
+    if (!attacker || !target || !attacker->inuse || !target->inuse || !target->unit.initialized || !SC2_UnitAlive(&target->unit)) return false;
+    sc2UnitState_t *victim=&target->unit;
+    if (alternate_type && *alternate_type) {
+        sc2UnitWeapon_t weapons[SC2_UNIT_WEAPONS]={0};
+        uint32_t count=SC2_MapUnitWeapons(alternate_type,weapons,SC2_UNIT_WEAPONS);
+        for (uint32_t i=0;i<count;i++) {
+            sc2WeaponPresentation_t weapon;
+            if (SC2_MapWeaponFields(weapons[i].link,&weapon) &&
+                (victim->target_flags&weapon.target_required)==weapon.target_required && !(victim->target_flags&weapon.target_excluded)) return true;
+        }
+        return false;
+    }
+    if (!attacker->unit.initialized) return false;
+    for (int i=0;i<attacker->unit.weapon_n;i++) {
+        sc2UnitWeapon_t const *slot=&attacker->unit.weapons[i]; sc2WeaponPresentation_t weapon;
+        if (slot->disabled || slot->catalog_disabled || !SC2_MapWeaponFields(slot->link,&weapon)) continue;
+        if ((victim->target_flags&weapon.target_required)==weapon.target_required && !(victim->target_flags&weapon.target_excluded)) return true;
+    }
+    return false;
+}
+static uint64_t SC2_GalaxyUnitFilterFlags(void *ptr) {
+    edict_t *ent=ptr; uint64_t flags=0;
+    if (!ent || SC2_EdictNumber(ent)>=SC2_MAX_EDICTS || !ent->inuse || !ent->unit.initialized) return 0;
+    sc2UnitState_t const *unit=&ent->unit;
+    for (int i=0;i<unit->behavior_n;i++) if (unit->behaviors[i].count>0) {
+        sc2UnitBehaviorRuntime_t const *behavior=SC2_MapBehaviorRuntime(unit->behaviors[i].link);
+        if (!behavior) continue;
+        if (behavior->state_flags&SC2_BEHAVIOR_STATE_CLOAK) flags|=1ull<<SC2_TARGET_CLOAKED;
+        if (behavior->state_flags&SC2_BEHAVIOR_STATE_BENIGN) flags|=1ull<<SC2_TARGET_BENIGN;
+        if (behavior->state_flags&SC2_BEHAVIOR_STATE_PASSIVE) flags|=1ull<<SC2_TARGET_PASSIVE;
+    }
+    return flags;
+}
+static bool SC2_GalaxyUnitTestFlag(cstring_t type,int index) { return SC2_MapUnitTestFlag(type,index); }
+static bool SC2_GalaxyUnitTestAttribute(cstring_t type,int index) { return SC2_MapUnitTestAttribute(type,index); }
+
 static uint32_t SC2_ClientPlayer(edict_t const *ent) {
     return ent && ent->client ? ent->client->ps.number : 1;
 }
@@ -702,7 +824,22 @@ static void *SC2_GalaxyCreateUnit(cstring_t unit_type, int player, float x, floa
     return SC2_CreateRuntimeUnit(unit_type,player,x,y,angle,false,0.0f,true);
 }
 
+static bool SC2_GalaxyWorldHeight(int32_t height_map, float x, float y, float *height) {
+    if (!height) return false;
+    switch (height_map) {
+    case 0: *height = SC2_MapAirHeightAtPoint(x, y); return true; /* c_heightMapAir */
+    case 2: *height = SC2_MapHeightAtPoint(x, y); return true;    /* c_heightMapGround */
+    default: return false; /* Glide height is not represented by the map API. */
+    }
+}
+
+static bool SC2_GalaxyCliffLevel(float x, float y, int32_t *level) {
+    return SC2_MapCliffLevelAtPoint(x, y, level);
+}
+
+static bool SC2_GalaxyServerCheatsEnabled(void);
 static void SC2_InitGalaxyHost(void) {
+    galaxy_set_server_cheat_query(SC2_GalaxyServerCheatsEnabled);
     sc2_galaxy_on_camera          = SC2_GalaxySetCamera;
     sc2_galaxy_on_cinematic       = SC2_GalaxyCinematicMode;
     sc2_galaxy_on_fade            = SC2_GalaxyCinematicFade;
@@ -712,6 +849,8 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_on_unit_create     = SC2_GalaxyCreateUnit;
     sc2_galaxy_get_camera_by_id   = SC2_GalaxyGetCameraById;
     sc2_galaxy_get_point_by_id    = SC2_GalaxyGetPointById;
+    sc2_galaxy_world_height       = SC2_GalaxyWorldHeight;
+    sc2_galaxy_cliff_level        = SC2_GalaxyCliffLevel;
     sc2_galaxy_get_unit_model     = SC2_GalaxyGetUnitModel;
     sc2_galaxy_unit_set_position  = SC2_GalaxyUnitSetPosition;
     sc2_galaxy_unit_move          = SC2_GalaxyUnitMove;
@@ -721,6 +860,8 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_unit_state = SC2_UnitState;
     sc2_galaxy_unit_changed = SC2_UnitChanged;
     sc2_galaxy_unit_location = SC2_UnitLocation;
+    sc2_galaxy_unit_set_height = SC2_GalaxyUnitSetHeight;
+    sc2_galaxy_unit_set_scale = SC2_GalaxyUnitSetScale;
     sc2_galaxy_unit_from_id = SC2_UnitFromId;
     sc2_galaxy_unit_remove = SC2_UnitRemove;
     sc2_galaxy_unit_set_owner = SC2_UnitSetOwner;
@@ -728,6 +869,15 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_unit_is_selected = SC2_UnitIsSelected;
     sc2_galaxy_unit_team_color = SC2_UnitTeamColor;
     sc2_galaxy_unit_is_flying = SC2_UnitIsFlying;
+    sc2_galaxy_unit_weapon_cooldown=SC2_GalaxyUnitWeaponCooldown;
+    sc2_galaxy_unit_set_weapon_cooldown=SC2_GalaxyUnitSetWeaponCooldown;
+    sc2_galaxy_unit_weapon_query=SC2_GalaxyUnitWeaponQuery;
+    sc2_galaxy_unit_harvest=SC2_GalaxyUnitHarvest;
+    sc2_galaxy_weapon_exists=SC2_GalaxyWeaponExists;
+    sc2_galaxy_unit_threatens=SC2_GalaxyUnitThreatens;
+    sc2_galaxy_unit_filter_flags=SC2_GalaxyUnitFilterFlags;
+    sc2_galaxy_unit_test_flag=SC2_GalaxyUnitTestFlag;
+    sc2_galaxy_unit_test_attribute=SC2_GalaxyUnitTestAttribute;
     sc2_galaxy_unit_transform = SC2_GalaxyUnitTransform;
 }
 
@@ -995,6 +1145,7 @@ static bool SC2_PrepareMap(cstring_t filename) {
 }
 
 static bool SC2_CheatsEnabled(void) { return atoi(gi.CvarString("sv_cheats", "0")) != 0; }
+static bool SC2_GalaxyServerCheatsEnabled(void) { return SC2_CheatsEnabled(); }
 
 static void SC2_CheatPrintf(edict_t *ent, cstring_t fmt, ...) {
     char text[1024];
@@ -1130,7 +1281,7 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     }
     if (!strcmp(argv[0],"unitinfo")) {
         edict_t *unit=SC2_SelectedUnit(ent);
-        if (unit) fprintf(stderr,"SC2 selected: entity=%u type=%s player=%u states=%x life=%.0f position=%.2f,%.2f order=%u moving=%u ability=%u targeting=%u\n",unit->s.number,unit->unit.type,unit->s.player,unit->unit.states,unit->unit.vitals[0].value,unit->s.origin2.x,unit->s.origin2.y,unit->order.kind,unit->move.moving,unit->unit.abil_n,ent->client->pending_order);
+        if (unit) fprintf(stderr,"SC2 selected: entity=%u type=%s player=%u states=%llx life=%.0f position=%.2f,%.2f order=%u moving=%u ability=%u targeting=%u\n",unit->s.number,unit->unit.type,unit->s.player,(unsigned long long)unit->unit.states,unit->unit.vitals[0].value,unit->s.origin2.x,unit->s.origin2.y,unit->order.kind,unit->move.moving,unit->unit.abil_n,ent->client->pending_order);
         else fprintf(stderr,"SC2 selected: none\n");
         return;
     }
@@ -1140,7 +1291,7 @@ static void SC2_ClientCommand(edict_t *ent, uint32_t argc, cstring_t argv[]) {
     if (!strcmp(argv[0], "morph")) { SC2_CmdMorph(ent, argc, argv); return; }
     if (!strcmp(argv[0], "burrow")) { SC2_CmdBurrow(ent); return; }
     if (!strcmp(argv[0],"button") && argc>1) { SC2_CommandButton(ent,argv[1]); return; }
-    if (!strcmp(argv[0],"cardbutton") && argc>1) { SC2_CommandCardButton(ent,(uint32_t)atoi(argv[1])); return; }
+    if (!strcmp(argv[0],"cardbutton") && argc>1) { if (SC2_HUD_CommandAllowed((uint32_t)ent->client->ps.number,0)) SC2_CommandCardButton(ent,(uint32_t)atoi(argv[1])); return; }
     if (!strcmp(argv[0],"cancelproduction")) { SC2_ProductionCancelSelected(ent,true); return; }
     if (!strcmp(argv[0],"cancel")) { SC2_CancelCommand(ent); return; }
     if (!strcmp(argv[0],"minimapping")) {

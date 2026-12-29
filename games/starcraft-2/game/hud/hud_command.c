@@ -51,7 +51,8 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
             if (!sc2_hud_card_visible(unit,card)) continue;
             sc2ButtonFace_t face;
             if (!SC2_MapButtonFace(card->face,&face)) { fprintf(stderr,"SC2 HUD: unresolved button '%s' for '%s'\n",card->face,unit->unit.type); continue; }
-            bool enabled=card->submenu[0] || SC2_CommandEnabled(unit,card->abilcmd,NULL);
+            uint32_t player=client && client->client ? client->client->ps.number : 0;
+            bool enabled=(card->submenu[0] || SC2_CommandEnabled(unit,card->abilcmd,NULL)) && SC2_HUD_CommandAllowed(player,0);
             bool hidden=false;
             for (int a=0;a<unit->unit.abil_n;a++) {
                 size_t len=strlen(unit->unit.abils[a].link);
@@ -65,7 +66,7 @@ void SC2_HUD_PrepareCommandPanel(sc2BaseFrame_t *frames, uint32_t count, sc2Base
             btn->tooltip=sc2_command_tip[slot];
             snprintf(sc2_command_click[slot],sizeof(sc2_command_click[slot]),"cardbutton %u",card->index);
             btn->onclick=enabled ? sc2_command_click[slot] : NULL;
-            btn->hotkey=enabled && strlen(key)==1 ? (uint8_t)key[0] : 0;
+            btn->hotkey=enabled && SC2_HUD_CommandAllowed(player,1) && strlen(key)==1 ? (uint8_t)key[0] : 0;
             break;
         }
     }

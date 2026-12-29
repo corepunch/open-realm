@@ -1272,7 +1272,8 @@ static bool sc2_expand_ammo_mover(cstring_t source,cstring_t ammo,string_t out,u
     }
     return pos>0;
 }
-static bool sc2_compile_effect_validators(cstring_t id,sc2CombatEffect_t *out) {
+static bool sc2_compile_effect_validators(cstring_t id,sc2CombatEffect_t *out,
+                                         sc2CombatGraphDiagnostic_t *diagnostic) {
     uint8_t effect_predicates[SC2_DAMAGE_VALIDATORS]={0};
     uint8_t effect_predicate_count=0;
     FOR_LOOP(i,out->link_count) if (out->links[i].role==SC2_COMBAT_LINK_VALIDATOR) {
@@ -1320,6 +1321,10 @@ static bool sc2_compile_effect_validators(cstring_t id,sc2CombatEffect_t *out) {
             fprintf(stderr,"SC2 combat effect '%s': unsupported ValidatorArray entry '%s' (%s%s%s%s%s)\n",id,validator_id,
                 found?resolved.class_name:"missing/unsupported",found?" field=":"",found?resolved.field:"",
                 found?" filters=":"",found?resolved.filters:"");
+            if (diagnostic && !diagnostic->validator_id[0]) {
+                snprintf(diagnostic->effect_id,sizeof(diagnostic->effect_id),"%s",id);
+                snprintf(diagnostic->validator_id,sizeof(diagnostic->validator_id),"%s",validator_id);
+            }
             out->effect_predicate_supported=false;
             return false;
         }
@@ -1341,7 +1346,8 @@ static bool sc2_compile_effect_validators(cstring_t id,sc2CombatEffect_t *out) {
     }
     return true;
 }
-static bool sc2_resolve_runtime_effect(cstring_t id,sc2CombatEffect_t *out) {
+static bool sc2_resolve_runtime_effect(cstring_t id,sc2CombatEffect_t *out,
+                                       sc2CombatGraphDiagnostic_t *diagnostic) {
     cstring_t ancestors[SC2_MAX_CATALOG_PARENT_DEPTH]={0};
     *out=(sc2CombatEffect_t){.periodic_predicate_index=-1,.effect_predicate_index=-1,.effect_predicate_supported=true};
     if (!sc2_resolve_runtime_effect_r(id,out,ancestors,0)) return false;
@@ -1361,7 +1367,7 @@ static bool sc2_resolve_runtime_effect(cstring_t id,sc2CombatEffect_t *out) {
         if (!sc2_expand_ammo_mover(out->mover,id,mover,sizeof(mover))) return false;
         snprintf(out->mover,sizeof(out->mover),"%s",mover);
     }
-    if (!sc2_compile_effect_validators(id,out)) return false;
+    if (!sc2_compile_effect_validators(id,out,diagnostic)) return false;
     if (out->kind==SC2_COMBAT_LAUNCH_MISSILE && out->ammo_unit_present && *out->ammo_unit &&
         !out->ammo_unit_generated && !sc2_catalog_unit(sc2_persistent_catalog,out->ammo_unit)) {
         fprintf(stderr,"SC2 launch effect '%s': explicitly authored AmmoUnit '%s' is absent\n",id,out->ammo_unit);

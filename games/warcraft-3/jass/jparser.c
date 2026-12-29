@@ -540,7 +540,8 @@ token_t *JASS_ParseTokens(wordExtractor_t *p) {
  * ========================================================================= */
 
 static const struct { cstring_t name, value; } galaxy_types[] = {
-    { "int", "integer" }, { "bool", "boolean" }, { "fixed", "real" }, { "text", "string" }, { NULL }
+    { "int", "integer" }, { "bool", "boolean" }, { "fixed", "real" },
+    { "text", "string" }, { "byte", "integer" }, { "color", "integer" }, { NULL }
 };
 
 static cstring_t galaxy_normalize_type(cstring_t name) {

@@ -1,5 +1,5 @@
-static sc2GGroup_t *sc2_unit_group(jass_t *j) {
-    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unitgroup");
+static sc2GGroup_t *sc2_unit_group_arg(jass_t *j,int arg) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,arg,"unitgroup");
     /* Cargo remains a live view; mutation through this view is rejected explicitly. */
     static sc2GGroup_t cargo;
     if (h & CARGO_GROUP_FLAG) {
@@ -8,6 +8,7 @@ static sc2GGroup_t *sc2_unit_group(jass_t *j) {
     }
     return h>0 && h<sc2_unit_group_n ? &sc2_unit_groups[h] : NULL;
 }
+static sc2GGroup_t *sc2_unit_group(jass_t *j) { return sc2_unit_group_arg(j,1); }
 static sc2GGroup_t *sc2_mutable_unit_group(jass_t *j) {
     sc2GGroup_t *g=sc2_unit_group(j);
     if (g && g->capacity<0) { jass_rterror(j,"Copy a cargo group before changing membership"); return NULL; }
@@ -24,12 +25,27 @@ static uint32_t sc2_UnitGroupEmpty(jass_t *j) {
 }
 static uint32_t sc2_UnitGroupCopy(jass_t *j) {
     int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,sc2_unit_group(j));
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitgroup");
 }
 static uint32_t sc2_UnitGroupClear(jass_t *j) { sc2GGroup_t *g=sc2_mutable_unit_group(j); if (g) g->count=0; return 0; }
 static uint32_t sc2_UnitGroupAdd(jass_t *j) {
     sc2GGroup_t *g=sc2_mutable_unit_group(j); int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,2,"unit");
     if (g && sc2_group_unit_matches(h,0)) sc2_group_append(j,g,h);
+    return 0;
+}
+static uint32_t sc2_UnitGroupAddUnitGroup(jass_t *j) {
+    sc2GGroup_t *dst=sc2_mutable_unit_group(j), *src=sc2_unit_group_arg(j,2);
+    if (dst && src) for (int i=0;i<src->count;i++)
+        if (sc2_group_unit_matches(src->items[i],0)) sc2_group_append(j,dst,src->items[i]);
+    return 0;
+}
+static uint32_t sc2_UnitGroupRemoveUnitGroup(jass_t *j) {
+    sc2GGroup_t *dst=sc2_mutable_unit_group(j), *src=sc2_unit_group_arg(j,2);
+    if (dst && src) {
+        if (dst==src) dst->count=0;
+        else for (int i=0;i<src->count;i++) sc2_group_remove(dst,src->items[i]);
+    }
     return 0;
 }
 static uint32_t sc2_UnitGroupRemove(jass_t *j) {
@@ -62,6 +78,7 @@ static uint32_t sc2_unit_group_filter(jass_t *j, bool region) {
     sc2GGroup_t *g=sc2_unit_group(j); int player=region ? -1 : jass_checkinteger(j,2);
     sc2Region_t *r=region ? sc2_region(j,2) : NULL; int32_t limit=jass_checkinteger(j,3);
     int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
     if (g) for (int i=0;i<g->count && (limit<=0 || sc2_unit_groups[h].count<limit);i++) {
         int32_t u=g->items[i]; sc2GPoint_t p;
         if (!sc2_group_unit_matches(u,0)) continue;
@@ -80,6 +97,25 @@ static uint32_t sc2_UnitGroupNearestUnit(jass_t *j) {
         if (d<distance) { best=g->items[i]; distance=d; }
     }
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)best,"unit");
+}
+static uint32_t sc2_UnitGroupClosestToPoint(jass_t *j) { return sc2_UnitGroupNearestUnit(j); }
+static uint32_t sc2_UnitGroupCenterOfGroup(jass_t *j) {
+    sc2GGroup_t *g=sc2_unit_group(j); sc2GPoint_t p={0},u; int count=0;
+    if (g) for (int i=0;i<g->count;i++) if (sc2_unit_location_handle(g->items[i],&u)) {
+        p.x+=u.x; p.y+=u.y; count++;
+    }
+    if (!count) return jass_pushnullhandle(j,"point");
+    p.x/=count; p.y/=count; return sc2_point_result(j,p);
+}
+static uint32_t sc2_UnitGroupPauseAll(jass_t *j) {
+    sc2GGroup_t *g=sc2_unit_group(j); bool pause=jass_checkboolean(j,2);
+    if (g) for (int i=0;i<g->count;i++) {
+        int32_t h=g->items[i];
+        if (!sc2_unit_handle_live(h)) continue;
+        void *ent=sc2_gunits[h-1]; sc2UnitState_t *u=sc2_unit_data(j,ent);
+        if (u) { if (pause) u->states|=1ull<<SC2_UNIT_PAUSED; else u->states&=~(1ull<<SC2_UNIT_PAUSED); sc2_unit_changed(j,ent); }
+    }
+    return 0;
 }
 static uint32_t sc2_UnitGroupRandomUnit(jass_t *j) {
     sc2GGroup_t *g=sc2_unit_group(j); int mode=sc2_checked_index(j,2,3),count=0; int32_t result=0;

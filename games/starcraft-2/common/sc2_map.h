@@ -422,5 +422,7 @@ void          SC2_MapDump(FILE *out, cstring_t filename);
 
 uint32_t SC2_MapUnitWeapons(cstring_t type, sc2UnitWeapon_t *out, uint32_t max);
 uint64_t SC2_MapUnitTargetFlags(cstring_t type);
+bool SC2_MapUnitTestFlag(cstring_t type, int index);
+bool SC2_MapUnitTestAttribute(cstring_t type, int index);
 
 #endif

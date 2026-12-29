@@ -94,7 +94,6 @@ static uint32_t sc2_OrderGetTargetPosition(jass_t *j) {
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)o->pt_h,"point");
 }
 
-static uint32_t sc2_UnitOrderIsValid(jass_t *j)   { return jass_pushboolean(j, false); }
 static uint32_t sc2_CatalogEntryClass(jass_t *j)  { return jass_pushinteger(j, 0); }
 static uint32_t sc2_CatalogEntryCount(jass_t *j)  { return jass_pushinteger(j, 0); }
 static uint32_t sc2_CatalogEntryGet(jass_t *j)    { return jass_pushstring(j, ""); }

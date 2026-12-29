@@ -5,6 +5,27 @@ static sc2TechDefaultDecision_t sc2_control_test_default_query(uint32_t player,c
     if (!strcmp(ability,"FixtureRestricted") && command==2) return SC2_TECH_DEFAULT_RESTRICTED;
     return SC2_TECH_DEFAULT_UNKNOWN;
 }
+static bool sc2_control_test_upgrade_max(cstring_t id,uint32_t *max_level) {
+    if (!id || !max_level) return false;
+    if (!strcmp(id,"CappedUpgrade")) { *max_level=2; return true; }
+    if (!strcmp(id,"MissingUpgrade")) return false;
+    return false;
+}
+TEST(sc2_control, campaign_upgrade_grants_saturate_at_catalog_max) {
+    SC2_TechTreeReset();
+    SC2_TechTreeBindUpgradeMaxQuery(sc2_control_test_upgrade_max);
+    T_ASSERT(SC2_TechTreeUpgradeGrantLevels(1,"CappedUpgrade",1));
+    T_EQ(SC2_TechTreeUpgradeCount(1,"CappedUpgrade",SC2_TECH_COUNT_COMPLETE_ONLY),1);
+    T_ASSERT(SC2_TechTreeUpgradeGrantLevels(1,"CappedUpgrade",3));
+    T_EQ(SC2_TechTreeUpgradeCount(1,"CappedUpgrade",SC2_TECH_COUNT_COMPLETE_ONLY),2);
+    T_ASSERT(SC2_TechTreeUpgradeGrantLevels(1,"CappedUpgrade",1));
+    T_EQ(SC2_TechTreeUpgradeCount(1,"CappedUpgrade",SC2_TECH_COUNT_COMPLETE_ONLY),2);
+    T_ASSERT(!SC2_TechTreeUpgradeGrantLevels(1,"MissingUpgrade",1));
+    T_ASSERT(!SC2_TechTreeUpgradeAddLevel(1,"CappedUpgrade",2));
+    T_EQ(SC2_TechTreeUpgradeCount(1,"CappedUpgrade",SC2_TECH_COUNT_COMPLETE_ONLY),2);
+    SC2_TechTreeReset();
+    SC2_TechTreeBindCatalog();
+}
 TEST(sc2_control, techtree_default_callback_and_explicit_override) {
     SC2_TechTreeReset();
     SC2_TechTreeBindDefaultQuery(sc2_control_test_default_query);

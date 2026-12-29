@@ -1475,6 +1475,8 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
         saw_finish_only=!strcmp(combat.effects[0].links[i].id,"RuntimeHit");
     T_ASSERT(saw_finish_only);
     T_ASSERT(!SC2_MapWeaponCombat("RuntimeExplicitMissingAmmoWeapon",&combat));
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeUnknownLinkWeapon",&combat));
+    T_ASSERT(!combat.failed_effect[0] && !combat.failed_validator[0]);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeTemplateFilterWeapon",&combat));
     T_EQ(combat.effects[0].weapon_filter_slot_mask,1);
     T_ASSERT(combat.effects[0].primary_required==combat.weapon.target_required);
@@ -1483,9 +1485,16 @@ TEST(sc2_map, weapon_presentation_resolves_damage_and_splash) {
     T_ASSERT(SC2_MapWeaponCombat("RuntimeTemplateFilterAirWeapon",&combat));
     T_ASSERT(combat.effects[0].primary_required!=ground_required);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeNamedValidatorWeapon",&combat));
+    T_ASSERT(!combat.failed_effect[0] && !combat.failed_validator[0]);
     T_ASSERT(!combat.effects[0].effect_predicate_weapon_filters);
     T_ASSERT(combat.effects[0].predicate_count>0);
     T_ASSERT(!SC2_MapWeaponCombat("RuntimeUnknownValidatorWeapon",&combat));
+    T_STREQ(combat.failed_effect,"RuntimeUnknownValidatorLaunch");
+    T_STREQ(combat.failed_validator,"MissingEnergyGate");
+    sc2WeaponCombatView_t cached_failure={0};
+    T_ASSERT(!SC2_MapWeaponCombat("RuntimeUnknownValidatorWeapon",&cached_failure));
+    T_STREQ(cached_failure.failed_effect,combat.failed_effect);
+    T_STREQ(cached_failure.failed_validator,combat.failed_validator);
     T_ASSERT(SC2_MapWeaponCombat("RuntimeApplyTemplateSlotWeapon",&combat));
     bool apply_template_slot=false;
     FOR_LOOP(i,combat.effect_count) if (!strcmp(combat.effects[i].id,"RuntimeGeneratedFilterApply")) {
@@ -2052,6 +2061,24 @@ TEST(sc2_map, cliff_level_lookup_uses_authored_layer) {
     T_ASSERT(SC2_MapCliffLevelAtPoint(1,0,&level)); T_EQ(level,1);
     T_ASSERT(SC2_MapCliffLevelAtPoint(0,1,&level)); T_EQ(level,2);
     T_ASSERT(!SC2_MapCliffLevelAtPoint(2,0,&level));
+    SC2_MapShutdown();
+}
+
+TEST(sc2_map, unit_test_flags_inherit_and_clear_catalog_bits) {
+    setup_sc2_tests();
+    use_sc2_fs_host();
+    T_ASSERT(SC2_MapLoad("Maps\\Test\\Tiny.SC2Map"));
+    if (!SC2_MapCurrent()) return;
+
+    T_ASSERT(SC2_MapUnitTestFlag("UnitTestFlagDefault", 2));
+    T_ASSERT(!SC2_MapUnitTestFlag("UnknownUnitType", 2));
+    T_ASSERT(SC2_MapUnitTestFlag("UnitTestFlagBase", 96));
+    T_ASSERT(SC2_MapUnitTestFlag("UnitTestFlagChild", 55));
+    T_ASSERT(SC2_MapUnitTestFlag("UnitTestFlagChild", 2));
+    T_ASSERT(!SC2_MapUnitTestFlag("UnitTestFlagChild", 96));
+    T_ASSERT(SC2_MapUnitTestAttribute("UnitTestFlagChild", 9));
+    T_ASSERT(!SC2_MapUnitTestFlag("UnitTestFlagChild", 97));
+    T_ASSERT(!SC2_MapUnitTestAttribute("UnitTestFlagChild", 13));
     SC2_MapShutdown();
 }
 

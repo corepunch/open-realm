@@ -47,8 +47,12 @@ static uint32_t sc2_TechTreeUpgradeAddLevel(jass_t *j) {
     int32_t const player=sc2_player_index(j,1);
     cstring_t const upgrade_id=jass_checkstring(j,2);
     int32_t const levels=jass_checkinteger(j,3);
-    if (!upgrade_id || !SC2_TechTreeUpgradeAddLevel((uint32_t)player,upgrade_id,levels))
-        jass_rterror(j,"Unable to add TechTree upgrade levels");
+    if (!upgrade_id || !SC2_TechTreeUpgradeGrantLevels((uint32_t)player,upgrade_id,levels)) {
+        char message[192];
+        snprintf(message,sizeof(message),"Unable to add TechTree upgrade '%s' levels %d for player %d",
+                 upgrade_id ? upgrade_id : "<null>",levels,player);
+        jass_rterror(j,message);
+    }
     return jass_pushnull(j);
 }
 static uint32_t sc2_VictoryPanelAddAchievement(jass_t *j)       { (void)j; return jass_pushnull(j); }

@@ -118,6 +118,11 @@ static sc2UnitState_t *sc2_unit_data(jass_t *j, void *ent) {
     if (ent && !u) jass_rterror(j,"Galaxy unit state callback unavailable");
     return u;
 }
+static sc2UnitState_t *sc2_unit_state_maybe(void *ent) {
+    return ent && sc2_galaxy_unit_state ? sc2_galaxy_unit_state(ent) : NULL;
+}
+static bool sc2_unit_handle_live(int32_t h);
+static bool sc2_group_is_idle(int32_t h);
 static void sc2_unit_changed(jass_t *j, void *ent) {
     if (ent && sc2_galaxy_unit_changed) sc2_galaxy_unit_changed(ent);
     else if (ent) jass_rterror(j,"Galaxy unit lifecycle callback unavailable");
@@ -174,6 +179,18 @@ static uint32_t sc2_unit_location_result(jass_t *j, int field) {
 static uint32_t sc2_UnitGetPosition(jass_t *j) { return sc2_unit_location_result(j,0); }
 static uint32_t sc2_UnitGetHeight(jass_t *j) { return sc2_unit_location_result(j,1); }
 static uint32_t sc2_UnitGetFacing(jass_t *j) { return sc2_unit_location_result(j,2); }
+static uint32_t sc2_UnitGetGoalPosition(jass_t *j) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit");
+    if (h<=0 || h>(int32_t)sc2_gunit_n || !sc2_gunits[h-1] || !sc2_uorder_n[h-1]) return sc2_unit_location_result(j,0);
+    sc2GUnitOrder_t const *order=&sc2_uorders[h-1][0];
+    if (order->order_h>0 && order->order_h<sc2_gorder_n) {
+        sc2GOrder_t const *native_order=&sc2_gorders[order->order_h];
+        if (native_order->target_type==2) {
+            sc2GPoint_t p; if (sc2_unit_location_handle(native_order->unit_h,&p)) return sc2_point_result(j,p);
+        }
+    }
+    return sc2_point_result(j,(sc2GPoint_t){.x=order->x,.y=order->y});
+}
 static uint32_t sc2_UnitGetType(jass_t *j) {
     sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1)); return jass_pushstring(j,u ? u->type : "");
 }
@@ -186,7 +203,9 @@ static uint32_t sc2_UnitFromId(jass_t *j) {
 static uint32_t sc2_unit_set_property(jass_t *j, bool integral) {
     int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit");
     void *ent=sc2_ent_from_handle(j,1); sc2UnitState_t *u=sc2_unit_data(j,ent);
-    int prop=sc2_checked_index(j,2,24); float value=integral ? jass_checkinteger(j,3) : jass_checknumber(j,3);
+    int prop=sc2_checked_index(j,2,47); float value=integral ? jass_checkinteger(j,3) : jass_checknumber(j,3);
+    if (prop>=31 && prop<=34) { jass_rterror(j,"Carried resource properties are read-only harvest state"); return 0; }
+    if (prop==35 || prop==36 || prop==37 || prop==46) { jass_rterror(j,"Unit property is read-only or unavailable from retail data"); return 0; }
     float old=u ? SC2_UnitProperty(u,prop) : 0;
     if (u && !SC2_UnitSetProperty(u,prop,value)) { jass_rterror(j,"Unit property is read-only or value is nonfinite"); return 0; }
     if (u) sc2_unit_changed(j,ent);
@@ -197,12 +216,35 @@ static uint32_t sc2_unit_set_property(jass_t *j, bool integral) {
 static uint32_t sc2_UnitSetPropertyFixed(jass_t *j) { return sc2_unit_set_property(j,false); }
 static uint32_t sc2_UnitSetPropertyInt(jass_t *j) { return sc2_unit_set_property(j,true); }
 static uint32_t sc2_unit_get_property(jass_t *j, bool integral) {
-    sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1)); int prop=sc2_checked_index(j,2,24);
+    sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1)); int prop=sc2_checked_index(j,2,47);
+    if (prop==31 || prop==32) {
+        bool current=jass_checkboolean(j,3);
+        if (!current) {
+            float value=u ? u->normal[prop] : 0;
+            return integral ? jass_pushinteger(j,(int32_t)value) : jass_pushnumber(j,value);
+        }
+        bool harvesting=false; float carried=0;
+        int resource=prop==31 ? SC2_TECH_RESOURCE_MINERALS : SC2_TECH_RESOURCE_VESPENE;
+        if (!sc2_galaxy_unit_harvest || !sc2_galaxy_unit_harvest(sc2_ent_from_handle(j,1),resource,&harvesting,&carried)) {
+            jass_rterror(j,"Carried resource callback unavailable"); carried=0;
+        }
+        return integral ? jass_pushinteger(j,(int32_t)carried) : jass_pushnumber(j,carried);
+    }
+    if (prop==33 || prop==34) { jass_rterror(j,"Carried resource selector has no corresponding retail resource kind"); return integral ? jass_pushinteger(j,0) : jass_pushnumber(j,0); }
+    if (prop==37 || prop==46) { jass_rterror(j,"Unit property is unavailable from retail data"); return integral ? jass_pushinteger(j,0) : jass_pushnumber(j,0); }
     bool current=jass_checkboolean(j,3); float value=u ? (current ? SC2_UnitProperty(u,prop) : u->normal[prop]) : 0;
     return integral ? jass_pushinteger(j,(int32_t)value) : jass_pushnumber(j,value);
 }
 static uint32_t sc2_UnitGetPropertyFixed(jass_t *j) { return sc2_unit_get_property(j,false); }
 static uint32_t sc2_UnitGetPropertyInt(jass_t *j) { return sc2_unit_get_property(j,true); }
+static uint32_t sc2_UnitIsHarvesting(jass_t *j) {
+    void *ent=sc2_ent_from_handle(j,1); int resource=sc2_checked_index(j,2,SC2_TECH_RESOURCE_COUNT);
+    bool harvesting=false; float carried=0;
+    if (!ent || !sc2_galaxy_unit_harvest || !sc2_galaxy_unit_harvest(ent,resource,&harvesting,&carried)) {
+        jass_rterror(j,"UnitIsHarvesting state callback unavailable"); return jass_pushboolean(j,false);
+    }
+    return jass_pushboolean(j,harvesting);
+}
 static uint32_t sc2_UnitSetCustomValue(jass_t *j) {
     sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1)); int index=sc2_checked_index(j,2,64);
     float value=jass_checknumber(j,3); if (u) u->custom[index]=value; return 0;
@@ -213,27 +255,30 @@ static uint32_t sc2_UnitGetCustomValue(jass_t *j) {
 }
 static uint32_t sc2_UnitSetState(jass_t *j) {
     void *ent=sc2_ent_from_handle(j,1); sc2UnitState_t *u=sc2_unit_data(j,ent);
-    int state=sc2_checked_index(j,2,29); bool value=jass_checkboolean(j,3);
-    /* Writable indexes from natives.galaxy. Read-only 0-7, 13-15, 22-23, and 28 still abort.
-     * Targetable (18) and tooltipable (20) are stored flags; rejecting them aborted map init. */
-    if (!((1u << state) & 0x0F3F1F00u)) {
-        jass_rterror(j,"Unit state is read-only or its behavior is not implemented"); return 0;
-    }
-    if (u) { if (value) u->states |= 1u<<state; else u->states &= ~(1u<<state); sc2_unit_changed(j,ent); }
+    int state=sc2_checked_index(j,2,40); bool value=jass_checkboolean(j,3);
+    bool readonly=state<=7 || (state>=13&&state<=15) || (state>=22&&state<=23) || state==28 || (state>=36&&state<=38);
+    if (readonly) { jass_rterror(j,"Unit state is read-only"); return 0; }
+    if (u) { if (value) u->states |= 1ull<<state; else u->states &= ~(1ull<<state); sc2_unit_changed(j,ent); }
     return 0;
 }
 static uint32_t sc2_UnitTestState(jass_t *j) {
-    void *ent=sc2_ent_from_handle(j,1); sc2UnitState_t *u=sc2_unit_data(j,ent); int state=sc2_checked_index(j,2,29);
-    bool value=u && (u->states & (1u<<state));
+    void *ent=sc2_ent_from_handle(j,1); sc2UnitState_t *u=sc2_unit_data(j,ent); int state=sc2_checked_index(j,2,40);
+    bool value=u && (u->states & (1ull<<state));
     if (state==22) value=u && !SC2_UnitAlive(u);
-    if (state==15) value=ent && sc2_galaxy_unit_is_moving && !sc2_galaxy_unit_is_moving(ent);
+    if (state==15) value=ent && sc2_galaxy_unit_is_moving && !sc2_galaxy_unit_is_moving(ent) && !sc2_uorder_n[(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit")-1];
+    if (state==14 || state==36) {
+        int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit"); value=sc2_unit_handle_live(h) && sc2_gtransport[h-1]!=0;
+    }
+    if (state==37) value=false; /* player-transport cargo is not represented by the unit-transport bridge */
+    /* Retail c_unitFlagAIChangeling is enum value 55. */
+    if (state==38) value=u && sc2_galaxy_unit_test_flag && sc2_galaxy_unit_test_flag(u->type,SC2_GALAXY_UNIT_FLAG_AI_CHANGELING);
     return jass_pushboolean(j,value);
 }
 static uint32_t sc2_UnitPauseAll(jass_t *j) {
     bool pause=jass_checkboolean(j,1);
     for (uint32_t i=0;i<sc2_gunit_n;i++) if (sc2_gunits[i]) {
         sc2UnitState_t *u=sc2_unit_data(j,sc2_gunits[i]);
-        if (u) { if (pause) u->states |= 1u<<SC2_UNIT_PAUSED; else u->states &= ~(1u<<SC2_UNIT_PAUSED); sc2_unit_changed(j,sc2_gunits[i]); }
+        if (u) { if (pause) u->states |= 1ull<<SC2_UNIT_PAUSED; else u->states &= ~(1ull<<SC2_UNIT_PAUSED); sc2_unit_changed(j,sc2_gunits[i]); }
     }
     return 0;
 }
@@ -271,8 +316,28 @@ static uint32_t sc2_UnitGetOwner(jass_t *j) {
     void *ent = sc2_ent_from_handle(j, 1);
     return jass_pushinteger(j, ent && sc2_galaxy_unit_owner ? sc2_galaxy_unit_owner(ent) : 0);
 }
-static uint32_t sc2_UnitSetHeight(jass_t *j)            { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_UnitSetScale(jass_t *j)             { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_UnitSetHeight(jass_t *j) {
+    void *ent=sc2_ent_from_handle(j,1);
+    float world_z=jass_checknumber(j,2), duration=jass_checknumber(j,3);
+    if (!isfinite(world_z) || !isfinite(duration) || duration<0.0f) {
+        jass_rterror(j,"UnitSetHeight requires finite world height and nonnegative duration"); return 0;
+    }
+    if (ent) {
+        if (!sc2_galaxy_unit_set_height) jass_rterror(j,"Galaxy world-height callback unavailable");
+        else sc2_galaxy_unit_set_height(ent,world_z,duration);
+    }
+    return 0;
+}
+static uint32_t sc2_UnitSetScale(jass_t *j) {
+    void *ent=sc2_ent_from_handle(j,1); float x=jass_checknumber(j,2), y=jass_checknumber(j,3), z=jass_checknumber(j,4);
+    if (!isfinite(x)||!isfinite(y)||!isfinite(z)||x<=0.0f||y<=0.0f||z<=0.0f) {
+        jass_rterror(j,"UnitSetScale requires finite positive scale values"); return 0;
+    }
+    if (fabsf(x-y)>0.0001f || fabsf(x-z)>0.0001f) { jass_rterror(j,"Nonuniform unit scale is not represented by the SC2 entity snapshot"); return 0; }
+    if (ent && sc2_galaxy_unit_set_scale) sc2_galaxy_unit_set_scale(ent,x);
+    else if (ent) jass_rterror(j,"Galaxy unit scale callback unavailable");
+    return 0;
+}
 static uint32_t sc2_UnitSetCursor(jass_t *j)            { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UnitIsAlive(jass_t *j) {
     void *ent = sc2_ent_from_handle(j, 1);
@@ -282,7 +347,15 @@ static uint32_t sc2_UnitIsValid(jass_t *j) {
     void *ent = sc2_ent_from_handle(j, 1);
     return jass_pushboolean(j, ent != NULL);
 }
-static uint32_t sc2_UnitWaitUntilIdle(jass_t *j)        { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_UnitXPTotal(jass_t *j) {
+    sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1));
+    return jass_pushnumber(j,u ? u->xp : 0.0f);
+}
+static uint32_t sc2_UnitLevel(jass_t *j) {
+    sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1));
+    return jass_pushinteger(j,u ? (int32_t)u->level : 0);
+}
+static uint32_t sc2_UnitWaitUntilIdle(jass_t *j);
 static bool sc2_issue_unit_order(jass_t *j,int32_t unit_h,int32_t order_h,int32_t queue) {
     if (order_h <= 0 || order_h >= sc2_gorder_n)
         return false;
@@ -481,6 +554,50 @@ static uint32_t sc2_UnitOrderHasAbil(jass_t *j) {
         if (!strcmp(sc2_uorders[h-1][i].ability,abil)) return jass_pushboolean(j,true);
     return jass_pushboolean(j,false);
 }
+static uint32_t sc2_UnitOrderIsAcquired(jass_t *j) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit"), index=jass_checkinteger(j,2);
+    return jass_pushboolean(j,sc2_unit_handle_live(h) && index>=0 && index<sc2_uorder_n[h-1] && sc2_uorders[h-1][index].started);
+}
+static uint32_t sc2_UnitOrderIsValid(jass_t *j) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit"), order_h=(int32_t)(uintptr_t)jass_checkhandle(j,2,"order");
+    if (!sc2_unit_handle_live(h) || order_h<=0 || order_h>=sc2_gorder_n) return jass_pushboolean(j,false);
+    sc2UnitState_t *unit=sc2_unit_state_maybe(sc2_gunits[h-1]);
+    sc2GOrder_t const *order=&sc2_gorders[order_h];
+    if (!unit || !SC2_UnitAlive(unit) || (unit->states&(1ull<<SC2_UNIT_PAUSED))) return jass_pushboolean(j,false);
+    if (order->abilcmd_h<=0 || order->abilcmd_h>=sc2_gabilcmd_n || order->flags || order->target_type==0) return jass_pushboolean(j,false);
+    cstring_t ability=sc2_gabilcmds[order->abilcmd_h].ability;
+    bool supported=!strcmp(ability,"move") || !strcmp(ability,"SpecOpsDropshipTransport");
+    if (!supported) return jass_pushboolean(j,false);
+    if (order->target_type==2 && !sc2_unit_handle_live(order->unit_h)) return jass_pushboolean(j,false);
+    if (order->target_type==1 && (order->pt_h<=0 || order->pt_h>=sc2_gpoint_n)) return jass_pushboolean(j,false);
+    return jass_pushboolean(j,true);
+}
+typedef struct { int32_t unit; bool idle; } sc2IdleWait_t;
+typedef struct { int32_t group; int32_t wanted; bool idle; } sc2GroupIdleWait_t;
+static bool sc2_unit_idle_wait(jass_t *vm, void *data) {
+    sc2IdleWait_t *w=data;
+    return !sc2_unit_handle_live(w->unit) || sc2_group_is_idle(w->unit)==w->idle;
+}
+static bool sc2_group_idle_wait(jass_t *vm, void *data) {
+    sc2GroupIdleWait_t *w=data; sc2GGroup_t *g;
+    if (w->group & CARGO_GROUP_FLAG) {
+        static sc2GGroup_t cargo;
+        int32_t u=w->group & ~CARGO_GROUP_FLAG;
+        if (u<=0 || u>(int32_t)sc2_gunit_n) return true;
+        cargo=(sc2GGroup_t){sc2_gcargo[u-1],sc2_gcargo_n[u-1],-1}; g=&cargo;
+    } else g=w->group>0 && w->group<sc2_unit_group_n ? &sc2_unit_groups[w->group] : NULL;
+    if (!g) return true;
+    int32_t n=0; for (int i=0;i<g->count;i++) if (sc2_group_is_idle(g->items[i])==w->idle) n++;
+    return n>=(w->wanted<g->count ? w->wanted : g->count);
+}
+static uint32_t sc2_UnitWaitUntilIdle(jass_t *j) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit"); bool wanted=jass_checkboolean(j,2);
+    if (!jass_isrunning(j)) { jass_rterror(j,"UnitWaitUntilIdle requires a running Galaxy coroutine"); return 0; }
+    if (!sc2_unit_handle_live(h) || sc2_group_is_idle(h)==wanted) return 0;
+    sc2IdleWait_t *wait=malloc(sizeof(*wait)); wait->unit=h; wait->idle=wanted;
+    jass_waituntil(j,sc2_unit_idle_wait,wait,free);
+    return 0;
+}
 
 static uint32_t sc2_UnitSetAIOption(jass_t *j) {
     sc2UnitState_t *u=sc2_unit_data(j,sc2_ent_from_handle(j,1)); int option=sc2_checked_index(j,2,32);
@@ -512,20 +629,25 @@ static uint32_t sc2_UnitTestPlane(jass_t *j) {
     bool flying=ent && sc2_galaxy_unit_is_flying && sc2_galaxy_unit_is_flying(ent);
     return jass_pushboolean(j,ent && (plane==1)==flying);
 }
-static uint32_t sc2_UnitGroupWaitUntilIdle(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UnitInventoryGroup(jass_t *j)        { return jass_pushnullhandle(j, "unitgroup"); }
 static uint32_t sc2_UnitTechTreeBehaviorCount(jass_t *j) { return jass_pushinteger(j, 0); }
 static uint32_t sc2_UnitTechTreeUnitCount(jass_t *j)     { return jass_pushinteger(j, 0); }
 static uint32_t sc2_UnitTechTreeUpgradeCount(jass_t *j)  { return jass_pushinteger(j, 0); }
+static uint32_t sc2_UnitGetTag(jass_t *j) {
+    int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit");
+    if (h<=0 || h>(int32_t)sc2_gunit_n || !sc2_unit_handle_live(h)) { jass_rterror(j,"UnitGetTag received an unknown or removed unit handle"); return jass_pushinteger(j,0); }
+    return jass_pushinteger(j,h);
+}
 
-static uint32_t sc2_UnitGroupIdle(jass_t *j)             { return jass_pushboolean(j, false); }
-static uint32_t sc2_UnitGroupAlliance(jass_t *j)         { return jass_pushnullhandle(j, "unitgroup"); }
-static uint32_t sc2_UnitGroupFilterAlliance(jass_t *j)   { return jass_pushnullhandle(j, "unitgroup"); }
-static uint32_t sc2_UnitGroupFilterPlane(jass_t *j)      { return jass_pushnullhandle(j, "unitgroup"); }
-static uint32_t sc2_UnitGroupFilterThreat(jass_t *j)     { return jass_pushnullhandle(j, "unitgroup"); }
-static uint32_t sc2_UnitGroupFromId(jass_t *j)           { return jass_pushnullhandle(j, "unitgroup"); }
-static uint32_t sc2_UnitGroupTestPlane(jass_t *j)        { return jass_pushboolean(j, false); }
-static uint32_t sc2_UnitFilterStr(jass_t *j)             { return jass_pushnullhandle(j, "unitfilter"); }
+static uint32_t sc2_UnitGroupWaitUntilIdle(jass_t *j);
+static uint32_t sc2_UnitGroupIdle(jass_t *j);
+static uint32_t sc2_UnitGroupAlliance(jass_t *j);
+static uint32_t sc2_UnitGroupFilterAlliance(jass_t *j);
+static uint32_t sc2_UnitGroupFilterPlane(jass_t *j);
+static bool sc2_group_owner_alliance(int owner,int player,int alliance);
+static uint32_t sc2_UnitGroupFilterThreat(jass_t *j);
+static uint32_t sc2_UnitGroupTestPlane(jass_t *j);
+static uint32_t sc2_UnitFilterStr(jass_t *j);
 
 /* Unit queries must return live registry members; an empty placeholder causes
  * campaign defeat conditions to fire even while Raynor and Marines survive. */
@@ -551,11 +673,13 @@ static bool sc2_filter_match(jass_t *j,int32_t h,int player,sc2UnitFilter_t cons
     if (!u) return false;
     /* Visibility/cloak/construction require systems not yet implemented.
      * Reject such queries explicitly instead of falsely satisfying conditions. */
-    uint64_t supported=((1ull<<(SC2_TARGET_HEROIC+1))-1) |
+    uint64_t supported=u->target_flags | ((1ull<<(SC2_TARGET_HEROIC+1))-1) |
                        (((1ull<<(SC2_TARGET_PREVENT_REVEAL-SC2_TARGET_WORKER+1))-1)<<SC2_TARGET_WORKER) |
+                       (1ull<<SC2_TARGET_BURIED) | (1ull<<SC2_TARGET_CLOAKED) |
                        (1ull<<SC2_TARGET_DEAD) | (1ull<<SC2_TARGET_HIDDEN) |
                        (1ull<<SC2_TARGET_INVULNERABLE) | (1ull<<SC2_TARGET_HAS_ENERGY) |
-                       (1ull<<SC2_TARGET_HAS_SHIELDS);
+                       (1ull<<SC2_TARGET_HAS_SHIELDS) | (1ull<<SC2_TARGET_STUNNED) |
+                       (1ull<<SC2_TARGET_DAZED) | (1ull<<SC2_TARGET_PASSIVE) | (1ull<<SC2_TARGET_BENIGN);
     if ((filter->required|filter->excluded)&~supported) { jass_rterror(j,"Unsupported Galaxy unit filter bits"); return false; }
     uint64_t flags=u->target_flags;
     int owner=sc2_galaxy_unit_owner ? sc2_galaxy_unit_owner(sc2_gunits[h-1]) : -1;
@@ -569,10 +693,159 @@ static bool sc2_filter_match(jass_t *j,int32_t h,int player,sc2UnitFilter_t cons
     if (u->vitals[2].max_value>0) flags|=1ull<<SC2_TARGET_CAN_HAVE_SHIELDS;
     if (!SC2_UnitAlive(u)) flags|=1ull<<SC2_TARGET_DEAD;
     if (SC2_UnitHidden(u)) flags|=1ull<<SC2_TARGET_HIDDEN;
+    if (SC2_UnitIsBurrowed(u)) flags|=1ull<<SC2_TARGET_BURIED;
     if (u->states&(1u<<SC2_UNIT_INVULNERABLE)) flags|=1ull<<SC2_TARGET_INVULNERABLE;
+    if (u->states&(1ull<<31)) flags|=1ull<<SC2_TARGET_STUNNED;
+    if (u->states&(1ull<<35)) flags|=1ull<<SC2_TARGET_DAZED;
+    if (sc2_gtransport[h-1]) flags|=1ull<<SC2_TARGET_UNCOMMANDABLE;
+    if (sc2_galaxy_unit_filter_flags) flags|=sc2_galaxy_unit_filter_flags(sc2_gunits[h-1]);
     if (u->vitals[1].value>0) flags|=1ull<<SC2_TARGET_HAS_ENERGY;
     if (u->vitals[2].value>0) flags|=1ull<<SC2_TARGET_HAS_SHIELDS;
     return (flags & filter->required)==filter->required && !(flags & filter->excluded);
+}
+
+static int sc2_filter_name(cstring_t name) {
+    static char const *const names[62]={
+        "Self","Player","Ally","Neutral","Enemy","Air","Ground","Light","Armored","Biological","Robotic","Mechanical","Psionic","Massive","Structure","Hover","Heroic","User1","Worker","RawResource","HarvestableResource","Missile","Destructible","Item","Uncommandable","CanHaveEnergy","CanHaveShields","PreventDefeat","PreventReveal","Buried","Cloaked","Visible","Stasis","UnderConstruction","Dead","Revivable","Hidden","Hallucination","Invulnerable","HasEnergy","HasShields","Benign","Passive","Detector","Radar","Stunned","Summoned","Unstoppable","Outer","Resistant","Silenced","Dazed","MapBoss","Decaying","Raisable","HeroUnit","NonBuildingUnit","GroundUnit","AirUnit","Powerup","PowerupOrItem","NeutralHostile"};
+    if (!name) return -1;
+    if (!strcasecmp(name,"Cloak")) return SC2_TARGET_CLOAKED;
+    if (!strcasecmp(name,"Construction")) return SC2_TARGET_UNDER_CONSTRUCTION;
+    for (int i=0;i<62;i++) if (!strcasecmp(name,names[i])) return i;
+    return -1;
+}
+static uint32_t sc2_UnitFilterStr(jass_t *j) {
+    cstring_t text=jass_checkstring(j,1);
+    if (!text) return jass_pushnullhandle(j,"unitfilter");
+    sc2UnitFilter_t filter={0}; bool excluded=false; char token[96]; size_t used=0;
+    for (size_t i=0;;i++) {
+        char ch=text[i];
+        if (ch==';' || ch==',' || ch=='\0') {
+            token[used]='\0';
+            char *start=token; while (*start==' '||*start=='\t') start++;
+            size_t len=strlen(start); while (len && (start[len-1]==' '||start[len-1]=='\t')) start[--len]='\0';
+            if (*start && strcmp(start,"-")) {
+                int bit=sc2_filter_name(start);
+                if (bit<0) { jass_rterror(j,"Unknown ETargetFilter name in UnitFilterStr"); return jass_pushnullhandle(j,"unitfilter"); }
+                if (excluded) filter.excluded|=1ull<<bit; else filter.required|=1ull<<bit;
+            }
+            used=0;
+            if (ch==';') excluded=true;
+            if (ch=='\0') break;
+        } else if (used+1<sizeof(token)) token[used++]=ch;
+        else { jass_rterror(j,"UnitFilterStr token exceeds 95 bytes"); return jass_pushnullhandle(j,"unitfilter"); }
+    }
+    if (sc2_filter_n==sizeof(sc2_filters)/sizeof(sc2_filters[0])) { jass_rterror(j,"Galaxy unit filter table full"); return jass_pushnullhandle(j,"unitfilter"); }
+    uint32_t h=sc2_filter_n++; sc2_filters[h]=filter;
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitfilter");
+}
+
+static bool sc2_group_is_idle(int32_t h) {
+    if (!sc2_unit_handle_live(h)) return true;
+    void *ent=sc2_gunits[h-1];
+    return sc2_uorder_n[h-1]==0 && (!sc2_galaxy_unit_is_moving || !sc2_galaxy_unit_is_moving(ent));
+}
+static bool sc2_group_owner_alliance(int owner,int player,int alliance) {
+    if (alliance<0 || alliance>4 || player<0 || player>=32 || owner<0 || owner>=32) return false;
+    bool self=owner==player, neutral=owner==0;
+    bool ally=self || (sc2_players[player].alliances[owner]&1u);
+    bool enemy=!self && !neutral && !ally;
+    switch (alliance) {
+    case 0: return true;
+    case 1: return ally;
+    case 2: return enemy;
+    case 3: return ally && !self;
+    case 4: return !self;
+    default: return false;
+    }
+}
+static bool sc2_group_weapon_threat(int32_t attacker,int32_t victim) {
+    return sc2_unit_handle_live(attacker) && sc2_unit_handle_live(victim) &&
+        sc2_galaxy_unit_threatens && sc2_galaxy_unit_threatens(sc2_gunits[attacker-1],sc2_gunits[victim-1],NULL);
+}
+static uint32_t sc2_UnitGroupAlliance(jass_t *j) {
+    int player=sc2_player_index(j,1), alliance=jass_checkinteger(j,2), region_h=(int32_t)(uintptr_t)jass_checkhandle(j,3,"region");
+    sc2UnitFilter_t *filter=sc2_unit_filter(j,4); int max=jass_checkinteger(j,5);
+    int32_t group=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!group) return jass_pushnullhandle(j,"unitgroup");
+    if (alliance<0 || alliance>4) { jass_rterror(j,"UnitGroupAlliance alliance outside [0,4]"); return jass_pushnullhandle(j,"unitgroup"); }
+    if (region_h<0 || region_h>=sc2_region_n) { jass_rterror(j,"UnitGroupAlliance invalid region"); return jass_pushnullhandle(j,"unitgroup"); }
+    for (int32_t unit=1;unit<=(int32_t)sc2_gunit_n && (max<=0 || sc2_unit_groups[group].count<max);unit++) {
+        if (!sc2_unit_handle_live(unit)) continue;
+        int owner=sc2_galaxy_unit_owner ? sc2_galaxy_unit_owner(sc2_gunits[unit-1]) : -1;
+        sc2GPoint_t p;
+        if (owner<0 || !sc2_group_owner_alliance(owner,player,alliance) || !sc2_filter_match(j,unit,player,filter)) continue;
+        if (region_h && (!sc2_unit_location_handle(unit,&p) || !sc2_region_has_point(&sc2_regions[region_h],p))) continue;
+        sc2_group_append(j,&sc2_unit_groups[group],unit);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)group,"unitgroup");
+}
+static uint32_t sc2_UnitGroupFilterAlliance(jass_t *j) {
+    sc2GGroup_t *source=sc2_unit_group(j); int player=sc2_player_index(j,2), alliance=jass_checkinteger(j,3), max=jass_checkinteger(j,4);
+    int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
+    if (alliance<0 || alliance>4) { jass_rterror(j,"UnitGroupFilterAlliance alliance outside [0,4]"); return jass_pushnullhandle(j,"unitgroup"); }
+    if (source) for (int i=0;i<source->count && (max<=0 || sc2_unit_groups[h].count<max);i++) {
+        int32_t u=source->items[i]; int owner=sc2_unit_handle_live(u)&&sc2_galaxy_unit_owner?sc2_galaxy_unit_owner(sc2_gunits[u-1]):-1;
+        if (owner>=0 && sc2_group_owner_alliance(owner,player,alliance)) sc2_group_append(j,&sc2_unit_groups[h],u);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitgroup");
+}
+static uint32_t sc2_UnitGroupFilterPlane(jass_t *j) {
+    sc2GGroup_t *source=sc2_unit_group(j); int plane=sc2_checked_index(j,2,2),max=jass_checkinteger(j,3);
+    int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
+    if (source) for (int i=0;i<source->count && (max<=0 || sc2_unit_groups[h].count<max);i++) {
+        int32_t unit=source->items[i]; bool flying=sc2_unit_handle_live(unit)&&sc2_galaxy_unit_is_flying&&sc2_galaxy_unit_is_flying(sc2_gunits[unit-1]);
+        if (sc2_unit_handle_live(unit) && (plane==1)==flying) sc2_group_append(j,&sc2_unit_groups[h],unit);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitgroup");
+}
+static uint32_t sc2_UnitGroupTestPlane(jass_t *j) {
+    sc2GGroup_t *group=sc2_unit_group(j); int plane=sc2_checked_index(j,2,2); bool found=false;
+    if (group) for (int i=0;i<group->count;i++) {
+        int32_t unit=group->items[i]; bool flying=sc2_unit_handle_live(unit)&&sc2_galaxy_unit_is_flying&&sc2_galaxy_unit_is_flying(sc2_gunits[unit-1]);
+        if (sc2_unit_handle_live(unit) && (plane==1)==flying) { found=true; break; }
+    }
+    return jass_pushboolean(j,found);
+}
+static uint32_t sc2_UnitGroupFilterThreat(jass_t *j) {
+    sc2GGroup_t *group=sc2_unit_group(j); int32_t victim=(int32_t)(uintptr_t)jass_checkhandle(j,2,"unit");
+    cstring_t alternate=jass_checkstring(j,3); int max=jass_checkinteger(j,4);
+    int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
+    if (group) for (int i=0;i<group->count && (max<=0 || sc2_unit_groups[h].count<max);i++) {
+        int32_t candidate=group->items[i]; bool threatens=sc2_group_weapon_threat(candidate,victim);
+        if (!threatens && alternate && *alternate && sc2_unit_handle_live(candidate) && sc2_unit_handle_live(victim) && sc2_galaxy_unit_threatens)
+            threatens=sc2_galaxy_unit_threatens(sc2_gunits[candidate-1],sc2_gunits[victim-1],alternate);
+        if (threatens) sc2_group_append(j,&sc2_unit_groups[h],candidate);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitgroup");
+}
+static uint32_t sc2_UnitGroupIdle(jass_t *j) {
+    int player=sc2_player_index(j,1); bool workers=jass_checkboolean(j,2);
+    int32_t h=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!h) return jass_pushnullhandle(j,"unitgroup");
+    for (int32_t unit=1;unit<=(int32_t)sc2_gunit_n;unit++) {
+        if (!sc2_unit_handle_live(unit) || !sc2_group_is_idle(unit)) continue;
+        int owner=sc2_galaxy_unit_owner?sc2_galaxy_unit_owner(sc2_gunits[unit-1]):-1;
+        sc2UnitState_t *state=sc2_unit_data(j,sc2_gunits[unit-1]);
+        if (owner==player && (!workers || (state && (state->target_flags&(1ull<<SC2_TARGET_WORKER))))) sc2_group_append(j,&sc2_unit_groups[h],unit);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)h,"unitgroup");
+}
+static uint32_t sc2_UnitGroupWaitUntilIdle(jass_t *j) {
+    sc2GGroup_t *group=sc2_unit_group(j); int32_t wanted=jass_checkinteger(j,2); bool idle=jass_checkboolean(j,3);
+    if (!group) { jass_rterror(j,"UnitGroupWaitUntilIdle received an invalid group"); return 0; }
+    int32_t gh=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unitgroup");
+    if (wanted<=0) wanted=group->count;
+    if (!wanted) return 0;
+    int32_t count=0;
+    for (int i=0;i<group->count;i++) if (sc2_group_is_idle(group->items[i])==idle) count++;
+    if (count<wanted) {
+        sc2GroupIdleWait_t *wait=malloc(sizeof(*wait)); wait->group=gh; wait->wanted=wanted; wait->idle=idle;
+        jass_waituntil(j,sc2_group_idle_wait,wait,free);
+    }
+    return 0;
 }
 static uint32_t sc2_UnitFilterMatch(jass_t *j) {
     int32_t h=(int32_t)(uintptr_t)jass_checkhandle(j,1,"unit");
@@ -584,6 +857,10 @@ static uint32_t sc2_UnitFilterSetState(jass_t *j) {
     if (state==1) f->required|=1ull<<bit;
     if (state==2) f->excluded|=1ull<<bit;
     return 0;
+}
+static uint32_t sc2_UnitFilterGetState(jass_t *j) {
+    sc2UnitFilter_t *f=sc2_unit_filter(j,1); int bit=sc2_checked_index(j,2,64);
+    return jass_pushinteger(j,(f->required&(1ull<<bit)) ? 1 : (f->excluded&(1ull<<bit)) ? 2 : 0);
 }
 static uint32_t sc2_query_units(jass_t *j,bool from_group) {
     cstring_t type=jass_checkstring(j,1); int player=jass_checkinteger(j,2);
@@ -608,6 +885,49 @@ static uint32_t sc2_query_units(jass_t *j,bool from_group) {
 }
 static uint32_t sc2_UnitGroup(jass_t *j) { return sc2_query_units(j,false); }
 static uint32_t sc2_UnitGroupFilter(jass_t *j) { return sc2_query_units(j,true); }
+static uint32_t sc2_UnitGroupSearch(jass_t *j) {
+    cstring_t type=jass_checkstring(j,1); int player=jass_checkinteger(j,2);
+    sc2GPoint_t center=*sc2_point(j,3); float radius=jass_checknumber(j,4); sc2UnitFilter_t *filter=sc2_unit_filter(j,5);
+    int max=jass_checkinteger(j,6); int32_t result=sc2_group_new(j,sc2_unit_groups,&sc2_unit_group_n,NULL);
+    if (!result) return jass_pushnullhandle(j,"unitgroup");
+    if (radius<0) { jass_rterror(j,"UnitGroupSearch radius must be nonnegative"); return jass_pushnullhandle(j,"unitgroup"); }
+    float r2=radius*radius;
+    for (int32_t h=1;h<=(int32_t)sc2_gunit_n && (max<=0 || sc2_unit_groups[result].count<max);h++) {
+        if (!sc2_unit_handle_live(h)) continue;
+        sc2UnitState_t *u=sc2_galaxy_unit_state?sc2_galaxy_unit_state(sc2_gunits[h-1]):NULL; sc2GPoint_t p;
+        if (!u || (type && *type && strcmp(type,u->type)) || (player!=-1 && (!sc2_galaxy_unit_owner || sc2_galaxy_unit_owner(sc2_gunits[h-1])!=player)) || !sc2_unit_location_handle(h,&p)) continue;
+        float dx=p.x-center.x,dy=p.y-center.y;
+        if (dx*dx+dy*dy<=r2 && sc2_filter_match(j,h,player,filter)) sc2_group_append(j,&sc2_unit_groups[result],h);
+    }
+    return jass_pushlighthandle(j,(handle_t)(uintptr_t)result,"unitgroup");
+}
+static uint32_t sc2_UnitCount(jass_t *j) {
+    cstring_t type=jass_checkstring(j,1); int player=jass_checkinteger(j,2);
+    int32_t source=(int32_t)(uintptr_t)jass_checkhandle(j,3,"region"); sc2UnitFilter_t *filter=sc2_unit_filter(j,4); int max=jass_checkinteger(j,5), count=0;
+    sc2Region_t *region=source?sc2_region(j,3):NULL;
+    if (source && !region) return jass_pushinteger(j,0);
+    for (int32_t h=1;h<=(int32_t)sc2_gunit_n && (max<=0 || count<max);h++) {
+        if (!sc2_unit_handle_live(h)) continue;
+        sc2UnitState_t *u=sc2_galaxy_unit_state?sc2_galaxy_unit_state(sc2_gunits[h-1]):NULL; sc2GPoint_t p;
+        if (!u || (type&&*type&&strcmp(type,u->type)) || (player!=-1&&(!sc2_galaxy_unit_owner||sc2_galaxy_unit_owner(sc2_gunits[h-1])!=player)) || (source&&(!sc2_unit_location_handle(h,&p)||!sc2_region_has_point(region,p)))) continue;
+        count+=sc2_filter_match(j,h,player,filter);
+    }
+    return jass_pushinteger(j,count);
+}
+static uint32_t sc2_UnitCountAlliance(jass_t *j) {
+    int player=sc2_player_index(j,1), alliance=jass_checkinteger(j,2), region_h=(int32_t)(uintptr_t)jass_checkhandle(j,3,"region");
+    sc2UnitFilter_t *filter=sc2_unit_filter(j,4); int max=jass_checkinteger(j,5),count=0;
+    sc2Region_t *region=region_h?sc2_region(j,3):NULL;
+    if (alliance<0||alliance>4||(region_h&&!region)) return jass_pushinteger(j,0);
+    for (int32_t h=1;h<=(int32_t)sc2_gunit_n && (max<=0||count<max);h++) {
+        if (!sc2_unit_handle_live(h)) continue;
+        int owner=sc2_galaxy_unit_owner?sc2_galaxy_unit_owner(sc2_gunits[h-1]):-1; sc2GPoint_t p;
+        if (owner<0||!sc2_group_owner_alliance(owner,player,alliance)||!sc2_filter_match(j,h,player,filter)) continue;
+        if (region_h&&(!sc2_unit_location_handle(h,&p)||!sc2_region_has_point(region,p))) continue;
+        count++;
+    }
+    return jass_pushinteger(j,count);
+}
 
 /* UnitType */
 static uint32_t sc2_UnitTypeFromString(jass_t *j)          { return jass_pushstring(j, ""); }
@@ -615,8 +935,8 @@ static uint32_t sc2_UnitTypeGetCost(jass_t *j)             { return jass_pushint
 static uint32_t sc2_UnitTypeGetName(jass_t *j)             { return jass_pushstring(j, ""); }
 static uint32_t sc2_UnitTypeGetProperty(jass_t *j)         { return jass_pushinteger(j, 0); }
 static uint32_t sc2_UnitTypeIsAffectedByUpgrade(jass_t *j) { return jass_pushboolean(j, false); }
-static uint32_t sc2_UnitTypeTestAttribute(jass_t *j)       { return jass_pushboolean(j, false); }
-static uint32_t sc2_UnitTypeTestFlag(jass_t *j)            { return jass_pushboolean(j, false); }
+static uint32_t sc2_UnitTypeTestAttribute(jass_t *j) { cstring_t type=jass_checkstring(j,1); int index=jass_checkinteger(j,2); return jass_pushboolean(j,sc2_galaxy_unit_test_attribute && sc2_galaxy_unit_test_attribute(type,index)); }
+static uint32_t sc2_UnitTypeTestFlag(jass_t *j) { cstring_t type=jass_checkstring(j,1); int index=jass_checkinteger(j,2); return jass_pushboolean(j,sc2_galaxy_unit_test_flag && sc2_galaxy_unit_test_flag(type,index)); }
 static uint32_t sc2_UnitTypeAnimationLoad(jass_t *j)       { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UnitTypeAnimationUnload(jass_t *j)     { (void)j; return jass_pushnull(j); }
 

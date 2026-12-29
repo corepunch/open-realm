@@ -167,7 +167,11 @@ typedef struct {
     sc2CombatEffect_t const *effects; /* cache-owned; valid until SC2_MapLoad */
     uint32_t effect_count;
     bool weapon_context_used;
+    char failed_effect[64], failed_validator[64];
 } sc2WeaponCombatView_t;
+typedef struct {
+    char effect_id[64], validator_id[64];
+} sc2CombatGraphDiagnostic_t;
 
 typedef struct {
     char ability[64], ammo_unit[64];

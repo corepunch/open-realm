@@ -96,6 +96,9 @@ void   jass_free(handle_t ptr);
 /* Return the root VM state (coroutine states share globals with the root). */
 jass_t *jass_getroot(jass_t *j);
 bool jass_isrunning(jass_t *j);
+/* Host-owned data attached to the active execution thread. */
+void *jass_threaddata(jass_t *j, void *data, void (*destroy)(void *));
+void *jass_vmdata(jass_t *j, void *data, void (*destroy)(void *));
 void jass_haltevents(jass_t *j);
 
 /* Runtime error boundary */
@@ -117,6 +120,7 @@ handle_t jass_checkhandle(jass_t *j, int index, cstring_t type);
 /* Hashtable entries borrow host-managed handles, but must participate in
  * the VM reference count for owned handles such as temporary locations. */
 handle_t jass_retainownedhandle(jass_t *j, int index);
+handle_t jass_retainownedref(handle_t reference);
 void jass_releaseownedhandle(handle_t ref, handle_t value);
 uint32_t jass_pushownedalias(jass_t *j, handle_t ref, handle_t value, cstring_t type);
 void jass_invalidateownedhandle(jass_t *j, int index, cstring_t type);
@@ -132,6 +136,7 @@ jasscoroutine_t *jass_startcoroutinebyname(jass_t *j, cstring_t name);
 jasscoroutine_t *jass_startcoroutinebynameforplayer(jass_t *j, cstring_t name, struct playerState_s *player);
 bool   jass_callcoroutinebyname(jass_t *j, cstring_t name);
 void   jass_sleep(jass_t *j, uint32_t msec);
+void   jass_waituntil(jass_t *j, bool (*predicate)(jass_t *, void *), void *data, void (*destroy)(void *));
 void   jass_settimercontext(handle_t timer);
 
 #endif

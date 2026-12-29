@@ -110,8 +110,6 @@ static uint32_t sc2_color(jass_t *j, uint32_t count) {
 }
 static uint32_t sc2_Color(jass_t *j) { return sc2_color(j, 3); }
 static uint32_t sc2_ColorWithAlpha(jass_t *j) { return sc2_color(j, 4); }
-static uint32_t sc2_GameTimeOfDayPause(jass_t *j) { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_GameTimeOfDaySet(jass_t *j)   { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_GameSetBackground(jass_t *j)  { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_GameSetLighting(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_DifficultyEnabled(jass_t *j)  { return jass_pushboolean(j, false); }
@@ -120,10 +118,10 @@ static uint32_t sc2_DifficultyNameCampaign(jass_t *j) { return jass_pushstring(j
 static uint32_t sc2_AITimePause(jass_t *j) {
     sc2_ai_paused = jass_checkboolean(j, 1); return 0;
 }
+static uint32_t sc2_AITimeIsPaused(jass_t *j) { return jass_pushboolean(j, sc2_ai_paused); }
+static uint32_t sc2_AIGetTime(jass_t *j) { return jass_pushnumber(j, (float)sc2_clock_ms[2] / 1000.0f); }
 static uint32_t sc2_AIDisableAllScouting(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_CampaignMode(jass_t *j)                  { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_DataTableSetString(jass_t *j)            { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_DataTableValueExists(jass_t *j)          { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_FixedToInt(jass_t *j)  { return jass_pushinteger(j, (int32_t)jass_checknumber(j, 1)); }
 static uint32_t sc2_FixedToString(jass_t *j) {
     char buf[48];
@@ -146,9 +144,55 @@ static uint32_t sc2_FormatNumber(jass_t *j) {
     out[wr] = '\0';
     return jass_pushstring(j, out);
 }
-static uint32_t sc2_GameCheatAllow(jass_t *j)                { (void)j; return jass_pushnull(j); }
-/* No SC2 cheat codes or development mode exist here; CampaignLib uses this only to gate debug routes. */
-static uint32_t sc2_GameCheatsEnabled(jass_t *j)             { (void)jass_checkinteger(j, 1); return jass_pushboolean(j, false); }
+enum { SC2_GALAXY_CHEAT_LAST = 24, SC2_GALAXY_CHEAT_CATEGORY_PUBLIC = 0,
+       SC2_GALAXY_CHEAT_CATEGORY_DEVELOPMENT = 1 };
+static bool sc2_galaxy_cheat_allowed[SC2_GALAXY_CHEAT_LAST + 1];
+static bool (*sc2_galaxy_server_cheats_enabled)(void);
+void galaxy_set_server_cheat_query(bool (*query)(void)) {
+    sc2_galaxy_server_cheats_enabled = query;
+}
+
+static void sc2_galaxy_cheats_reset(void) {
+    memset(sc2_galaxy_cheat_allowed, 0, sizeof(sc2_galaxy_cheat_allowed));
+}
+static uint32_t sc2_GameCheatAllow(jass_t *j) {
+    int32_t cheat = jass_checkinteger(j, 1);
+    bool allow = jass_checkboolean(j, 2);
+    if (cheat == -1) {
+        for (int32_t i = 0; i <= SC2_GALAXY_CHEAT_LAST; i++) sc2_galaxy_cheat_allowed[i] = allow;
+        return 0;
+    }
+    if (cheat < 0 || cheat > SC2_GALAXY_CHEAT_LAST) {
+        jass_rterror(j, "GameCheatAllow: invalid cheat");
+        return 0;
+    }
+    sc2_galaxy_cheat_allowed[cheat] = allow;
+    return 0;
+}
+static uint32_t sc2_GameCheatIsAllowed(jass_t *j) {
+    int32_t cheat = jass_checkinteger(j, 1);
+    if (cheat == -1) {
+        for (int32_t i = 0; i <= SC2_GALAXY_CHEAT_LAST; i++)
+            if (sc2_galaxy_cheat_allowed[i]) return jass_pushboolean(j, true);
+        return jass_pushboolean(j, false);
+    }
+    if (cheat < 0 || cheat > SC2_GALAXY_CHEAT_LAST) {
+        jass_rterror(j, "GameCheatIsAllowed: invalid cheat");
+        return 0;
+    }
+    return jass_pushboolean(j, sc2_galaxy_cheat_allowed[cheat]);
+}
+static uint32_t sc2_GameCheatsEnabled(jass_t *j) {
+    int32_t category = jass_checkinteger(j, 1);
+    if (category != SC2_GALAXY_CHEAT_CATEGORY_PUBLIC &&
+        category != SC2_GALAXY_CHEAT_CATEGORY_DEVELOPMENT) {
+        jass_rterror(j, "GameCheatsEnabled: invalid category");
+        return 0;
+    }
+    bool enabled = category == SC2_GALAXY_CHEAT_CATEGORY_DEVELOPMENT &&
+                   sc2_galaxy_server_cheats_enabled && sc2_galaxy_server_cheats_enabled();
+    return jass_pushboolean(j, enabled);
+}
 static uint32_t sc2_GameGetSpeedValue(jass_t *j)             { (void)j; return jass_pushnumber(j, 1.0f); }
 static uint32_t sc2_GameIsDebugOptionSet(jass_t *j)          { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GameIsTestMap(jass_t *j)                 { (void)j; return jass_pushboolean(j, false); }

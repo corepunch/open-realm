@@ -134,6 +134,8 @@ jassContext_t const *jass_getcontext(jass_t *j);
 bool jass_calltriggerevent(jass_t *j, trigger_t *trigger, gameEvent_t const *event);
 jass_t *jass_getroot(jass_t *j);
 bool jass_isrunning(jass_t *j);
+void *jass_threaddata(jass_t *j, void *data, void (*destroy)(void *));
+void *jass_vmdata(jass_t *j, void *data, void (*destroy)(void *));
 /* Enumerate values without interpreting or dereferencing native light handles. */
 typedef void (*jassValueVisitor_t)(handle_t value, void *data);
 void jass_visit_values(jass_t *j, jassValueVisitor_t visit, void *data);

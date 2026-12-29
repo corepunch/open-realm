@@ -27,6 +27,8 @@ bool SC2_TechTreeAbilityIsAllowed(uint32_t player, cstring_t ability, int32_t co
 bool SC2_TechTreeSetRestrictionsEnabled(uint32_t player, bool enabled);
 bool SC2_TechTreeRestrictionsEnabled(uint32_t player);
 bool SC2_TechTreeUpgradeAddLevel(uint32_t player, cstring_t upgrade_id, int32_t levels);
+/* Galaxy campaign grants saturate at the authored maximum; research remains strict. */
+bool SC2_TechTreeUpgradeGrantLevels(uint32_t player, cstring_t upgrade_id, int32_t levels);
 bool SC2_TechTreeUpgradeApplyLevel(uint32_t player, cstring_t upgrade_id, int32_t levels,
                                    uint32_t max_level);
 uint32_t SC2_TechTreeUpgradeCount(uint32_t player, cstring_t upgrade_id, int32_t count_type);

@@ -108,6 +108,11 @@ struct jass_coroutine {
     uint32_t wake_time;
     bool yielded;
     bool done;
+    void *host_data;
+    void (*host_data_destroy)(void *);
+    bool (*wait_predicate)(jass_t *, void *);
+    void *wait_data;
+    void (*wait_data_destroy)(void *);
     int32_t loop_a_index;
     bool loop_a_index_valid;
     /* Runtime error abort: set by jass_rterror(), caught in jass_resumecoroutine(). */
@@ -144,6 +149,10 @@ struct jass_s {
     jmp_buf sync_rterror_jmp;
     bool sync_rterror_jmp_set;
     uint32_t next_handle_id;
+    void *host_data;
+    void (*host_data_destroy)(void *);
+    void *thread_data;
+    void (*thread_data_destroy)(void *);
 };
 
 /* Primitive type table — indexed by JASSTYPEID. Defined in jdo.c. */

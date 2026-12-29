@@ -41,12 +41,128 @@ PRIORITY = {
              "mods/core.sc2mod"],
 }
 INCLUDE = re.compile(r'(?m)^\s*include\s+"([^"\n]+)"')
-NATIVE = re.compile(r'(?m)^\s*native\s+\w+\s+(\w+)\s*\(')
+# Keep the declaration text: ABI review needs return type and parameter order,
+# not only the native name.
+NATIVE = re.compile(r'(?m)^\s*native\s+(\w+)\s+(\w+)\s*\(([^)]*)\)\s*;')
+CONSTANT = re.compile(r'(?m)^\s*const\s+int\s+(c_(?:unitProp|unitState|heightMap|unitFlag|unitAttribute)\w*)\s*=\s*(-?\d+)\s*;')
 TRIGGER = re.compile(r'TriggerCreate\s*\(\s*"(\w+)"')
 
 
 class AuditInputError(Exception):
     """An input path is missing, empty, ambiguous, or unreadable."""
+
+
+def collect_native_signatures(files: list[pathlib.Path], galaxy_root: pathlib.Path,
+                              text_cache: dict[pathlib.Path, str]) -> dict[str, dict[str, Any]]:
+    signatures: dict[str, dict[str, Any]] = {}
+    for path in files:
+        relative = path.relative_to(galaxy_root).as_posix()
+        source = load_text(path, text_cache)
+        masked = ga.TOKEN.sub(lambda match: " " * len(match[0]), source)
+        for match in NATIVE.finditer(masked):
+            return_type, name, params = match.groups()
+            signature = {"return_type": return_type, "parameters": params.strip()}
+            normalized_params = re.sub(r"\s+", " ", params.strip())
+            normalized_params = re.sub(r"\b(\w+)\s+(\w+)(?=\s*(?:,|$))", r"\1", normalized_params)
+            normalized_params = re.sub(r"\s*,\s*", ",", normalized_params)
+            existing = signatures.get(name)
+            if existing is not None and existing["_normalized"] != (return_type, normalized_params):
+                raise AuditInputError(f"conflicting native declarations for {name}: {existing['declared_in']} and {relative}")
+            if existing is None:
+                signatures[name] = {**signature, "_normalized": (return_type, normalized_params), "declared_in": relative, "declaration_count": 1}
+            else:
+                existing["declaration_count"] += 1
+    return signatures
+
+
+def host_bindings(host_root: pathlib.Path) -> dict[str, dict[str, str]]:
+    found: dict[str, dict[str, str]] = {}
+    for path in sorted(host_root.glob('*.[ch]')):
+        text = ga.TOKEN.sub(lambda match: match[0] if match[0].startswith('"') else " " * len(match[0]), path.read_text(encoding='utf-8'))
+        for native, symbol in re.findall(r'\{\s*"(\w+)"\s*,\s*(\w+)\s*}', text):
+            relative = str(path.relative_to(host_root))
+            old = found.get(native)
+            if old:
+                raise AuditInputError(f"duplicate host declaration for {native}: {old['source_file']}:{old['symbol']} and {relative}:{symbol}")
+            found[native] = {"symbol": symbol, "source_file": relative}
+    return found
+
+
+def implementation_files(host_root: pathlib.Path, bindings: dict[str, dict[str, str]]) -> None:
+    sources = {p.name: code_only(p.read_text(encoding="utf-8")) for p in sorted(host_root.glob("*.[ch]"))}
+    definitions: dict[str, list[str]] = defaultdict(list)
+    for filename, source in sources.items():
+        for symbol in re.findall(r"\b(sc2_\w+)\s*\([^;{}]*\)\s*\{", source):
+            definitions[symbol].append(filename)
+    table_file = "galaxy_datatable.h"
+    if table_file in sources:
+        for name in re.findall(r"\bSC2_DT_(?:INT|BOOL|HANDLE|STRING)\s*\(\s*(\w+)", sources[table_file]):
+            definitions[f"sc2_DataTableGet{name}"].append(table_file)
+            definitions[f"sc2_DataTableSet{name}"].append(table_file)
+        for name in ("Fixed",):
+            definitions[f"sc2_DataTableGet{name}"].append(table_file)
+            definitions[f"sc2_DataTableSet{name}"].append(table_file)
+    for record in bindings.values():
+        symbol = record["symbol"]
+        candidates = sorted(set(definitions.get(symbol, [])))
+        record["implementation_file"] = candidates[0] if len(candidates) == 1 else None
+
+
+def engine_field_model(files: list[pathlib.Path], galaxy_root: pathlib.Path,
+                       text_cache: dict[pathlib.Path, str],
+                       signatures: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    signatures = signatures if signatures is not None else collect_native_signatures(files, galaxy_root, text_cache)
+    values: dict[str, dict[str, dict[str, Any]]] = {"unit_property": {}, "unit_state": {}, "height_map_selector": {}, "unit_flag": {}, "unit_attribute": {}}
+    for path in files:
+        source = load_text(path, text_cache)
+        masked = ga.TOKEN.sub(lambda token: " " * len(token[0]), source)
+        for match in CONSTANT.finditer(masked):
+            name, value = match.groups()
+            domain = ("unit_property" if name.startswith("c_unitProp") else
+                      "unit_state" if name.startswith("c_unitState") else
+                      "height_map_selector" if name.startswith("c_heightMap") else
+                      "unit_flag" if name.startswith("c_unitFlag") else "unit_attribute")
+            line_end = source.find("\n", match.end())
+            tail = source[match.end():line_end if line_end >= 0 else len(source)]
+            read_only = bool(re.search(r"//\s*Read-only\b", tail, re.IGNORECASE))
+            record = {"value": int(value), "read_only": read_only, "comment": tail.strip().removeprefix("//").strip() if tail.strip().startswith("//") else ""}
+            old = values[domain].get(name)
+            if old is not None and old != record:
+                raise AuditInputError(f"conflicting selector declarations for {name}")
+            values[domain][name] = record
+    methods = {
+        "unit_property": sorted(name for name in signatures if name.startswith("Unit") and
+                                 re.search(r"(?:Property|Life|Energy|Shield|Vitality|Supply|Kill|Height|Movement|Turn|Resource|XP|Level|Bounty|Armor)", name)),
+        "unit_state": sorted(name for name in signatures if name.startswith("Unit") and
+                             re.search(r"(?:State|Alive|Valid|Dead|Selectable|Targetable|Idle|Paused|Hidden|Cloak|Stasis|Transport|Suppressed)", name)),
+        "height_map_selector": sorted(name for name in signatures if re.search(r"(?:Height|Terrain|Cliff|Ramp)", name)),
+        "unit_flag": sorted(name for name in signatures if re.search(r"(?:UnitTypeTestFlag|UnitTypeSetFlag|UnitTypeClearFlag)", name)),
+        "unit_attribute": sorted(name for name in signatures if re.search(r"(?:UnitTypeTestAttribute|UnitWeaponDamage)", name)),
+        "game_clock": sorted(name for name in signatures if re.search(r"(?:Time|Clock|DayNight|Elapsed|GameLoop|Frame)", name)),
+        "weather_environment": sorted(name for name in signatures if re.search(r"(?:Weather|Environment|Fog|Wind|Lighting|Sky|Atmosphere)", name)),
+        "data_table": sorted(name for name in signatures if name.startswith("DataTable")),
+        "bitmask_and_flags": sorted(name for name in signatures if re.search(r"(?:Flag|Mask|State|Property|Option|Filter)", name)),
+    }
+    by_domain: dict[str, dict[str, Any]] = {}
+    for domain, constants in values.items():
+        prefix = {"unit_property": "c_unitProp", "unit_state": "c_unitState", "height_map_selector": "c_heightMap", "unit_flag": "c_unitFlag", "unit_attribute": "c_unitAttribute"}[domain]
+        selectors = [{"selector": selector, "value": item["value"], "field": selector[len(prefix):],
+                      "read_only": item["read_only"], "comment": item["comment"]}
+                     for selector, item in sorted(constants.items(), key=lambda item: (item[1]["value"], item[0]))]
+        by_domain[domain] = {"selectors": selectors, "api_methods": methods[domain]}
+    for domain in ("game_clock", "weather_environment", "data_table", "bitmask_and_flags"):
+        by_domain[domain] = {"selectors": [], "api_methods": methods[domain]}
+    property_getters = sorted(name for name in methods["unit_property"] if re.search(r"(?:Get|Is)", name))
+    property_setters = sorted(name for name in methods["unit_property"] if re.search(r"Set", name))
+    by_domain["unit_property"]["getter_candidates"] = property_getters
+    by_domain["unit_property"]["setter_candidates"] = property_setters
+    getters = {re.sub(r"(?:Get|Is)", "", name, count=1) for name in property_getters}
+    setters = {re.sub(r"Set", "", name, count=1) for name in property_setters}
+    by_domain["unit_property"]["paired_suffixes"] = sorted(getters & setters)
+    return {"source": "retail declarations and selector names; API families are inferred lexically and do not establish runtime semantics",
+            "domains": by_domain,
+            "ambiguities": ["Selectors describe native API domains; they do not prove corresponding host storage fields.",
+                            "height-map selector names are retained as selectors and are not represented as unit fields."]}
 
 
 def profile_for(relative: pathlib.Path) -> str:
@@ -259,7 +375,9 @@ def build_report(maps_root: pathlib.Path, galaxy_root: pathlib.Path) -> dict[str
     declarations_by_path: dict[str, set[str]] = {}
     text_cache: dict[pathlib.Path, str] = {}
     for path in all_files:
-        names = set(NATIVE.findall(load_text(path, text_cache)))
+        source = load_text(path, text_cache)
+        masked = ga.TOKEN.sub(lambda match: " " * len(match[0]), source)
+        names = {match[2] for match in NATIVE.finditer(masked)}
         declarations_by_path[path.relative_to(galaxy_root).as_posix().casefold()] = names
         native_declarations.update(names)
     core_path = "mods/core.sc2mod/base.sc2data/triggerlibs/natives.galaxy"
@@ -269,14 +387,22 @@ def build_report(maps_root: pathlib.Path, galaxy_root: pathlib.Path) -> dict[str
     core_declarations = declarations_by_path[core_path]
     other_declarations = set().union(*(names for path, names in declarations_by_path.items()
                                         if path != core_path))
-    registry = ga.registry()
     placeholder_symbols = ga.placeholders()
+    host_root = ga.HOST
+    signatures = collect_native_signatures(all_files, galaxy_root, text_cache)
+    bindings = host_bindings(host_root)
+    implementation_files(host_root, bindings)
+    registry = {name: binding["symbol"] for name, binding in bindings.items()}
     reports = [audit_map(script, maps_root, galaxy_root, all_files, by_relative,
                          by_name, by_trigger, registry, placeholder_symbols,
                          native_declarations, text_cache) for script in scripts]
     overlap = sorted(core_declarations & other_declarations)
     host_core = core_declarations & registry.keys()
     host_all = native_declarations & registry.keys()
+    field_model = engine_field_model(all_files, galaxy_root, text_cache, signatures)
+    reachable_union = set().union(*(set(item.get("reachable_declared_natives", [])) for item in reports))
+    for domain in field_model["domains"].values():
+        domain["reachable_method_count"] = len(set(domain["api_methods"]) & reachable_union)
     return {
         "map_count": len(reports),
         "retail_galaxy_file_count": len(all_files),
@@ -297,6 +423,16 @@ def build_report(maps_root: pathlib.Path, galaxy_root: pathlib.Path) -> dict[str
             "unregistered_from_all_retail_galaxy_files": len(native_declarations - registry.keys()),
             "placeholder_candidates_from_all_retail_galaxy_files": sum(registry[name] in placeholder_symbols for name in host_all),
         },
+        "signature_inventory": {
+            name: {key: value for key, value in {**signature, "registration_status": ("placeholder_candidate" if name in bindings and registry[name] in placeholder_symbols
+                                                         else "registered" if name in bindings else "missing"),
+                   "registered_symbol": bindings.get(name, {}).get("symbol"),
+                   "host_registration_file": bindings.get(name, {}).get("source_file"),
+                   "host_source_file": bindings.get(name, {}).get("implementation_file"),
+                   "placeholder_candidate": bool(registry.get(name) in placeholder_symbols)}.items() if key != "_normalized"}
+            for name, signature in sorted(signatures.items())
+        },
+        "engine_field_model": field_model,
         "reports": reports,
     }
 

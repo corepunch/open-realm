@@ -15,6 +15,8 @@ Trigger functions use the Galaxy signature `bool function(bool testConds, bool r
 
 ## Event Callbacks
 
+`TriggerAddEventGeneric` registers a synchronous named callback. Before `TriggerSendEvent(name)`, store payload values in the local DataTable under keys returned by `TriggerEventParamName(name, parameter)`; the receiver reads those same keys from its local table and `EventGenericName()` returns the dispatched name. The callback sees an isolated snapshot for its duration, so nested sends restore the outer event payload and edits made by a receiver do not overwrite the sender's local table.
+
 Galaxy event callbacks follow the Warcraft III split. `gevent_s` is the registration; `gameEvent_t` fields copied into `jass_context` are what `GetTriggerUnit`, `GetEventDamage`, and `GetTriggeringRegion` read. Galaxy keeps the same two records in `galaxy_trigger.h`:
 
 | WC3 | Galaxy | Read by |
@@ -33,6 +35,8 @@ A null `unitref` matches every unit. Player `-1` is `c_playerAny`. Nested publis
 
 Timer natives read their retained timer state: elapsed and remaining values advance from the same server ticks that dispatch timer callbacks. Paused timers hold elapsed time; AI timers also hold while AI time is paused. Periodic timers report elapsed time within the current interval. One-shot expiration clamps elapsed to its duration. Infinite timers keep accumulating elapsed time and report duration/remaining as `-1`. `TimerRestart` requires a prior `TimerStart`, resets elapsed, clears pause, and resumes the original timer configuration. `galaxy_reset` clears timer handles and registrations together. `MinI`, `MaxI`, `ModI`, `StringLength`, and `StringToFixed` are bound with their declared scalar/string ABI; malformed or out-of-range `StringToFixed` inputs raise a script error. String length currently counts encoded bytes, so non-ASCII character-count parity remains unverified.
 
+`UnitGetProperty*` and `UnitSetProperty*` form candidate getter/setter pairs by property name. The retail declaration inventory also has unit state and height-map selector families; those lexical families do not prove that all selectors are implemented or that similarly named calls share storage.
+
 These producers fill a response and run matching callbacks:
 
 - `UnitCreate` / `UnitCargoCreate` create; cargo load and dropship unload are cargo events
@@ -45,7 +49,7 @@ These producers fill a response and run matching callbacks:
 
 Damage and attacked events publish from the combat path; death and revival publish from unit lifecycle calls. Selection events publish synchronously when Galaxy or player input changes a unit's selection bit, and only on a real transition. Experience, inventory, ability, progress, chat, dialog, purchase, and key/mouse callbacks still only store filters; those event producers remain missing. `InitLibs` stays off for those missing producers. A `Wait` inside an event callback does not keep `Event*` data after the yield: the response stack is not copied into the shared coroutine.
 
-`RegionFromId` still returns null. `TriggerAddEventUnitRegion` and `TriggerAddEventUnitRangePoint` log that gap and return without a script error. A script error there aborts `InitTriggers` before `gt_IntroQ_Init`, so the TRaynor01 dropship orders are never registered. A null `abilcmd` is the any-order filter (`gt_UnitMovementCheck` passes `null` as its third registration). The VM stores that literal as a null handle, so order construction and event registration read it as command 0 instead of requiring an integer. `RegionGetCenter` on that unresolved region returns a null point for the same reason. `ConversationDataStateGetValue` returns an integer; a null handle there makes `PlayerModifyPropertyInt` abort `gt_Initialization_Func` before `TriggerExecute(gt_IntroQ)`. Unstored conversation state reads as 0. `UnitSetState` stores every writable `c_unitState*` index from `natives.galaxy` (including targetable 18 and tooltipable 20). Read-only indexes still raise a script error. Rejecting targetable aborted `gt_Init03Units_Func` before the intro. `TimerPause` on a null timer returns without a script error. `InitLibs` never creates `libNtve_gv__GameTimer`, and cinematic mode pauses that slot. Event dispatch calls the trigger with `testConds=true`, so `gt_IntroCargoUnload` can reject cargo that is not in `gv_introUnitCargoStart`.
+`RegionFromId` still returns null. `TriggerAddEventUnitRegion` and `TriggerAddEventUnitRangePoint` log that gap and return without a script error. Earlier failures in these calls, `ConversationDataStateGetValue`, and writable `UnitSetState` indexes aborted MapInit before trigger registration completed; those startup blockers are resolved, and the current regression reaches `gt_Initialization_Func`. A null `abilcmd` is the any-order filter (`gt_UnitMovementCheck` passes `null` as its third registration). The VM stores that literal as a null handle, so order construction and event registration read it as command 0 instead of requiring an integer. `RegionGetCenter` on that unresolved region returns a null point. Unstored conversation state reads as 0. `UnitSetState` stores every writable `c_unitState*` index (including targetable 18 and tooltipable 20); read-only indexes still raise a script error. `TimerPause` on a null timer returns without a script error. `InitLibs` never creates `libNtve_gv__GameTimer`, and cinematic mode pauses that slot. Event dispatch calls the trigger with `testConds=true`, so `gt_IntroCargoUnload` can reject cargo that is not in `gv_introUnitCargoStart`.
 
 Console chrome is not a Galaxy animation. `SC2_HUD_BuildFrameForWrite` names the `Birth` sequence and `R_SetEntityAnimFrame` samples its last frame. Resource icons and the minimap are separate layout frames. `UISetFrameVisible` is still a no-op, so the map script does not hide those models.
 
@@ -53,7 +57,9 @@ Console chrome is not a Galaxy animation. `SC2_HUD_BuildFrameForWrite` names the
 
 The SC2 game module defines its own `struct edict_s` in `g_sc2_local.h`, like WC3's `g_local.h`: the server's leading fields, then `sc2UnitState_t unit` and `sc2MoveState_t move`. There are no arrays indexed by edict number. Galaxy natives never see the edict layout. They reach a unit through the `void *` handle table and the `sc2_galaxy_unit_*` callbacks in `galaxy_host.h`, which is why `test_galaxy` can back units with a small mock.
 
-Galaxy keeps two per-handle tables that hold other handles: the order queue (`sc2_uorders`) and cargo (`sc2_gcargo`, `sc2_gtransport`). They stay in the VM. Loaded cargo reports its transport's position to the region and range sampler; the first crossing after unload starts there.
+Galaxy keeps two per-handle tables that hold other handles: the order queue (`sc2_uorders`) and cargo (`sc2_gcargo`, `sc2_gtransport`). They stay in the VM. Loaded cargo reports its transport's position to the region and range sampler; the first crossing after unload starts there. `UnitGroupFromId` currently reports an unsupported-data error: the loaded map data does not expose authored unit group IDs to the Galaxy module. Runtime group handles are VM allocations and cannot stand in for map IDs.
+
+`UnitGet/SetProperty*` accepts retail selectors 0–46. Selectors 24–30 (XP, level, four bounty channels, kill XP) and 41–42 (base and current movement speed) have per-unit storage; `UnitXPTotal` and `UnitLevel` read the XP and level values. Selectors 38–40 are writable expected vital projections stored separately from live life, energy, and shields; 43–45 derive their percentages against the live maximum. Initial property reads remain the spawn snapshot. Selectors 31–32 read current carried minerals and vespene from the harvest state when requested with `current=true`, and `UnitIsHarvesting` reports an active matching resource kind. Their immutable normal values come from the spawn snapshot, and writes are rejected. Selectors 33–34 correspond to Terrazine and Custom resource kinds, which the current harvest callback does not support; reads and writes raise explicit errors. Selector 37 (energy armor) and 46 (AI evaluation) also raise explicit unavailable-data errors instead of fabricating values.
 
 At spawn, `SC2_UnitInit` copies the unit type's resolved `AbilArray`, `WeaponArray`, and `BehaviorArray` onto the unit. `SC2_MapUnitLinks` resolves them the way `UnitData.xml` layers them:
 
@@ -61,6 +67,8 @@ At spawn, `SC2_UnitInit` copies the unit type's resolved `AbilArray`, `WeaponArr
 - An element without `index` appends, unless that link is already present. Critters rely on this: `Sheep` keeps the parent's `stop` and `move` and adds `attack`.
 - `index="n"` replaces slot n, and `removed="1"` empties it.
 - A `WeaponArray` element with only `Turret` changes presentation, not membership.
+
+The retail selector inventory includes 97 `c_unitFlag*` values and 13 ordinary `c_unitAttribute*` values, plus `c_unitAttributeNone` (-1) and `c_unitAttributeShielded` (-2). The values remain signed and declaration comments are retained by the audit. `UnitTypeTestFlag` and `UnitTypeTestAttribute` are typed query natives; these declarations do not imply that map data or every flag semantic is implemented. `UnitGroupWaitUntilIdle` yields the current coroutine until enough members match the requested idle or busy state.
 
 The `UnitAbility*`, `UnitWeapon*`, `UnitBehavior*`, cooldown, and charge natives in `galaxy_unit_catalog.h` read and change those lists. They do not run CAbil, CWeapon, or CBehavior data:
 
@@ -73,6 +81,10 @@ Script selection (`UnitSelect`, `UnitGroupSelect`, `UnitClearSelection`) sets `e
 
 Not implemented: cargo space values (`UnitCargoValue` 1–5 need CAbilTransport data and raise a script error rather than guess), control groups (write-only natives with no client consumer), rally points, production queues and progress, inventory, markers, magazines, experience, and effect creation or validation.
 
+## World queries
+
+`WorldHeight(c_heightMapAir, point)` uses the map's air height data, and `WorldHeight(c_heightMapGround, point)` uses its ground height data. `CliffLevel(point)` and `PointPathingCliffLevel(point)` read the active map's synchronized cliff-level grid and error when that point has no grid data. The retail map API does not expose glide height or pathing connectivity/passability/cost, so those queries are not synthesized from ground height or cliff levels.
+
 ## VM Lookup
 
 Root globals and functions retain their canonical linked lists for ownership and declaration order, plus root-owned 4096-bucket indexes for lookup. Bucket entries use dedicated `hash_next` links. Local variables remain short linked lists.
@@ -82,6 +94,10 @@ Declarations are prepended. Hash insertion must also prepend so duplicate-name b
 This index removed the confirmed TRaynor01 startup bottleneck: an instrumented 200-frame run exceeded 2.455 billion function comparisons and 2.210 billion variable comparisons before being killed with linear lookup.
 
 ## Runtime Semantics
+
+### UI command gates
+
+`UISetCommandAllowed`, `UISetHotkeyAllowed`, and `UISetDragSelectEnabled` retain per-player state and reset with the Galaxy VM. Command-button permission affects both rendered card buttons and card-button commands; the hotkeys option suppresses displayed command-button hotkeys. Specific retail hotkey IDs (0–323) and drag-select permission are retained independently, but the current game input path has no consumer for those two states. Command option IDs follow Core `natives.galaxy` (0–8); hotkey IDs use the retail `gameui.galaxy` enum.
 
 - A zero-result expression used as a coroutine call argument becomes null, matching synchronous `VM_EvalCall`. Reading `jass_topvalue` without this normalization underflowed the stack in `jass_coroutine_buildlocals`.
 - Null equality is value-first: any two null values compare equal even when one has a declared type such as `string` and the other is the untyped `null` literal.
@@ -115,7 +131,7 @@ Run the TRaynor01 lifecycle with a bounded frame count:
 make run-sc2 ARGS="-com_fast_forward +vid_hidden 1 +com_frame_limit 1500"
 ```
 
-An earlier bounded run, before the current retail MapInit regression was added, recorded these callbacks after registering 127 triggers:
+The current bounded retail MapInit regression registers 127 triggers and reaches `gt_Initialization_Func`. This confirms MapInit startup only; it does not prove subsequent full campaign behavior. An earlier bounded run recorded these callbacks:
 
 - `gt_Initialization_Func`
 - `gt_Init01Technology_Func` through `gt_Init07Help_Func`
@@ -182,9 +198,9 @@ opaque handles dereferenced a missing JASS type declaration in `var_eq`.
 Skipping `InitGlobals` left `gv_p1_USER` at zero instead of its authored value 1 and left objective counters unset. The current startup
 restores map globals before trigger registration. Attempting the complete authored `InitMap` stopped at `TriggerAddEventDialogControl` in `libNtve_InitLib`. Dialog, purchase, chat, and key callbacks now store their filters. `InitLibs` stays unwired until a UI path publishes those events and the library's other missing natives are real. A no-op binding is not that contract. See [Event callbacks](#event-callbacks).
 
-The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. Current startup performs NativeLib variable initialization followed by the last two map phases. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. With retail Liberty libraries loaded, startup registers 127 map triggers and reaches `gt_Initialization_Func`. The current bounded MapInit check reaches the unimplemented `UISetHotkeyAllowed` native in that trigger; trigger registration alone does not establish successful mission initialization.
+The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. Current startup performs NativeLib variable initialization followed by the last two map phases. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. With retail Liberty libraries loaded, the bounded MapInit regression registers 127 map triggers and reaches `gt_Initialization_Func`. This establishes MapInit startup only; subsequent full campaign behavior has not been proven.
 
-Retail layout data loaded for the dialog-control check contains 21,508 templates and flattens to 8,117 frame instances. `DialogControlHookupStandard` currently supports panel type 12 and resolves full frame paths such as `UIContainer/FullscreenUpperContainer/ObjectivePanel`; position overrides are game-owned, per-player (32 player slots), with a 256-control limit. The bounded campaign dialog test checks the real ObjectivePanel path, last-created ID, asymmetric anchor and offset encoding, invalid paths, and reset. Position offsets use the UI frame-point scale, with positive Galaxy Y offsets encoded upward through a negative screen-space Y value.
+Retail layout data loaded for the dialog-control check contains 21,508 templates and flattens to 8,117 frame instances. `DialogControlHookupStandard` supports panel type 12 and resolves full frame paths such as `UIContainer/FullscreenUpperContainer/ObjectivePanel`. Dynamic dialogs and controls serialize through the normal `uiFrame_t` HUD path, with per-player visibility, position, size, color, text, tooltip, and image state. The server bounds live state to 64 dialogs, 256 controls, 32 player slots, and the engine frame limit; sparse per-player overrides avoid allocating state for untouched players. Supported dynamic control types are label (1), image (2), button (3), and panel (12). Property support includes text (1), image (4), color (6), tooltip (11), visible (12), width (14), and height (15); other property IDs and control types fail explicitly. Modal behavior and relative positioning are not implemented. Galaxy handle zero is accepted as the invalid-control sentinel for writes; stale nonzero handles still fail. The campaign HUD test serializes dynamic text and size for two players, then checks the destroyed control’s hidden wire frame. Position offsets use the UI frame-point scale, with positive Galaxy Y offsets encoded upward through a negative screen-space Y value.
 
 `UnitFilter` uses retail `ETargetFilter` bit numbers. The producer maps catalog names through bit 40, and the query path supports named bits 0–16 and 18–28 plus live state bits 34, 36, and 38–40. Unassigned bit 17 and unsupported bits such as `UnderConstruction` (33) produce an explicit runtime error. `UnitGroupUnitFromEnd` is one-based from the end and returns a typed null for empty groups and out-of-range indices; reverse-order and bounds coverage is in `sc2_control.unit_create_group_native_abi`. Opaque handle locals now clear correctly when assigned null; the coroutine regression covers a reverse group loop terminating at that null result.
 `InitGlobals` restoring the script's player number does not fix the separate client/lobby/native-owner mapping described in the
@@ -237,7 +253,7 @@ The incorrect native signatures entered in `2b33814f8`; the local qualifier omis
 `TriggerLibs/natives.galaxy`, `NativeLib.galaxy`, and `CampaignLib.galaxy` using the extraction commands in
 [the native coverage guide](galaxy-native-coverage.md), rather than inferring ABI from a script call or an existing binding.
 `make test-galaxy` covers local constants in synchronous/coroutine execution, nested credit formatting, replacement count/case
-modes and long output, and percentage-based color construction. A retail headless startup test loads the authored libraries and fires `gt_Initialization_Func`; it currently stops at the unimplemented `UISetHotkeyAllowed` native, so the prior intro run is not current MapInit coverage:
+modes and long output, and percentage-based color construction. A retail headless startup test loads the authored libraries and fires `gt_Initialization_Func`. The bounded intro observation below is historical and does not establish current full campaign coverage:
 
 ```sh
 XDG_DATA_HOME=/tmp/ow3-sc2-state build/bin/opensc2 -data data/StarCraft2 -com_fast_forward \
@@ -248,6 +264,12 @@ For real-time camera verification, omit fast-forward and add `+set com_maxfps 60
 limit while waiting for the first server snapshot, without rendering the camera. Hidden windows also lack gameplay input focus;
 scripted cinematic movement exercises the rendered camera without requiring keyboard focus.
 
+## DataTable, String, Bitmask, and Clock Bounds
+
+The host registers 92 typed DataTable bindings. `global=true` selects one VM-wide table; otherwise storage belongs to the current coroutine thread. Event callbacks read through a temporary event overlay, and VM/thread teardown clears the corresponding entries. Values retain their declared Galaxy type, including owned handle references.
+
+`StringLength` counts encoded bytes using `strlen`, so non-ASCII character-count parity is unverified. Bitmasks store 128 bits in four 32-bit words and bound indexes to 0–127. The day/night clock defaults to a 24-hour day; its day length and updates are measured in seconds, and `GameTimeOfDayPause` pauses that clock. Server game/real clocks advance by 100 ms ticks; AI pause affects only the AI clock. `UnitGroupWaitUntilIdle` yields until enough group members match the requested idle/busy state.
+
 ## Remaining Gaps
 
 The bounded intro lifecycle loads all 2,657 TRaynor01 objects with `SC2_MAX_MAP_OBJECTS` set to 4,096. Camera IDs 1660 and
@@ -257,7 +279,7 @@ TRaynor01 run confirmed start/mid/end eye clearances of 17.27, 22.87, and 28.19 
 
 Remaining native coverage gaps:
 
-- The current retail MapInit regression stops at the unimplemented `UISetHotkeyAllowed` native. The prior bounded intro observation does not establish complete mission gameplay.
+- The current retail MapInit regression registers 127 triggers and reaches `gt_Initialization_Func`; subsequent full campaign behavior remains unverified.
 - `CampaignMode` is a no-op stub.
 - `CinematicMode` only updates game-local state; it does not hide the gameplay layout or select `CLIENT_UI_CINEMATIC`;
 - `CinematicFade` applies its final alpha immediately and ignores both interpolation and `waitUntilDone`, so the script reaches its
@@ -271,9 +293,9 @@ Current (5.0) NativeLib and campaign scripts use C-style `for (init; cond; step)
 of `[exitwhen !cond, body, step]`, and keeps the compound operator on the assignment token so the VM resolves each array index
 once. Coverage lives in `galaxy.vm_for_*`, `galaxy.vm_compound_assignment_operators`, and
 `galaxy.vm_compound_assignment_evaluates_indices_once`. With retail data, TRaynor01 registers 127 triggers and enters
-`gt_Initialization_Func`; the current blocker is `UISetHotkeyAllowed` described above. The bounded integration target is
+`gt_Initialization_Func`; subsequent full campaign behavior remains unverified. The bounded integration target is
 `make test-sc2-campaign SC2_CAMPAIGN_DATA=/path/to/retail-data`. See
-[Galaxy native coverage](galaxy-native-coverage.md#historical-50-traynor01-snapshot-unrerun).
+[Galaxy native coverage](galaxy-native-coverage.md#current-retail-501798310-static-inventory).
 
 Text expressions keep `~CODE~` token values per expression ID until `galaxy_reset`. `(main)` supplies the template. Without it,
 the ID itself is the template, because `StringExternal` does not read GameStrings yet. Unknown tokens retain both delimiters;

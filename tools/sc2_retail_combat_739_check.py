@@ -79,16 +79,36 @@ def validate_provenance_inventory(provenance):
     if provenance.get("parse_errors"):
         raise ValueError("CASC provenance contains XML parse errors")
     expected_counts = {
-        "catalog_xml_files_scanned": 3780,
+        "catalog_xml_files_scanned": 3786,
         "profile_roots_scanned": 17,
         "weapondata_files_scanned": 49,
     }
     for field, expected in expected_counts.items():
         if provenance.get(field) != expected:
             raise ValueError(f"CASC provenance is incomplete: {field}={provenance.get(field)!r}, expected {expected}")
+    if provenance.get("pinned_catalog_xml_files") != 3780 or \
+            provenance.get("supplemental_catalog_xml_files") != 6 or \
+            provenance["catalog_xml_files_scanned"] != provenance["pinned_catalog_xml_files"] + \
+            provenance["supplemental_catalog_xml_files"]:
+        raise ValueError("CASC XML inventory must retain the 3,780-file baseline and six scanned supplemental XML files")
+    pinned_paths = provenance.get("pinned_catalog_xml_paths")
+    supplemental_paths = provenance.get("supplemental_catalog_xml_paths")
+    if pinned_paths is not None or supplemental_paths is not None:
+        if not isinstance(pinned_paths, list) or not isinstance(supplemental_paths, list) or \
+                len(pinned_paths) != 3780 or len(supplemental_paths) != 6 or \
+                any("/gamedata/" not in "/" + path for path in pinned_paths) or \
+                any("/gamedata/" in "/" + path for path in supplemental_paths):
+            raise ValueError("CASC XML path inventory does not match the pinned directory census")
     if len(provenance.get("weapondata_paths", [])) != expected_counts["weapondata_files_scanned"]:
         raise ValueError("CASC provenance is missing WeaponData paths")
     weapon = provenance.get("infested_terran", {})
+    stable_ids = provenance.get("stableid_unit_ids")
+    if stable_ids is not None:
+        ids = {row.get("name"): row for row in stable_ids}
+        if ids.get("InfestorTerran", {}).get("id") != 7 or \
+                ids.get("InfestorTerran", {}).get("friendlyname") != "Infested Terran" or \
+                ids.get("InfestedTerran", {}).get("id") != 898:
+            raise ValueError("retail StableID must distinguish InfestorTerran=7 from InfestedTerran=898")
     if weapon.get("script_files_scanned") != 1049:
         raise ValueError("CASC provenance is missing the complete Galaxy script scan")
     if weapon.get("script_api_line_counts", {}).get("weapon_mutations") != 0:
@@ -185,20 +205,74 @@ def validate_case(expected, observed, provenance):
             raise ValueError("Galaxy weapon constant target was not retained")
         targets = weapon.get("script_weapon_targets", {}).get("InfestedGuassRifle", {})
         if not any(row.get("unit_id") == "InfestorTerran" and
-                   row.get("link") == "InfestedGuassRifle" for row in targets.get("unit_weapon_links", [])):
+                   row.get("link") == "InfestedGuassRifle" and
+                   row.get("path", "").startswith("mods/liberty.sc2mod/")
+                   for row in targets.get("unit_weapon_links", [])):
             raise ValueError("the c_WE lookup does not resolve to a real InfestorTerran weapon link")
+        chain = weapon.get("chain", {})
+        def links(effect_id, field, target):
+            attribute = "Unit" if field == "InfoArray" else "value"
+            return any(row.get("element") == field and
+                       row.get(attribute, row.get("Link", "")) == target
+                       for item in chain.get(effect_id, [])
+                       if item.get("path", "").startswith("mods/liberty.sc2mod/")
+                       for row in item.get("fields", []))
+        required_edges = (
+            ("InfestedTerrans", "Effect", "InfestedTerransCreateEgg"),
+            ("InfestedTerrans", "ProducedUnitArray", "InfestedTerran"),
+            ("InfestedTerransCreateEgg", "SpawnUnit", "InfestedTerransEgg"),
+            ("InfestedTerransCreateEgg", "SpawnEffect", "InfestedTerransInitialSet"),
+            ("InfestedTerransInitialSet", "EffectArray", "InfestedTerransLaunchMissile"),
+            ("InfestedTerransLaunchMissile", "FinishEffect", "InfestedTerransImpact"),
+            ("InfestedTerransImpact", "EffectArray", "InfestedTerransMorphToInfestedTerran"),
+            ("InfestedTerransMorphToInfestedTerran", "Abil", "MorphToInfestedTerran"),
+            ("MorphToInfestedTerran", "InfoArray", "InfestorTerran"),
+        )
+        if not all(links(*edge) for edge in required_edges):
+            raise ValueError("CASC metadata does not prove the InfestorTerrans authored effect/morph chain")
+        damage_effects = [item for item in chain.get("InfestedGuassRifle", [])
+                          if item.get("path", "").startswith("mods/liberty.sc2mod/") and
+                          item.get("class") == "CEffectDamage"]
+        amounts = [float(row["value"]) for item in damage_effects for row in item.get("fields", [])
+                   if row.get("element") == "Amount" and row.get("value", "").replace(".", "", 1).isdigit()]
+        if 5.0 not in amounts:
+            raise ValueError("Liberty XML does not prove the base InfestedGuassRifle damage of 5")
+        liberty_multi_effects = [item for item in chain.get("InfestedGuassRifle", [])
+                                 if item.get("path", "").startswith("mods/libertymulti.sc2mod/") and
+                                 item.get("class") == "CEffectDamage"]
+        liberty_multi_amounts = [float(row["value"]) for item in liberty_multi_effects
+                                 for row in item.get("fields", [])
+                                 if row.get("element") == "Amount" and
+                                 row.get("value", "").replace(".", "", 1).isdigit()]
+        if 8.0 not in liberty_multi_amounts:
+            raise ValueError("LibertyMulti XML does not prove the InfestedGuassRifle override to 8")
         cliff = weapon.get("validator_audits", {}).get("ThermalLancesCliffLevel", {})
         if cliff.get("id_definitions") or len(cliff.get("references", [])) < 1:
             raise ValueError("Liberty ThermalLances validator absence was not established")
     elif outcome == "profile_data_gap":
         if expected["profile"] != "liberty" or values.get("graph") != "incomplete_effect_graph" or \
-                values.get("validator") != "ThermalLancesCliffLevel":
-            raise ValueError("Liberty Colossus gap must retain the unresolved authored validator")
+                not values.get("failed_effect") or not values.get("failed_validator"):
+            raise ValueError("Liberty Colossus gap must retain the unresolved authored graph")
         weapon = validate_provenance_inventory(provenance)
+        if values["failed_effect"] != "ThermalLancesMU" or \
+                values["failed_validator"] != "ThermalLancesCliffLevel":
+            raise ValueError("Liberty Colossus gap must name its exact unresolved effect and validator")
         cliff = weapon.get("validator_audits", {}).get(
             "ThermalLancesCliffLevel", {})
         if cliff.get("id_definitions") or len(cliff.get("references", [])) < 5:
             raise ValueError("CASC inventory does not establish missing ThermalLancesCliffLevel")
+        if not any(row.get("value") == values["failed_validator"] and
+                   row.get("path", "").startswith("mods/liberty.sc2mod/")
+                   for row in cliff.get("references", [])):
+            raise ValueError("production resolver diagnostic is absent from the unresolved retail validator references")
+        colossus = weapon.get("validator_audits", {}).get("ColossusCliffLevel", {})
+        if len(colossus.get("id_definitions", [])) != 1:
+            raise ValueError("CASC inventory does not establish distinct ColossusCliffLevel")
+        other_location = any(row.get("element") == "OtherLocation" and
+                             row.get("Effect") == "ColossusLine"
+                             for row in colossus.get("definition_links", []))
+        if not other_location:
+            raise ValueError("ColossusCliffLevel does not retain its ColossusLine OtherLocation")
     else:
         raise ValueError(f"unknown expected outcome {outcome!r}")
 
@@ -257,6 +331,11 @@ def validate(baseline, current, expected_rows, evidence_rows, provenance=None, r
     baseline_keys = slot_keyed(baseline, "baseline")
     current_keys = slot_keyed(current, "current")
     raw_check.validate(baseline_keys, current_keys)
+    if raw_739_baseline is not None:
+        orphan_key = ("Zerg", "InfestedTerran", "0", "InfestedTerran")
+        orphan = current_keys.get(orphan_key)
+        if not orphan or orphan.get("execution_status") != "missing_weapon_definition":
+            raise ValueError("raw sweep must retain the distinct InfestedTerran missing-definition diagnostic")
     raw_739_hits = validate_retained_hits(raw_739_baseline, current) if raw_739_baseline is not None else 0
     prior_739_hits, new_739_hits = validate_prior_739_hits(raw_739_baseline) if raw_739_baseline is not None else (0,0)
     expected = keyed(expected_rows, "expectations")
