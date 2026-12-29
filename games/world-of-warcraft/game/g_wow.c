@@ -2917,9 +2917,12 @@ static wowEntityLocal_t *Wow_LootTarget(edict_t *ent) {
 }
 
 static void Wow_RefreshLootSnapshot(wowClient_t *client, wowEntityLocal_t const *corpse) {
+    if (!corpse->loot_count) {
+        Wow_CloseLoot(client);
+        return;
+    }
     memcpy(client->loot_snap, corpse->loot_items, sizeof(client->loot_snap));
     client->loot_snap_count = corpse->loot_count;
-    if (!client->loot_snap_count) Wow_CloseLoot(client);
 }
 
 uint32_t Wow_InventoryStackLimit(uint32_t item_id) {
@@ -3076,8 +3079,7 @@ static void Wow_OpenLootTarget(edict_t *ent, edict_t *corpse) {
 
     client->loot_target = corpse->s.number;
     client->loot_generation = corpse_local->loot_generation;
-    memcpy(client->loot_snap, corpse_local->loot_items, sizeof(client->loot_snap));
-    client->loot_snap_count = corpse_local->loot_count;
+    Wow_RefreshLootSnapshot(client, corpse_local);
 
     /* Copper auto-loots on open (classic WoW behaviour). */
     if (corpse_local->loot_copper > 0 && player_local) {

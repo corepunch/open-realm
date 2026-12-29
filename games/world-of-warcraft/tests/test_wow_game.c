@@ -2305,7 +2305,10 @@ TEST(wow_game, loot_command_auto_takes_copper) {
     /* Kill the creature and bypass the death animation for test speed. */
     Wow_AIDie(creature, player);
     creature_local->think = Wow_RunCorpseFrame;
-    /* Override loot to a deterministic copper value. */
+    /* This case needs a visible item after the wallet receives the copper. */
+    memset(creature_local->loot_items, 0, sizeof(creature_local->loot_items));
+    creature_local->loot_items[0] = (wowHudIcon_t){"meat.blp", "Stringy Wolf Meat", 1, 811};
+    creature_local->loot_count = 1;
     creature_local->loot_copper = 30;
     creature->s.origin2 = player->s.origin2;
 
@@ -2315,7 +2318,35 @@ TEST(wow_game, loot_command_auto_takes_copper) {
     T_EQ((int)player_local->copper, 130);      /* copper auto-looted on open */
     T_EQ((int)creature_local->loot_copper, 0); /* drained from corpse */
     T_EQ((int)wc->loot_target, (int)creature->s.number);
+    T_EQ(wc->loot_snap_count, 1);
+    T_EQ(wc->loot_snap[0].item_id, 811);
     if (game->Shutdown) game->Shutdown();
+}
+
+TEST(wow_game, copper_only_corpse_credits_once_and_closes_the_entire_snapshot) {
+    struct game_export *game = init_game();
+    edict_t *player = &wow_edicts[0];
+    T_ASSERT(game->LoadMap("World/Maps/Azeroth/Azeroth.wdt", test_loading_frame));
+    game->ClientBegin(player);
+    edict_t *creature = first_creature();
+    T_NOT_NULL(creature);
+    Wow_AIDie(creature, player);
+    wowEntityLocal_t *body = Wow_EntityLocal(creature);
+    body->think = Wow_RunCorpseFrame;
+    memset(body->loot_items, 0, sizeof(body->loot_items));
+    body->loot_count = 0;
+    body->loot_copper = 30;
+    creature->s.origin2 = player->s.origin2;
+    Wow_EntityLocal(player)->copper = 100;
+    T_ASSERT(body->loot_generation);
+    game->ClientCommand(player, 1, (cstring_t[]){"loot"});
+    game->ClientCommand(player, 1, (cstring_t[]){"loot"});
+    T_EQ(Wow_EntityLocal(player)->copper, 130);
+    T_EQ(body->loot_copper, 0);
+    T_EQ(wow_clients[0].loot_target, 0);
+    T_EQ(wow_clients[0].loot_snap_count, 0);
+    T_EQ(wow_clients[0].loot_generation, 0);
+    game->Shutdown();
 }
 
 /* loot_take <slot> moves the item from the corpse snapshot into inventory. */
@@ -2378,6 +2409,9 @@ TEST(wow_game, loot_close_clears_window) {
 
     Wow_AIDie(creature, player);
     creature_local->think = Wow_RunCorpseFrame;
+    memset(creature_local->loot_items, 0, sizeof(creature_local->loot_items));
+    creature_local->loot_items[0] = (wowHudIcon_t){"meat.blp", "Stringy Wolf Meat", 1, 811};
+    creature_local->loot_count = 1;
     creature_local->loot_copper = 10;
     creature->s.origin2 = player->s.origin2;
 
@@ -2386,6 +2420,8 @@ TEST(wow_game, loot_close_clears_window) {
 
     game->ClientCommand(player, 1, (cstring_t[]){"loot_close"});
     T_EQ((int)wc->loot_target, 0);
+    T_EQ(creature_local->loot_count, 1);
+    T_EQ(creature_local->loot_items[0].item_id, 811);
     if (game->Shutdown) game->Shutdown();
 }
 
