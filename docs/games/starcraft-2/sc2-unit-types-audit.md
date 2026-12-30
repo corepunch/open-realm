@@ -281,7 +281,7 @@ The broader catalog counts are profile-specific and must not be mixed. Each cell
 | Swarm campaign package (Core, Liberty, LibertyMulti, Campaigns/Swarm) | 309 / 93 | 69 / 32 | 360 / 179 |
 | Void campaign package (Core, Liberty, LibertyMulti, Campaigns/Void) | 137 / 43 | 326 / 120 | 162 / 74 |
 
-These profiles cover the default Liberty set and the retail Swarm, Void, NovaStoryAssets, VoidPrologue, SwarmStoryUtil, and Swarm/Void campaign packages. Other standalone retail mod roots (including challenge, balance-variant, StarCoop, and WarCoop packages) remain separate inputs and are not merged into these counts. These catalog inventories do not assert that every listed unit can move, attack, render, or execute abilities. Run `tools/sc2_unit_catalog_audit.py -data /path/to/retail-data` to reproduce the engine and additional-profile counts; the retail CASC staging/export procedure is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit).
+These profiles cover the default Liberty set and the retail Swarm, Void, NovaStoryAssets, VoidPrologue, SwarmStoryUtil, and Swarm/Void campaign packages. Other standalone retail mod roots (including challenge, balance-variant, StarCoop, and WarCoop packages) remain separate inputs and are not merged into these counts. These catalog inventories do not assert that every listed unit can move, attack, render, or execute abilities. Run `tools/sc2_unit_catalog_audit.py -data /path/to/retail-data` to reproduce the engine and additional-profile counts; the retail CASC staging/export procedure is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-and-launch).
 
 ## Optional Retail Data Integration Check
 
