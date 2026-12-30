@@ -1,6 +1,7 @@
 /* galaxy_catalog.h — ability, order, and catalog natives */
 #include "games/starcraft-2/common/sc2_map.h"
 #include "games/starcraft-2/common/sc2_catalog_query.h"
+#include "games/starcraft-2/game/galaxy/galaxy_catalog_enum.h"
 #include <math.h>
 enum { SC2_GALAXY_CATALOG_OP_SUBTRACT=1, SC2_GALAXY_CATALOG_OP_MULTIPLY=4, SC2_GALAXY_CATALOG_OP_DIVIDE=5, SC2_GALAXY_CATALOG_OP_SET=6 };
 
@@ -124,9 +125,33 @@ static uint32_t sc2_CatalogFieldIsScope(jass_t *j){ return jass_pushboolean(j,SC
 static uint32_t sc2_CatalogFieldType(jass_t *j)   { return jass_pushstring(j,SC2_MapCatalogFieldType(jass_checkstring(j,1),jass_checkstring(j,2))); }
 static uint32_t sc2_CatalogFieldTypeCategory(jass_t *j) { return jass_pushinteger(j,SC2_MapCatalogFieldTypeCategory(jass_checkstring(j,1),jass_checkstring(j,2))); }
 static uint32_t sc2_CatalogFieldValueCount(jass_t *j){ return jass_pushinteger(j,(int32_t)SC2_MapCatalogFieldValueCount(jass_checkinteger(j,1),jass_checkstring(j,2),jass_checkstring(j,3),jass_checkinteger(j,4))); }
-static uint32_t sc2_CatalogFieldValueGet(jass_t *j){ return jass_pushstring(j,SC2_MapCatalogFieldValue(jass_checkinteger(j,1),jass_checkstring(j,2),jass_checkstring(j,3),jass_checkinteger(j,4))); }
+static uint32_t sc2_CatalogFieldValueGet(jass_t *j){
+    int32_t catalog=jass_checkinteger(j,1); cstring_t entry=jass_checkstring(j,2);
+    cstring_t field=jass_checkstring(j,3); int32_t player=jass_checkinteger(j,4);
+    cstring_t value=SC2_MapCatalogFieldValue(catalog,entry,field,player);
+    return jass_pushstring(j,value);
+}
+static bool sc2_catalog_enum_value(jass_t *j,int32_t catalog,cstring_t entry,cstring_t field,
+                                   cstring_t value,int32_t *out) {
+    return sc2_catalog_enum_value_for_scope(j,SC2_MapCatalogEntryScope(catalog,entry),field,value,out);
+}
+static int32_t sc2_catalog_field_value_as_int(jass_t *j,int32_t catalog,cstring_t entry,
+                                               cstring_t field,int32_t player) {
+    cstring_t text=SC2_MapCatalogFieldValue(catalog,entry,field,player);
+    if (!text || !*text) return 0;
+    while (isspace((unsigned char)*text)) ++text;
+    char *end=NULL; long number=strtol(text,&end,10);
+    if (end!=text && number>=INT32_MIN && number<=INT32_MAX) {
+        while (isspace((unsigned char)*end)) ++end;
+        if (!*end) return (int32_t)number;
+    }
+    int32_t value=0;
+    if (sc2_catalog_enum_value(j,catalog,entry,field,text,&value)) return value;
+    jass_rterror(j,"CatalogFieldValueGetAsInt: value is not numeric or a declared catalog enum");
+    return 0;
+}
 static uint32_t sc2_CatalogFieldValueGetAsInt(jass_t *j) {
-    return jass_pushinteger(j,SC2_MapCatalogFieldValueAsInt(jass_checkinteger(j,1),jass_checkstring(j,2),jass_checkstring(j,3),jass_checkinteger(j,4)));
+    return jass_pushinteger(j,sc2_catalog_field_value_as_int(j,jass_checkinteger(j,1),jass_checkstring(j,2),jass_checkstring(j,3),jass_checkinteger(j,4)));
 }
 static uint32_t sc2_CatalogFieldValueSet(jass_t *j){ return jass_pushboolean(j,SC2_MapCatalogFieldValueSet(jass_checkinteger(j,1),jass_checkstring(j,2),jass_checkstring(j,3),jass_checkinteger(j,4),jass_checkstring(j,5))); }
 static bool sc2_catalog_reference_parse(jass_t *j,cstring_t reference,int32_t *catalog,
@@ -153,7 +178,7 @@ static uint32_t sc2_CatalogReferenceCount(jass_t *j) {
 static uint32_t sc2_CatalogReferenceGetAsInt(jass_t *j) {
     char entry[256],field[1024]; int32_t catalog;
     int32_t value=sc2_catalog_reference_parse(j,jass_checkstring(j,1),&catalog,entry,sizeof(entry),field,sizeof(field))
-        ? SC2_MapCatalogFieldValueAsInt(catalog,entry,field,jass_checkinteger(j,2)) : 0;
+        ? sc2_catalog_field_value_as_int(j,catalog,entry,field,jass_checkinteger(j,2)) : 0;
     return jass_pushinteger(j,value);
 }
 static bool sc2_catalog_value_modify(int32_t catalog,cstring_t entry,cstring_t path,

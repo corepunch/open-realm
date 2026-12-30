@@ -1,6 +1,7 @@
 /* SC2 Galaxy host. Missing bindings raise protected script errors; see galaxy-native-coverage.json for legacy stubs. */
 
 #include "galaxy_host.h"
+#include "games/starcraft-2/game/hud/hud.h"
 #include "games/starcraft-2/game/sc2_techtree.h"
 #include "games/warcraft-3/jass/jass_api.h"
 #include <stdio.h>
@@ -93,6 +94,7 @@ int (*sc2_galaxy_unit_owner)(void *ent);
 
 sc2UnitState_t *(*sc2_galaxy_unit_state)(void *ent);
 bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z, float *facing);
+int32_t (*sc2_galaxy_unit_number)(void *ent);
 void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
 void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
 void *(*sc2_galaxy_unit_from_id)(uint32_t map_id);
@@ -128,6 +130,10 @@ void (*sc2_galaxy_on_actor_create)(unsigned actor_id, char const *model,
 void (*sc2_galaxy_on_actor_send)(unsigned actor_id, char const *msg);
 void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
+static sc2GalaxyCampaignBankApi_t sc2_galaxy_campaign_banks;
+void galaxy_set_campaign_bank_api(sc2GalaxyCampaignBankApi_t const *api) {
+    sc2_galaxy_campaign_banks=api ? *api : (sc2GalaxyCampaignBankApi_t){0};
+}
 
 /* -------------------------------------------------------------------------
  * Domain modules — each brings its own state, helpers, and native functions.
@@ -138,6 +144,7 @@ sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 #include "galaxy_trigger.h"
 #include "galaxy_gameclock.h"
 #include "galaxy_player.h"
+#include "galaxy_session.h"
 #include "galaxy_point.h"
 #include "galaxy_visibility.h"
 #include "galaxy_catalog.h"
@@ -147,13 +154,17 @@ sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 #include "galaxy_cinematic.h"
 #include "galaxy_sound.h"
 #include "galaxy_transmission.h"
-#include "galaxy_game.h"
-#include "galaxy_world.h"
 #include "galaxy_ui.h"
+#include "galaxy_game.h"
+#include "galaxy_text.h"
+#include "galaxy_texttag.h"
+#include "galaxy_world.h"
 #include "galaxy_dialog.h"
 #include "galaxy_techtree.h"
 #include "galaxy_actor.h"
 #include "galaxy_bank.h"
+#include "galaxy_campaign.h"
+#include "galaxy_ui_challenge.h"
 #include "galaxy_conversation.h"
 #include "galaxy_userdata.h"
 #include "galaxy_math.h"
@@ -276,9 +287,11 @@ static bool sc2_mapinit_dispatching;
 void galaxy_reset(void) {
     memset(&sc2_mapinit_status, 0, sizeof(sc2_mapinit_status));
     sc2_mapinit_dispatching = false;
+    sc2_text_tags_reset();
     galaxy_datetime_reset();
     sc2_conversation_values_clear();
     sc2_banks_reset();
+    sc2_campaign_reset();
     sc2_galaxy_cheats_reset();
     sc2_game_clock_reset();
     sc2_gmap_active = false;
@@ -292,6 +305,8 @@ void galaxy_reset(void) {
     sc2_collections_reset();
     memset(sc2_filters,0,sizeof(sc2_filters)); sc2_filter_n=1;
     memset(sc2_players,0,sizeof(sc2_players));
+    for (uint32_t i=0;i<32;i++) sc2_players[i].color_index=-1;
+    sc2_galaxy_session_reset();
     sc2_visibility_reset();
     memset(sc2_gunits,0,sizeof(sc2_gunits));
     memset(sc2_regions,0,sizeof(sc2_regions));
@@ -463,6 +478,7 @@ void galaxy_start(jass_t *vm) {
 
 void galaxy_tick(jass_t *vm) {
     uint32_t game_ms = sc2_game_clock_advance_ms();
+    sc2_text_tags_tick();
     sc2_world_tick((float)game_ms / 1000.0f);
     sc2_ev_tick(vm, game_ms);
     sc2_run_unit_orders(vm);
@@ -551,9 +567,12 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "BitMaskTrueIndex", sc2_BitMaskTrueIndex },
     { "BitMaskXorBitMask", sc2_BitMaskXorBitMask },
     { "BankExists",                          sc2_BankExists },
+    { "BankDeleteCampaignBanks",             sc2_BankDeleteCampaignBanks },
     { "BankLastCreated",                     sc2_BankLastCreated },
     { "BankLoad",                            sc2_BankLoad },
     { "BankName",                            sc2_BankName },
+    { "BankOptionGet",                       sc2_BankOptionGet },
+    { "BankOptionSet",                       sc2_BankOptionSet },
     { "BankPlayer",                          sc2_BankPlayer },
     { "BankReload",                          sc2_BankReload },
     { "BankWait",                            sc2_BankWait },
@@ -591,6 +610,14 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "CameraSave",                          sc2_CameraSave },
     { "CameraShakeStart",                    sc2_CameraShakeStart },
     { "CampaignMode",                        sc2_CampaignMode },
+    { "StoryMode",                           sc2_StoryMode },
+    { "CampaignProgressDeleteCampaignSave",  sc2_CampaignProgressDeleteCampaignSave },
+    { "CampaignProgressEnableCampaignSaves", sc2_CampaignProgressEnableCampaignSaves },
+    { "CampaignProgressEnableCampaignCompletedSaves", sc2_CampaignProgressEnableCampaignCompletedSaves },
+    { "CampaignProgressSetCampaignFinished", sc2_CampaignProgressSetCampaignFinished },
+    { "CampaignProgressSetImageFilePath",    sc2_CampaignProgressSetImageFilePath },
+    { "CampaignProgressSetText",             sc2_CampaignProgressSetText },
+    { "CampaignProgressSetTutorialFinished", sc2_CampaignProgressSetTutorialFinished },
     { "CatalogEntryClass",                   sc2_CatalogEntryClass },
     { "CatalogEntryCount",                   sc2_CatalogEntryCount },
     { "CatalogEntryGet",                     sc2_CatalogEntryGet },
@@ -772,7 +799,22 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "DialogSetImage",                      sc2_DialogSetImage },
     { "DialogSetImageVisible",               sc2_DialogSetImageVisible },
     { "DialogControlCreate",                 sc2_DialogControlCreate },
+    { "DialogControlCreateInPanel",           sc2_DialogControlCreateInPanel },
+    { "DialogControlAddItem",                sc2_DialogControlAddItem },
+    { "DialogControlRemoveItem",             sc2_DialogControlRemoveItem },
+    { "DialogControlRemoveAllItems",         sc2_DialogControlRemoveAllItems },
+    { "DialogControlSelectItem",             sc2_DialogControlSelectItem },
+    { "DialogControlClearSelectedItem",      sc2_DialogControlClearSelectedItem },
+    { "DialogControlGetItemCount",           sc2_DialogControlGetItemCount },
+    { "DialogControlGetSelectedItem",        sc2_DialogControlGetSelectedItem },
+    { "DialogControlGetPropertyAsInt",       sc2_DialogControlGetPropertyAsInt },
+    { "DialogControlGetPropertyAsText",      sc2_DialogControlGetPropertyAsText },
+    { "DialogControlGetPropertyAsString",    sc2_DialogControlGetPropertyAsString },
+    { "DialogControlGetPropertyAsColor",     sc2_DialogControlGetPropertyAsColor },
+    { "DialogControlGetPropertyAsBool",      sc2_DialogControlGetPropertyAsBool },
     { "DialogControlDestroy",                sc2_DialogControlDestroy },
+    { "DialogControlDestroyAll",             sc2_DialogControlDestroyAll },
+    { "DialogControlGetType",                sc2_DialogControlGetType },
     { "DialogControlSetSize",                sc2_DialogControlSetSize },
     { "DialogControlGetDialog",              sc2_DialogControlGetDialog },
     { "DialogControlGetWidth",               sc2_DialogControlGetWidth },
@@ -792,6 +834,10 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "DialogControlSetPropertyAsBool",      sc2_DialogControlSetPropertyAsBool },
     { "DialogControlSetPropertyAsColor",     sc2_DialogControlSetPropertyAsColor },
     { "DialogControlSetVisible",             sc2_DialogControlSetVisible },
+    { "UISetChallengeHighScore",             sc2_UISetChallengeHighScore },
+    { "UIGetChallengeHighScore",              sc2_UIGetChallengeHighScore },
+    { "UISetChallengeMode",                   sc2_UISetChallengeMode },
+    { "UISetChallengeScoreText",              sc2_UISetChallengeScoreText },
     { "DifficultyEnabled",                   sc2_DifficultyEnabled },
     { "DifficultyName",                      sc2_DifficultyName },
     { "DifficultyNameCampaign",              sc2_DifficultyNameCampaign },
@@ -878,8 +924,12 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "GameGetSpeedValue",                   sc2_GameGetSpeedValue },
     { "GameGetSpeedValueMinimum",            sc2_GameGetSpeedValueMinimum },
     { "GameIsDebugOptionSet",                sc2_GameIsDebugOptionSet },
+    { "GameIsExaminable",                    sc2_GameIsExaminable },
+    { "GameIsOnline",                        sc2_GameIsOnline },
     { "GameIsTestMap",                       sc2_GameIsTestMap },
     { "GameIsTransitionMap",                 sc2_GameIsTransitionMap },
+    { "GameTestConfigType",                  sc2_GameTestConfigType },
+    { "GameDataIsFullyDownloaded",            sc2_GameDataIsFullyDownloaded },
     { "GameMapIsBlizzard",                   sc2_GameMapIsBlizzard },
     { "GamePauseAllCharges",                 sc2_GamePauseAllCharges },
     { "GameSetBackground",                   sc2_GameSetBackground },
@@ -971,6 +1021,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "PlayerGetChargeRegen",                sc2_PlayerGetChargeRegen },
     { "PlayerGetChargeUsed",                 sc2_PlayerGetChargeUsed },
     { "PlayerGetCooldown",                   sc2_PlayerGetCooldown },
+    { "PlayerGetColorIndex",                  sc2_PlayerGetColorIndex },
     { "PlayerGetState",                      sc2_PlayerGetState },
     { "PlayerGroupActive",                   sc2_PlayerGroupActive },
     { "PlayerGroupAdd",                      sc2_PlayerGroupAdd },
@@ -999,7 +1050,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "PlayerScoreValueSetFromFixed",        sc2_PlayerScoreValueSetFromFixed },
     { "PlayerScoreValueSetFromInt",          sc2_PlayerScoreValueSetFromInt },
     { "PlayerSetAlliance",                   sc2_PlayerSetAlliance },
+    { "PlayerSetColorIndex",                  sc2_PlayerSetColorIndex },
     { "PlayerSetState",                      sc2_PlayerSetState },
+    { "PlayerStatus",                        sc2_PlayerStatus },
     { "PlayerType",                          sc2_PlayerType },
     { "PlayerValidateEffectPoint",           sc2_PlayerValidateEffectPoint },
     { "PlayerValidateEffectUnit",            sc2_PlayerValidateEffectUnit },
@@ -1072,6 +1125,8 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "StringEqual", sc2_StringEqual },
     { "StringFind", sc2_StringFind },
     { "StringExternal",                      sc2_StringExternal },
+    { "StringExternalAsset",                 sc2_StringExternalAsset },
+    { "StringExternalHotkey",                sc2_StringExternalHotkey },
     { "StringReplace", sc2_StringReplace },
     { "StringLength",                        sc2_StringLength },
     { "TextExpressionSetToken",              sc2_TextExpressionSetToken },
@@ -1112,6 +1167,33 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TechTreeUpgradeProducedAbilCmd",       sc2_TechTreeUpgradeProducedAbilCmd },
     { "TechTreeUpgradeProducedAbilCmdCount",  sc2_TechTreeUpgradeProducedAbilCmdCount },
     { "TextCase",                            sc2_TextCase },
+    { "TextReplaceWord",                     sc2_TextReplaceWord },
+    { "TextTimeFormat",                      sc2_TextTimeFormat },
+    { "TextWithColor",                       sc2_TextWithColor },
+    { "TextTagAttachToUnit",                 sc2_TextTagAttachToUnit },
+    { "TextTagCreate",                       sc2_TextTagCreate },
+    { "TextTagDestroy",                      sc2_TextTagDestroy },
+    { "TextTagLastCreated",                  sc2_TextTagLastCreated },
+    { "TextTagPause",                        sc2_TextTagPause },
+    { "TextTagSetAlignment",                 sc2_TextTagSetAlignment },
+    { "TextTagSetBackgroundBorderSize",      sc2_TextTagSetBackgroundBorderSize },
+    { "TextTagSetBackgroundImage",           sc2_TextTagSetBackgroundImage },
+    { "TextTagSetBackgroundOffset",          sc2_TextTagSetBackgroundOffset },
+    { "TextTagSetColor",                     sc2_TextTagSetColor },
+    { "TextTagSetEdgeImage",                 sc2_TextTagSetEdgeImage },
+    { "TextTagSetFadedTransparency",         sc2_TextTagSetFadedTransparency },
+    { "TextTagSetFontSize",                  sc2_TextTagSetFontSize },
+    { "TextTagSetGravity",                   sc2_TextTagSetGravity },
+    { "TextTagSetMaxSize",                   sc2_TextTagSetMaxSize },
+    { "TextTagSetPosition",                  sc2_TextTagSetPosition },
+    { "TextTagSetText",                      sc2_TextTagSetText },
+    { "TextTagSetTextAlignment",             sc2_TextTagSetTextAlignment },
+    { "TextTagSetTextShadow",                sc2_TextTagSetTextShadow },
+    { "TextTagSetTime",                      sc2_TextTagSetTime },
+    { "TextTagSetVelocity",                  sc2_TextTagSetVelocity },
+    { "TextTagShow",                         sc2_TextTagShow },
+    { "TextTagShowBackground",               sc2_TextTagShowBackground },
+    { "TextTagVisible",                      sc2_TextTagVisible },
     { "TimerCreate",                         sc2_TimerCreate },
     { "TimerGetDuration",                    sc2_TimerGetDuration },
     { "TimerGetElapsed",                     sc2_TimerGetElapsed },
@@ -1278,6 +1360,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UIAlertPoint",                        sc2_UIAlertPoint },
     { "UIAlertUnit",                         sc2_UIAlertUnit },
     { "UIClearMessages",                     sc2_UIClearMessages },
+    { "UIDisplayMessage",                    sc2_UIDisplayMessage },
+    { "GameUserDisplayMessage",              sc2_GameUserDisplayMessage },
+    { "GameUserClearMessages",               sc2_GameUserClearMessages },
     { "UIFlyerHelperClearOverride",          sc2_UIFlyerHelperClearOverride },
     { "UIFlyerHelperOverride",               sc2_UIFlyerHelperOverride },
     { "UIFrameVisible",                      sc2_UIFrameVisible },

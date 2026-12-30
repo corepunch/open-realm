@@ -28,6 +28,12 @@ typedef struct {
     bool (*reset_all)(void);
 } sc2GalaxyUserDataApi_t;
 extern sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
+typedef struct {
+    bool (*campaign_bank_index_valid)(int32_t campaign_index);
+    uint32_t (*campaign_bank_count)(int32_t player, int32_t campaign_index);
+    cstring_t (*campaign_bank_name)(int32_t player, int32_t campaign_index, uint32_t ordinal);
+} sc2GalaxyCampaignBankApi_t;
+void galaxy_set_campaign_bank_api(sc2GalaxyCampaignBankApi_t const *api);
 
 /* galaxy_set_script_dir — override the default "data/TRaynor01-galaxy" base
  * path used when resolving Galaxy include directives and script file paths. */
@@ -196,6 +202,7 @@ extern void (*sc2_galaxy_on_actor_destroy)(unsigned actor_id);
 #include "games/starcraft-2/common/sc2_unit_state.h"
 extern sc2UnitState_t *(*sc2_galaxy_unit_state)(void *ent);
 extern bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z, float *facing);
+extern int32_t (*sc2_galaxy_unit_number)(void *ent);
 /* UnitSetHeight takes an absolute world-space Z and interpolates for duration seconds. */
 extern void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
 extern void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
@@ -239,9 +246,16 @@ extern bool (*sc2_galaxy_unit_harvest)(void *ent, int resource_kind, bool *harve
 
 typedef struct {
     float properties[16]; uint32_t states, alliances[32];
-    int difficulty, type; bool active;
+    int difficulty, type, color_index; bool active;
 } sc2PlayerState_t;
 extern sc2PlayerState_t sc2_players[32];
+
+typedef struct {
+    int32_t test_config_type;
+    bool test_map, test_map_auto, examinable, online, transition_map, blizzard_map;
+    uint32_t data_fully_downloaded_players;
+} sc2GalaxySessionContext_t;
+void galaxy_set_session_context(sc2GalaxySessionContext_t const *context);
 
 /* Debug-only state inspection for bounded cinematic traces. */
 extern void *sc2_gunits[];

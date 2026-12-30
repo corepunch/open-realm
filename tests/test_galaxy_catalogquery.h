@@ -1,6 +1,7 @@
 #include "games/starcraft-2/common/sc2_catalog_query_build.h"
 #include "games/starcraft-2/common/sc2_presentation.h"
 #include "games/starcraft-2/common/sc2_userdata.h"
+#include "games/starcraft-2/game/galaxy/galaxy_catalog_enum.h"
 
 TEST(galaxy, userdata_sparse_slots_return_declared_type_defaults) {
     T_STREQ(sc2_userdata_typed_default("User"), "|");
@@ -22,6 +23,18 @@ TEST(galaxy, catalog_class_ids_read_typed_vm_integer_globals) {
     T_ASSERT(jass_globalinteger(s.j,"c_classIdCAbilEffectTarget",&value)); T_EQ(value,15);
     T_ASSERT(jass_globalinteger(s.j,"c_classIdCUnitHero",&value)); T_EQ(value,1);
     T_ASSERT(!jass_globalinteger(s.j,"missingClass",&value));
+    gal_destroy(&s);
+}
+
+TEST(galaxy, catalog_enum_value_uses_catalog_field_generated_integer) {
+    gal_state_t s=gal_new();
+    T_ASSERT(gal_run(&s,"const int c_mapKindMission=0; const int c_mapKindUpgrade=2; const int c_objectiveTypePrimary=1; void main() {}"));
+    int32_t value=-1;
+    T_ASSERT(sc2_catalog_enum_value_for_scope(s.j,"CMap","Kind","Mission",&value)); T_EQ(value,0);
+    T_ASSERT(sc2_catalog_enum_value_for_scope(s.j,"CMap","Kind","Upgrade",&value)); T_EQ(value,2);
+    T_ASSERT(sc2_catalog_enum_value_for_scope(s.j,"CObjective","Type","Primary",&value)); T_EQ(value,1);
+    T_ASSERT(!sc2_catalog_enum_value_for_scope(s.j,"CMap","Kind","Unknown",&value));
+    T_ASSERT(!sc2_catalog_enum_value_for_scope(s.j,"CMap","Kind[0]","Unknown",&value));
     gal_destroy(&s);
 }
 
@@ -125,6 +138,36 @@ static xmlDoc *test_catalog_query_read_doc(void *context,char const *root,char c
     if (!strcmp(root,"Swarm") && !strcmp(path,"GameData.xml")) xml=manifest;
     if (!strcmp(root,"Swarm") && !strcmp(path,"GameData/SC2Data.xml")) xml=data;
     return xml ? xmlReadMemory(xml,(int)strlen(xml),NULL,NULL,0) : NULL;
+}
+static xmlDoc *test_catalog_query_array_read_doc(void *context,char const *root,char const *path) {
+    (void)context;
+    static char const manifest[]="<Includes><Catalog path=\"GameData/MapData.xml\"/></Includes>";
+    static char const data[]="<Catalog><CMap id=\"StoryMission\"><ObjectiveArray value=\"ObjectiveA\"/><ObjectiveArray value=\"ObjectiveB\"/><ObjectiveArray value=\"ObjectiveC\"/><SingletonArray value=\"Solo\"/><MixedArray index=\"1\" value=\"Explicit1\"/><MixedArray value=\"Implicit0\"/><MixedArray index=\"3\" value=\"Explicit3\"/></CMap><CMap id=\"ChildMission\" parent=\"StoryMission\"><ObjectiveArray value=\"ChildA\"/></CMap></Catalog>";
+    char const *xml=NULL;
+    if (!strcmp(root,"Swarm") && !strcmp(path,"GameData.xml")) xml=manifest;
+    if (!strcmp(root,"Swarm") && !strcmp(path,"GameData/MapData.xml")) xml=data;
+    return xml ? xmlReadMemory(xml,(int)strlen(xml),NULL,NULL,0) : NULL;
+}
+TEST(galaxy, catalog_query_counts_repeated_scalar_array_nodes_by_authored_order) {
+    sc2CatalogQueryStore_t store;
+    T_ASSERT(sc2_cq_store_init(&store));
+    static char const *const roots[]={"Swarm",NULL};
+    T_ASSERT(sc2_catalog_query_load_kind(&store,53,"Map",roots,NULL,NULL,test_catalog_query_array_read_doc));
+    T_EQ(sc2_catalog_query_field_value_count(&store.query,53,"StoryMission","ObjectiveArray",1),3u);
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","ObjectiveArray[0]",1),"ObjectiveA");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","ObjectiveArray[1]",1),"ObjectiveB");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","ObjectiveArray[2]",1),"ObjectiveC");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","ObjectiveArray[3]",1),"");
+    T_EQ(sc2_catalog_query_field_value_count(&store.query,53,"StoryMission","SingletonArray",1),1u);
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","SingletonArray[0]",1),"Solo");
+    T_EQ(sc2_catalog_query_field_value_count(&store.query,53,"StoryMission","MixedArray",1),3u);
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","MixedArray[0]",1),"Implicit0");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","MixedArray[1]",1),"Explicit1");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"StoryMission","MixedArray[3]",1),"Explicit3");
+    T_EQ(sc2_catalog_query_field_value_count(&store.query,53,"ChildMission","ObjectiveArray",1),3u);
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"ChildMission","ObjectiveArray[0]",1),"ChildA");
+    T_STREQ(sc2_catalog_query_field_value(&store.query,53,"ChildMission","ObjectiveArray[1]",1),"ObjectiveB");
+    sc2_cq_store_destroy(&store);
 }
 TEST(galaxy, catalog_query_loader_reads_retail_nested_cost_path_lazily) {
     sc2CatalogQueryStore_t store;

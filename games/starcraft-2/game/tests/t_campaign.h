@@ -1,5 +1,8 @@
 /* Optional real retail campaign startup and MapInit coverage. */
 #include "shared/test.h"
+#include "games/starcraft-2/game/hud/hud_sync_frame.h"
+#include <sys/stat.h>
+#include <unistd.h>
 
 TEST(sc2_map, optional_tzeratul02_region_and_doodad_id_fixture) {
     cstring_t path = getenv("SC2_RETAIL_TZERATUL02_MAP");
@@ -34,6 +37,56 @@ static jassModule_t const sc2_userdata_test_natives[] = {
     { NULL, NULL },
 };
 
+static int32_t sc2_challenge_score_captured;
+static uint32_t sc2_challenge_score_capture(jass_t *vm) {
+    sc2_challenge_score_captured=jass_checkinteger(vm,1);
+    return 0;
+}
+static jassModule_t const sc2_challenge_score_natives[] = {
+    { "CaptureChallengeScore", sc2_challenge_score_capture },
+    { NULL, NULL },
+};
+
+TEST(sc2_ui, challenge_high_score_roundtrips_through_bank) {
+    char bank_dir[1024];
+    snprintf(bank_dir,sizeof(bank_dir),"%s",Test_TempPath(""));
+    char const *old_bank_dir=getenv("SC2_BANK_DIR");
+    char saved_bank_dir[1024]="";
+    if(old_bank_dir)snprintf(saved_bank_dir,sizeof(saved_bank_dir),"%s",old_bank_dir);
+    setenv("SC2_BANK_DIR",bank_dir,1);
+    SC2_InitGalaxyHost();galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,
+        .natives=sc2_challenge_score_natives,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm=jass_newstate();
+    T_NOT_NULL(vm);
+    if(vm) {
+        char script[]="void probe(){UISetChallengeHighScore(PlayerGroupSingle(1),\"UiworldProbe\",9182);"
+            "CaptureChallengeScore(UIGetChallengeHighScore(1,\"UiworldProbe\"));}"
+            "void reload_probe(){CaptureChallengeScore(UIGetChallengeHighScore(1,\"UiworldProbe\"));}";
+        T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+        sc2_challenge_score_captured=-1;
+        jass_callbyname(vm,"probe",false);
+        T_ASSERT(!jass_rterror_pending(vm));
+        T_EQ(sc2_challenge_score_captured,9182);
+        jass_close(vm);
+    }
+    galaxy_reset();SC2_InitGalaxyHost();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,
+        .natives=sc2_challenge_score_natives,.galaxy_natives=galaxy_get_natives()});
+    vm=jass_newstate();T_NOT_NULL(vm);
+    if(vm) {
+        char script[]="void reload_probe(){CaptureChallengeScore(UIGetChallengeHighScore(1,\"UiworldProbe\"));}";
+        T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+        sc2_challenge_score_captured=-1;
+        jass_callbyname(vm,"reload_probe",false);
+        T_ASSERT(!jass_rterror_pending(vm));
+        T_EQ(sc2_challenge_score_captured,9182);
+        jass_close(vm);
+    }
+    galaxy_reset();
+    if(old_bank_dir)setenv("SC2_BANK_DIR",saved_bank_dir,1);else unsetenv("SC2_BANK_DIR");
+}
+
 TEST(sc2_userdata, swarmstory_maps_catalog_uses_retail_fields_and_arrays) {
     char value[256];
     T_STREQ(SC2_MapCatalogProfile(), "swarmstory");
@@ -64,6 +117,9 @@ TEST(sc2_userdata, swarmstory_maps_catalog_uses_retail_fields_and_arrays) {
     T_ASSERT(SC2_MapUserDataGet("Maps", "ZLab1", "BestTime", 3, value, sizeof(value)));
     T_STREQ(value, "-1");
     T_ASSERT(!SC2_MapUserDataGet("Maps", "MissingInstance", "BestTime", 0, value, sizeof(value)));
+    T_ASSERT(SC2_MapUserDataInstanceExists("Maps", "[Default]"));
+    T_ASSERT(SC2_MapUserDataGet("Planets", "Char", "Active", 0, value, sizeof(value)));
+    T_STREQ(value, "0");
 
     char bank_dir[1024];
     snprintf(bank_dir, sizeof(bank_dir), "%s", Test_TempPath(""));
@@ -105,6 +161,15 @@ TEST(sc2_userdata, swarmstory_maps_catalog_uses_retail_fields_and_arrays) {
         "if (UserDataGetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1) != 77) { TestFail(\"bank round trip\"); }"
         "UserDataResetValue(\"Maps\", \"ZLab1\", \"BestTime\", 1);"
         "if (UserDataGetInt(\"Maps\", \"ZLab1\", \"BestTime\", 1) != -1) { TestFail(\"reset fallback\"); }"
+        "if (UserDataGetInt(\"Planets\", \"\", \"Active\", 1) != 0) { TestFail(\"empty reference default starts at zero\"); }"
+        "UserDataSetInt(\"Planets\", \"\", \"Active\", 1, 1);"
+        "if (UserDataGetInt(\"Planets\", \"\", \"Active\", 1) != 1) { TestFail(\"empty reference maps to authored default\"); }"
+        "if (UserDataGetInt(\"Planets\", \"[Default]\", \"Active\", 1) != 0) { TestFail(\"empty reference must not mutate authored default\"); }"
+        "if (UserDataGetInt(\"Planets\", \"Char\", \"Active\", 1) != 0) { TestFail(\"unwritten planet row stays zero\"); }"
+        "UserDataResetValue(\"Planets\", \"\", \"Active\", 1);"
+        "if (UserDataGetInt(\"Planets\", \"\", \"Active\", 1) != 0) { TestFail(\"empty reference reset to default zero\"); }"
+        "if (UserDataGetInt(\"Planets\", \"[Default]\", \"Active\", 1) != 0) { TestFail(\"empty reset must not mutate authored default\"); }"
+        "if (UserDataGetInt(\"Planets\", \"Char\", \"Active\", 1) != 0) { TestFail(\"planet row stays zero after default reset\"); }"
         "BankSave(b);"
         "}";
     T_ASSERT(jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY));
@@ -117,12 +182,149 @@ TEST(sc2_userdata, swarmstory_maps_catalog_uses_retail_fields_and_arrays) {
     if (old_bank_dir) setenv("SC2_BANK_DIR", saved_bank_dir, 1); else unsetenv("SC2_BANK_DIR");
 }
 
-static uiFrame_t sc2_campaign_frames[16];
+TEST(sc2_nova_userdata, campaign_map_template_reads_schema_default) {
+    char value[64];
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "CampaignMap", "Internal", 0, value, sizeof(value)));
+    (void)SC2_MapCatalogEntryCount(74);
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "CampaignMap", "Internal", 0, value, sizeof(value)));
+    SC2_InitGalaxyHost();
+    galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.natives=sc2_userdata_test_natives,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm = jass_newstate();
+    T_NOT_NULL(vm);
+    if (!vm) return;
+    char script[] =
+        "native string CatalogFieldValueGet(int catalog, string entry, string field, int player);"
+        "native string UserDataInstanceFromReference(string reference);"
+        "native int UserDataGetInt(string type, string instance, string field, int index);"
+        "native string UserDataGetUpgrade(string type, string instance, string field, int index);"
+        "native string UserDataGetGameLink(string type, string instance, string field, int index);"
+        "native string UserDataGetString(string type, string instance, string field, int index);"
+        "native void TestFail(string message);"
+        "void main() { string ref = CatalogFieldValueGet(53, \"CampaignMap\", \"UserReference\", 16);"
+        "if (ref != \"Maps;CampaignMap\") { TestFail(\"template reference expansion\"); }"
+        "string instance = UserDataInstanceFromReference(ref);"
+        "if (UserDataGetInt(\"Maps\", instance, \"Internal\", 1) != 0) { TestFail(\"catalog template reads authored default\"); }"
+        "if (UserDataGetUpgrade(\"CampaignPerk\", \"[Default]\", \"Upgrade\", 1) != null) { TestFail(\"empty upgrade is null\"); }"
+        "if (UserDataGetGameLink(\"CampaignPerk\", \"[Default]\", \"RequiredMission\", 1) != null) { TestFail(\"empty game link is null\"); }"
+        "if (UserDataGetString(\"Scenes\", \"[Default]\", \"Notes\", 1) != \"\" || UserDataGetString(\"Scenes\", \"[Default]\", \"Notes\", 1) == null) { TestFail(\"empty string stays a string\"); } }";
+    T_ASSERT(jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY));
+    jass_callbyname(vm, "main", false);
+    T_ASSERT(!jass_rterror_pending(vm));
+    T_STREQ(SC2_MapCatalogProfile(), "novastory");
+    T_ASSERT(SC2_MapCatalogEntryDefault(53, "CampaignMap"));
+    T_ASSERT(SC2_MapUserDataInstanceExists("Maps", "[Default]"));
+    T_ASSERT(!SC2_MapUserDataInstanceExists("Maps", "CampaignMap"));
+    T_ASSERT(SC2_MapUserDataGet("Maps", "CampaignMap", "Internal", 0, value, sizeof(value)));
+    T_STREQ(value, "0");
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "MissingInstance", "Internal", 0, value, sizeof(value)));
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "CampaignMap", "UnknownField", 0, value, sizeof(value)));
+    T_ASSERT(!SC2_MapUserDataGet("Maps", "CampaignMap", "Internal", 1, value, sizeof(value)));
+    jass_close(vm);
+    galaxy_reset();
+}
+
+typedef struct {
+    pfWriteType_t type;
+    int32_t integer;
+    float real;
+    vec3_t position;
+    char string[128];
+} sc2TextTagWireWrite_t;
+static sc2TextTagWireWrite_t sc2_texttag_wire_writes[64];
+static uint32_t sc2_texttag_wire_write_count, sc2_texttag_wire_multicast_count;
+static int32_t sc2_texttag_wire_font(cstring_t name, uint32_t size) {
+    return name && size ? 3 : 0;
+}
+static void sc2_texttag_wire_write(pfWriteType_t type, void const *value) {
+    if (!value || sc2_texttag_wire_write_count >=
+        sizeof(sc2_texttag_wire_writes) / sizeof(sc2_texttag_wire_writes[0])) return;
+    sc2TextTagWireWrite_t *write = &sc2_texttag_wire_writes[sc2_texttag_wire_write_count++];
+    *write = (sc2TextTagWireWrite_t){ .type = type };
+    switch (type) {
+        case PF_BYTE: case PF_SHORT: case PF_LONG: memcpy(&write->integer, value, sizeof(write->integer)); break;
+        case PF_FLOAT: memcpy(&write->real, value, sizeof(write->real)); break;
+        case PF_POSITION: memcpy(&write->position, value, sizeof(write->position)); break;
+        case PF_STRING: strlcpy(write->string, value, sizeof(write->string)); break;
+        default: break;
+    }
+}
+static void sc2_texttag_wire_multicast(vec3_t const *origin, multicast_t to) {
+    (void)origin; (void)to; sc2_texttag_wire_multicast_count++;
+}
+
+TEST(sc2_campaign, text_tag_style_writer_preserves_base_payload_color_and_generation) {
+    struct game_import saved = gi;
+    gameTestMedia_t saved_media = game_test_media;
+    gi.Write = sc2_texttag_wire_write;
+    gi.multicast = sc2_texttag_wire_multicast;
+    game_test_media.FontIndex = sc2_texttag_wire_font;
+    sc2_texttag_wire_write_count = sc2_texttag_wire_multicast_count = 0;
+    vec3_t origin = { 1.0f, 2.0f, 3.0f };
+    uint32_t const generation = UINT32_C(0x12345678);
+    T_ASSERT(SC2_HUD_EmitTextTag(7, generation, false, UINT32_C(0xa1b2c3d4), origin,
+        42, 4.5f, "wire", UINT32_C(0x11223344), 16, 9000, 3000, 5.0f, -6.0f, true));
+    T_EQ(sc2_texttag_wire_write_count, 17u);
+    T_EQ(sc2_texttag_wire_multicast_count, 1u);
+    T_EQ(sc2_texttag_wire_writes[0].integer, svc_temp_entity);
+    T_EQ(sc2_texttag_wire_writes[1].integer, TE_TEXT_TAG);
+    T_EQ(sc2_texttag_wire_writes[2].integer, 7);
+    T_EQ((uint32_t)sc2_texttag_wire_writes[3].integer, generation);
+    T_EQ((uint32_t)sc2_texttag_wire_writes[5].integer, UINT32_C(0xa1b2c3d4));
+    T_STREQ(sc2_texttag_wire_writes[9].string, "wire");
+    T_EQ((uint32_t)sc2_texttag_wire_writes[10].integer, UINT32_C(0x44332211));
+
+    sc2TextTagStyleData_t style = {0};
+    style.flags = TE_TEXT_TAG_STYLE_ACTIVE | TE_TEXT_TAG_STYLE_SHADOW | TE_TEXT_TAG_STYLE_BACKGROUND;
+    style.align_h = 2; style.align_v = 1; style.text_align_h = 1; style.text_align_v = 2;
+    style.max_width = 640.5f; style.max_height = 200.25f;
+    style.background_color = UINT32_C(0x10203040); style.edge_color = UINT32_C(0xa0b0c0d0);
+    style.background_border_x = 7.0f; style.background_border_y = 8.0f;
+    style.background_offset_x = -3.0f; style.background_offset_y = 4.0f;
+    style.gravity = 98.5f; style.background_transparency = 12.0f; style.edge_transparency = 34.0f;
+    style.edge_x[0] = 11; style.edge_y[0] = -12;
+    T_ASSERT(SC2_HUD_EmitTextTagStyle(7, generation, &style));
+    T_EQ(sc2_texttag_wire_write_count, 50u);
+    T_EQ(sc2_texttag_wire_multicast_count, 2u);
+    T_EQ(sc2_texttag_wire_writes[17].integer, svc_temp_entity);
+    T_EQ(sc2_texttag_wire_writes[18].integer, TE_TEXT_TAG_STYLE);
+    T_EQ(sc2_texttag_wire_writes[19].integer, 7);
+    T_EQ((uint32_t)sc2_texttag_wire_writes[20].integer, generation);
+    T_EQ((uint32_t)sc2_texttag_wire_writes[28].integer, UINT32_C(0x40302010));
+    T_EQ((uint32_t)sc2_texttag_wire_writes[29].integer, UINT32_C(0xd0c0b0a0));
+    T_EQ(sc2_texttag_wire_writes[39].integer, 11);
+    T_EQ(sc2_texttag_wire_writes[40].integer, -12);
+
+    sc2_texttag_wire_write_count = 0;
+    T_ASSERT(SC2_HUD_EmitTextTag(7, generation + 1, true, 0, origin, -1, 0, NULL,
+        0, 0, 0, 0, 0, 0, false));
+    T_EQ(sc2_texttag_wire_write_count, 5u);
+    T_EQ((uint32_t)sc2_texttag_wire_writes[3].integer, generation + 1);
+    T_EQ(sc2_texttag_wire_writes[4].integer, 0);
+    T_EQ(sc2_texttag_wire_multicast_count, 3u);
+    gi = saved; game_test_media = saved_media;
+}
+
+static uiFrame_t sc2_campaign_frames[512];
+static uiListBox_t sc2_campaign_listboxes[512];
+static char sc2_campaign_list_text[512][2049];
 static uint32_t sc2_campaign_frame_count;
 static uint32_t sc2_campaign_clock(void) { return sc2_test_time; }
 static void sc2_campaign_capture_write(pfWriteType_t type, void const *value) {
-    if (type == PF_UIFRAME && sc2_campaign_frame_count < 16)
-        sc2_campaign_frames[sc2_campaign_frame_count++] = *(uiFrame_t const *)value;
+    if (type != PF_UIFRAME || sc2_campaign_frame_count >= 512) return;
+    uint32_t index = sc2_campaign_frame_count++;
+    sc2_campaign_frames[index] = *(uiFrame_t const *)value;
+    if (sc2_campaign_frames[index].flags.type == FT_LISTBOX) {
+        uiFrame_t *frame = &sc2_campaign_frames[index];
+        if (frame->buffer.data && frame->buffer.size >= sizeof(uiListBox_t)) {
+            sc2_campaign_listboxes[index] = *(uiListBox_t const *)frame->buffer.data;
+            frame->buffer.data = (handle_t)&sc2_campaign_listboxes[index];
+        }
+        if (frame->text) {
+            strlcpy(sc2_campaign_list_text[index], frame->text, sizeof(sc2_campaign_list_text[index]));
+            frame->text = sc2_campaign_list_text[index];
+        }
+    }
 }
 
 TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
@@ -139,6 +341,17 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     if (!dialog) return;
     int32_t control = SC2_HUD_DialogControlCreate(dialog, 1);
     T_ASSERT(control > 0);
+    int32_t panel = SC2_HUD_DialogControlCreate(dialog, 12);
+    int32_t nested = SC2_HUD_DialogControlCreateInPanel(panel, 1);
+    int32_t nested_type = 0, nested_dialog = 0;
+    T_ASSERT(panel > 0); T_ASSERT(nested > 0);
+    T_EQ(SC2_HUD_DialogControlCreateInPanel(control, 1), 0);
+    int32_t after_rejection = SC2_HUD_DialogControlCreateInPanel(panel, 1);
+    T_EQ(after_rejection, nested + 1);
+    T_ASSERT(SC2_HUD_DialogControlGetType(nested, &nested_type)); T_EQ(nested_type, 1);
+    T_ASSERT(SC2_HUD_DialogControlGetDialog(nested, &nested_dialog)); T_EQ(nested_dialog, dialog);
+    T_ASSERT(SC2_HUD_DialogControlSetSize(panel, 1, 319, 43));
+    T_ASSERT(SC2_HUD_DialogControlSetSize(nested, 1, 317, 41));
     if (!control) {
         SC2_HUD_DialogControlsReset();
         return;
@@ -202,6 +415,16 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     bool player_one_text = false, player_one_size = false, player_one_value = false;
     bool player_one_fade = false, player_one_position = false;
     bool dialog_relative_position = false;
+    uint32_t panel_wire_number = 0;
+    for (uint32_t i = 0; i < sc2_campaign_frame_count; i++)
+        if (sc2_campaign_frames[i].flags.type == FT_FRAME && sc2_campaign_frames[i].size.width == 319 &&
+            sc2_campaign_frames[i].size.height == 43) panel_wire_number = sc2_campaign_frames[i].number;
+    bool nested_frame_serialized = false;
+    for (uint32_t i = 0; i < sc2_campaign_frame_count; i++)
+        if (sc2_campaign_frames[i].flags.type == FT_TEXT && sc2_campaign_frames[i].size.width == 317 &&
+            sc2_campaign_frames[i].size.height == 41 && sc2_campaign_frames[i].parent == panel_wire_number)
+            nested_frame_serialized = true;
+    T_ASSERT(nested_frame_serialized);
     uint32_t child_wire_number = 0, peer_wire_number = 0;
     for (uint32_t i = 0; i < sc2_campaign_frame_count; i++)
         if (sc2_campaign_frames[i].text && !strcmp(sc2_campaign_frames[i].text, "Relative target"))
@@ -270,6 +493,9 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     T_ASSERT(SC2_HUD_DialogDestroy(peer));
     T_ASSERT(!SC2_HUD_DialogSetPositionRelative(dialog, 0, peer, 8, 0, 0));
     T_ASSERT(SC2_HUD_DialogGetOffset(dialog, false, &offset)); T_EQ(offset, 7);
+    T_ASSERT(SC2_HUD_DialogControlDestroy(panel));
+    T_ASSERT(!SC2_HUD_DialogControlGetType(nested, &nested_type));
+    T_ASSERT(!SC2_HUD_DialogControlGetType(after_rejection, &nested_type));
     T_ASSERT(SC2_HUD_DialogDestroy(dialog));
     T_ASSERT(SC2_HUD_DialogDestroyAll());
     SC2_HUD_SetActivePlayer(1);
@@ -288,6 +514,69 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     gi = saved;
     sc2_test_time = saved_time;
     SC2_HUD_DialogControlsReset();
+}
+TEST(sc2_campaign, map_startloc_points_are_retained_as_points) {
+    sc2Map_t const *map=SC2_MapCurrent(); bool found=false;
+    T_NOT_NULL(map); if(!map) return;
+    fprintf(stderr,"MapInfo bytes: "); for(uint32_t i=0;i<361;i++)fprintf(stderr,"%02x",map->MapInfo.data[i]); fprintf(stderr,"\\n");
+    for(uint32_t i=0;i<map->num_objects;i++) {
+        sc2MapObject_t const *object=&map->objects[i];
+        if(object->type==SC2_OBJECT_POINT && !strcasecmp(object->type_name,"StartLoc")) { found=true; break; }
+    }
+    T_ASSERT(found);
+}
+
+
+TEST(sc2_campaign_bank, delete_uses_retail_save_index_metadata) {
+    cstring_t first=SC2_MapCampaignEntryForSaveIndex(0);
+    cstring_t last=SC2_MapCampaignEntryForSaveIndex(5);
+    T_NOT_NULL(first); T_NOT_NULL(last);
+    if(!first || !last) return;
+    T_STREQ(first,"WingsOfLiberty"); T_STREQ(last,"NovaDLC1");
+    uint32_t count=SC2_MapCatalogFieldValueCount(19,last,"CampaignData.CampaignBanks",1);
+    T_EQ(count,5);
+    if(count!=5) return;
+    char bank_dir[1024]; snprintf(bank_dir,sizeof(bank_dir),"%s",Test_TempPath("campaign-bank-delete"));
+    mkdir(bank_dir,0700);
+    char const *old_dir=getenv("SC2_BANK_DIR"); char saved_dir[1024]="";
+    if(old_dir) snprintf(saved_dir,sizeof(saved_dir),"%s",old_dir);
+    setenv("SC2_BANK_DIR",bank_dir,1);
+    SC2_InitGalaxyHost(); galaxy_reset();
+    jass_sethost(&(jassHost_t){.MemAlloc=sc2_test_alloc,.MemFree=free,.galaxy_natives=galaxy_get_natives()});
+    jass_t *vm=jass_newstate(); T_NOT_NULL(vm);
+    if(vm) {
+        char script[]="native void BankDeleteCampaignBanks(int p,int i); void remove_nova(){BankDeleteCampaignBanks(1,5);} void bad_index(){BankDeleteCampaignBanks(1,6);}";
+        T_ASSERT(jass_dobuffer_ex(vm,script,JASS_MODE_GALAXY));
+        char paths[8][1024]; memset(paths,0,sizeof(paths));
+        for(uint32_t i=0;i<count;i++) {
+            char query[96]; snprintf(query,sizeof(query),"CampaignData.CampaignBanks[%u]",i);
+            cstring_t name=SC2_MapCatalogFieldValue(19,last,query,1);
+            T_NOT_NULL(name); if(!name) continue;
+            snprintf(paths[i],sizeof(paths[i]),"%s/galaxy-bank-p1-%s.bank",bank_dir,name);
+            FILE *f=fopen(paths[i],"wb"); T_NOT_NULL(f); if(f)fclose(f);
+        }
+        char preserve[1024],other_player[1024],first_bank[1024];
+        cstring_t first_entry=SC2_MapCampaignEntryForSaveIndex(0);
+        cstring_t first_name=SC2_MapCatalogFieldValue(19,first_entry,"CampaignData.CampaignBanks[0]",1);
+        cstring_t nova_name=SC2_MapCatalogFieldValue(19,last,"CampaignData.CampaignBanks[0]",1);
+        T_NOT_NULL(first_name); T_NOT_NULL(nova_name);
+        if(!first_name || !nova_name) { jass_close(vm); galaxy_reset(); if(old_dir)setenv("SC2_BANK_DIR",saved_dir,1);else unsetenv("SC2_BANK_DIR"); return; }
+        snprintf(preserve,sizeof(preserve),"%s/galaxy-bank-p1-unrelated.bank",bank_dir);
+        snprintf(other_player,sizeof(other_player),"%s/galaxy-bank-p2-%s.bank",bank_dir,nova_name);
+        snprintf(first_bank,sizeof(first_bank),"%s/galaxy-bank-p1-%s.bank",bank_dir,first_name);
+        FILE *f=fopen(preserve,"wb");T_NOT_NULL(f);if(f)fclose(f);
+        f=fopen(other_player,"wb");T_NOT_NULL(f);if(f)fclose(f);
+        f=fopen(first_bank,"wb");T_NOT_NULL(f);if(f)fclose(f);
+        jass_callbyname(vm,"remove_nova",false); T_ASSERT(!jass_rterror_pending(vm));
+        for(uint32_t i=0;i<count;i++) if(paths[i][0]) T_ASSERT(access(paths[i],F_OK)!=0);
+        T_ASSERT(access(preserve,F_OK)==0); T_ASSERT(access(other_player,F_OK)==0); T_ASSERT(access(first_bank,F_OK)==0);
+        jass_callbyname(vm,"bad_index",false); T_ASSERT(jass_rterror_pending(vm)); jass_rterror_clear(vm);
+        jass_close(vm);
+        for(uint32_t i=0;i<count;i++) if(paths[i][0]) remove(paths[i]);
+        remove(preserve);remove(other_player);remove(first_bank);
+    }
+    galaxy_reset();
+    if(old_dir)setenv("SC2_BANK_DIR",saved_dir,1);else unsetenv("SC2_BANK_DIR");
 }
 
 TEST(sc2_campaign, retail_mapinit_executes_registered_trigger) {
@@ -543,14 +832,27 @@ TEST(sc2_campaign, dialog_controls_use_retail_layout_and_player_positions) {
     T_NOT_NULL(frames);
     T_ASSERT(count > 0);
     if (!frames || !count) return;
+    edict_t client = { .client = &sc2_clients[0] };
 
     SC2_HUD_DialogControlsReset();
+    bool initial_visible[2][2] = {{false}};
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(1, 3, &initial_visible[0][0]));
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(2, 3, &initial_visible[0][1]));
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(1, 5, &initial_visible[1][0]));
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(2, 5, &initial_visible[1][1]));
     char script[] =
         "void sc2_dialog_positions(){"
         "int c=DialogControlHookupStandard(12,\"UIContainer/FullscreenUpperContainer/ObjectivePanel\");"
         "DialogControlSetPosition(c,PlayerGroupSingle(1),0,0,30);"
         "DialogControlSetPosition(c,PlayerGroupSingle(2),2,11,30);"
+        "UISetFrameVisible(PlayerGroupAll(),3,true);UISetFrameVisible(PlayerGroupAll(),5,true);"
+        "UISetFrameVisible(PlayerGroupSingle(1),3,false);"
+        "UISetFrameVisible(PlayerGroupSingle(1),5,false);"
         "}"
+        "void sc2_dialog_items(){int c=DialogControlLastCreated();int t=DialogControlGetType(c);"
+        "int n=DialogControlGetItemCount(c,1);int s=DialogControlGetSelectedItem(c,1);"
+        "DialogControlRemoveItem(c,PlayerGroupSingle(1),0);DialogControlSelectItem(c,PlayerGroupSingle(1),0);"
+        "DialogControlClearSelectedItem(c,PlayerGroupSingle(2));DialogControlRemoveAllItems(c,PlayerGroupSingle(2));}"
         "void sc2_dialog_bad_path(){DialogControlHookupStandard(12,\"UIContainer/FullscreenUpperContainer/MissingPanel\");}";
     bool const loaded = jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY);
     T_ASSERT(loaded);
@@ -558,8 +860,19 @@ TEST(sc2_campaign, dialog_controls_use_retail_layout_and_player_positions) {
     if (!loaded || jass_rterror_pending(vm)) return;
     if (!jass_rterror_pending(vm)) jass_callbyname(vm, "sc2_dialog_positions", false);
     T_ASSERT(!jass_rterror_pending(vm));
+    bool visible = false;
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(1, 3, &visible)); T_ASSERT(!visible);
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(2, 3, &visible)); T_ASSERT(visible);
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(1, 5, &visible)); T_ASSERT(!visible);
+    T_ASSERT(SC2_HUD_GetSyncFrameVisible(2, 5, &visible)); T_ASSERT(visible);
     int32_t control = SC2_HUD_DialogControlLastCreated();
     T_ASSERT(control > 0);
+    int32_t hookup = 0;
+    T_ASSERT(SC2_HUD_DialogControlHookup(12, "UIContainer\\FullscreenUpperContainer\\ObjectivePanel", &hookup));
+    T_EQ(hookup, control);
+    T_ASSERT(SC2_HUD_DialogControlHookup(12, "$parent/$parent/GameResultDialog", &hookup));
+    T_ASSERT(!SC2_HUD_DialogControlHookup(12, "$parent/$parent/$parent/GameResultDialog", &hookup));
+    T_ASSERT(SC2_HUD_DialogControlHookup(3, "UIContainer/ConsoleUIContainer/ArmyButton", &hookup));
     T_ASSERT(SC2_HUD_DialogControlSetPosition(control, 1, 0, 0, 30));
     T_ASSERT(SC2_HUD_DialogControlSetPosition(control, 2, 2, 11, 30));
 
@@ -576,6 +889,8 @@ TEST(sc2_campaign, dialog_controls_use_retail_layout_and_player_positions) {
         T_ASSERT(SC2_HUD_BuildFrameForWrite(panel, &player_two));
         SC2_HUD_WriteEnd(NULL);
         SC2_HUD_SetActivePlayer(UINT32_MAX);
+        T_EQ(player_one.color.a, 0);
+        T_ASSERT(player_two.color.a > 0);
         T_ASSERT(player_one.points.x[FPP_MIN].used);
         T_EQ(player_one.points.x[FPP_MIN].targetPos, FPP_MIN);
         T_EQ(player_one.points.y[FPP_MIN].offset, (int16_t)(-30.0f * UI_FRAMEPOINT_SCALE));
@@ -584,6 +899,153 @@ TEST(sc2_campaign, dialog_controls_use_retail_layout_and_player_positions) {
         T_EQ(player_two.points.x[FPP_MAX].offset, (int16_t)(11.0f * UI_FRAMEPOINT_SCALE));
         T_EQ(player_two.points.y[FPP_MIN].offset, (int16_t)(-30.0f * UI_FRAMEPOINT_SCALE));
     }
+
+    uint32_t layout_count = 0;
+    sc2BaseFrame_t *layout = SC2_HUD_EnsureLayout(&layout_count);
+    sc2BaseFrame_t *resource = SC2_LayoutFindFrameByName("ResourcePanel");
+    cstring_t supply_names[] = { "SupplyLabel", "SupplyBackground", "SupplyIcon" };
+    if (layout && resource) for (uint32_t n = 0; n < sizeof(supply_names) / sizeof(*supply_names); n++) {
+        bool tested = false;
+        for (uint32_t i = 0; i < layout_count; i++) {
+            if (!layout[i].name || strcasecmp(layout[i].name, supply_names[n])) continue;
+            uint32_t parent = layout[i].parent_index;
+            bool under_resource = false;
+            while (parent < layout_count) {
+                if (parent == resource->number) { under_resource = true; break; }
+                parent = layout[parent].parent_index;
+            }
+            if (!under_resource) continue;
+            uiFrame_t player_one = {0}, player_two = {0};
+            SC2_HUD_WriteStart(LAYER_BACKGROUND); SC2_HUD_SetActivePlayer(1);
+            T_ASSERT(SC2_HUD_BuildFrameForWrite(&layout[i], &player_one)); SC2_HUD_WriteEnd(NULL);
+            SC2_HUD_WriteStart(LAYER_BACKGROUND); SC2_HUD_SetActivePlayer(2);
+            T_ASSERT(SC2_HUD_BuildFrameForWrite(&layout[i], &player_two)); SC2_HUD_WriteEnd(NULL);
+            SC2_HUD_SetActivePlayer(UINT32_MAX);
+            if (player_one.flags.type != FT_FRAME || player_one.color.a != 0 || player_one.tex.index != 0 ||
+                player_one.text || player_one.buffer.size || player_two.flags.type != layout[i].type)
+                fprintf(stderr, "sync visibility frame %s num=%u index=%u ui_flags=%08x alpha=%u/%u types=%u/%u expected=%u\n",
+                    supply_names[n], layout[i].number, i, layout[i].ui_flags,
+                    player_one.color.a, player_two.color.a, player_one.flags.type,
+                    player_two.flags.type, layout[i].type);
+            T_EQ(player_one.flags.type, FT_FRAME); T_EQ(player_one.color.a, 0);
+            T_EQ(player_one.tex.index, 0); T_NULL(player_one.text); T_EQ(player_one.buffer.size, 0);
+            T_EQ(player_two.flags.type, layout[i].type);
+            tested = true; break;
+        }
+        T_ASSERT(tested);
+    }
+
+    int32_t list_dialog=SC2_HUD_DialogCreate(180,100,4,0,0,false);
+    int32_t list=SC2_HUD_DialogControlCreate(list_dialog,5), list_type=0, item_count=0, selected_item=-2;
+    T_ASSERT(list_dialog>0); T_ASSERT(list>0);
+    T_ASSERT(SC2_HUD_DialogSetVisible(list_dialog,1,true));
+    gi.Write=sc2_campaign_capture_write;
+    T_ASSERT(SC2_HUD_DialogControlGetType(list,&list_type)); T_EQ(list_type,5);
+    T_ASSERT(SC2_HUD_DialogControlAddItem(list,1,"First"));
+    T_ASSERT(SC2_HUD_DialogControlAddItem(list,1,"Second"));
+    T_ASSERT(SC2_HUD_DialogControlAddItem(list,2,"Other player"));
+    T_ASSERT(SC2_HUD_DialogControlSelectItem(list,1,1));
+    SC2_HUD_SetActivePlayer(1);
+    sc2_campaign_frame_count = 0;
+    SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
+    SC2_HUD_WriteDialogControls(&client, frames, count);
+    SC2_HUD_WriteEnd(NULL);
+    bool list_serialized = false;
+    for (uint32_t i = 0; i < sc2_campaign_frame_count; i++) {
+        uiFrame_t const *frame = &sc2_campaign_frames[i];
+        if (frame->flags.type == FT_LISTBOX && frame->text && !strcmp(frame->text, "First\nSecond\n")) {
+            uiListBox_t const *wire = frame->buffer.data;
+            list_serialized = wire && wire->selectedIndex == 1 &&
+                frame->buffer.size == sizeof(*wire);
+        }
+    }
+    T_ASSERT(list_serialized);
+    jass_callbyname(vm,"sc2_dialog_items",false); T_ASSERT(!jass_rterror_pending(vm));
+    T_ASSERT(SC2_HUD_DialogControlGetItemState(list,1,&item_count,&selected_item));
+    T_EQ(item_count,1); T_EQ(selected_item,0);
+    T_ASSERT(SC2_HUD_DialogControlGetItemState(list,2,&item_count,&selected_item));
+    T_EQ(item_count,0); T_EQ(selected_item,-1);
+    T_ASSERT(SC2_HUD_DialogControlClearSelectedItem(list,1));
+    T_ASSERT(SC2_HUD_DialogControlRemoveAllItems(list,1));
+    T_ASSERT(SC2_HUD_DialogControlGetItemState(list,1,&item_count,&selected_item));
+    T_EQ(item_count,0); T_EQ(selected_item,-1);
+
+    int32_t long_list=SC2_HUD_DialogControlCreate(list_dialog,5);
+    char item_text[256]; memset(item_text, 'x', sizeof(item_text)-1); item_text[sizeof(item_text)-1]='\0';
+    for (int i=0; i<8; i++) T_ASSERT(SC2_HUD_DialogControlAddItem(long_list,1,item_text));
+    T_ASSERT(!SC2_HUD_DialogControlAddItem(long_list,1,"x"));
+    sc2_campaign_frame_count = 0;
+    SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_ReserveDialogControls(frames, count);
+    SC2_HUD_WriteDialogControls(&client, frames, count);
+    SC2_HUD_WriteEnd(NULL);
+    bool full_list_serialized=false;
+    for (uint32_t i=0; i<sc2_campaign_frame_count; i++) {
+        uiFrame_t const *frame=&sc2_campaign_frames[i];
+        if (frame->flags.type==FT_LISTBOX && frame->text && strlen(frame->text)==2048) {
+            uint32_t newlines=0;
+            for (cstring_t p=frame->text; *p; p++) if (*p=='\n') newlines++;
+            full_list_serialized=newlines==8 && frame->buffer.size==sizeof(uiListBox_t);
+        }
+    }
+    T_ASSERT(full_list_serialized);
+
+    T_ASSERT(SC2_HUD_SetChallengeMode(1,true));
+    T_ASSERT(SC2_HUD_SetChallengeScoreText(1,"UiworldProbe","Best score 9182"));
+    sc2_campaign_frame_count=0;
+    SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_SetActivePlayer(1);
+    SC2_HUD_WriteChallengeUI(&client,frames,count);
+    sc2BaseFrame_t *challenge_button=SC2_LayoutFindFrameByName("ChallengeButton");
+    T_NOT_NULL(challenge_button);
+    bool challenge_button_visible=false;
+    if (challenge_button) {
+        uiFrame_t serialized_button={0};
+        T_ASSERT(SC2_HUD_BuildFrameForWrite(challenge_button,&serialized_button));
+        for (uint32_t i=0;i<sc2_campaign_frame_count;i++)
+            if (sc2_campaign_frames[i].number==serialized_button.number) {
+                challenge_button_visible=sc2_campaign_frames[i].flags.type==FT_FRAME &&
+                    sc2_campaign_frames[i].color.a>0;
+            }
+    }
+    SC2_HUD_WriteEnd(NULL);
+    SC2_HUD_SetActivePlayer(UINT32_MAX);
+    bool challenge_score_visible=false,challenge_name_visible=false;
+    for(uint32_t i=0;i<sc2_campaign_frame_count;i++) {
+        uiFrame_t const *frame=&sc2_campaign_frames[i];
+        if(frame->text&&!strcmp(frame->text,"Best score 9182"))challenge_score_visible=true;
+        if(frame->text&&!strcmp(frame->text,"UiworldProbe"))challenge_name_visible=true;
+    }
+    T_ASSERT(challenge_button_visible);
+    T_ASSERT(challenge_score_visible);
+    T_ASSERT(challenge_name_visible);
+    T_ASSERT(SC2_HUD_SetChallengeMode(1,false));
+    sc2_campaign_frame_count=0;
+    SC2_HUD_WriteStart(LAYER_BACKGROUND);
+    SC2_HUD_SetActivePlayer(1);
+    SC2_HUD_WriteChallengeUI(&client,frames,count);
+    challenge_button=SC2_LayoutFindFrameByName("ChallengeButton");
+    bool challenge_button_hidden=false;
+    if (challenge_button) {
+        uiFrame_t serialized_button={0};
+        T_ASSERT(SC2_HUD_BuildFrameForWrite(challenge_button,&serialized_button));
+        for (uint32_t i=0;i<sc2_campaign_frame_count;i++)
+            if (sc2_campaign_frames[i].number==serialized_button.number)
+                challenge_button_hidden=sc2_campaign_frames[i].flags.type==FT_FRAME &&
+                    sc2_campaign_frames[i].color.a==0;
+    }
+    SC2_HUD_WriteEnd(NULL);
+    SC2_HUD_SetActivePlayer(UINT32_MAX);
+    T_ASSERT(challenge_button_hidden);
+    SC2_HUD_SetActivePlayer(UINT32_MAX);
+    T_ASSERT(SC2_HUD_DialogControlDestroyAll(list_dialog));
+    T_ASSERT(SC2_HUD_DialogDestroy(list_dialog));
+
+    T_ASSERT(SC2_HUD_SetSyncFrameVisible(1, 3, initial_visible[0][0]));
+    T_ASSERT(SC2_HUD_SetSyncFrameVisible(2, 3, initial_visible[0][1]));
+    T_ASSERT(SC2_HUD_SetSyncFrameVisible(1, 5, initial_visible[1][0]));
+    T_ASSERT(SC2_HUD_SetSyncFrameVisible(2, 5, initial_visible[1][1]));
 
     jass_callbyname(vm, "sc2_dialog_bad_path", false);
     T_ASSERT(jass_rterror_pending(vm));

@@ -77,6 +77,20 @@ TEST(galaxy, trigger_debug_type_file_rejects_unsafe_names) {
     galaxy_reset(); gal_destroy(&s);
 }
 
+TEST(galaxy, trigger_debug_output_reaches_game_ui_when_requested) {
+    gal_state_t s = gal_new();
+    galaxy_reset(); gal_use_natives(); test_game_msg_count = 0;
+    T_ASSERT(gal_run(&s,
+        "native void TriggerDebugOutput(int type,text inText,bool includeGameUI);\n"
+        "native text StringToText(string text);\n"
+        "void main() { TriggerDebugOutput(1,StringToText(\"galaxy-ui-debug\"),true);\n"
+        "TriggerDebugOutput(1,StringToText(\"console-only\"),false); }\n"));
+    T_EQ(test_game_msg_count, 32);
+    T_ASSERT(!strcmp(test_game_msg, "galaxy-ui-debug"));
+    T_ASSERT(!jass_rterror_pending(s.j));
+    galaxy_reset(); gal_destroy(&s);
+}
+
 TEST(galaxy, unitref_from_variable_tracks_later_assignment) {
     gal_state_t s = gal_new();
     galaxy_reset(); gal_ent_reset(); gal_ent_bind(); gal_use_natives();

@@ -29,6 +29,7 @@ typedef struct {
     bool live;
     bool retired;
     bool loaded;
+    uint32_t options;
     char name[96];
     int player;
     int count;
@@ -251,20 +252,30 @@ static uint32_t sc2_BankPlayer(jass_t *j) {
     int id = sc2_bank_id(j, 1);
     return jass_pushinteger(j, id ? sc2_banks[id - 1].player : -1);
 }
+static uint32_t sc2_BankOptionGet(jass_t *j) {
+    int id=sc2_bank_id(j,1), option=jass_checkinteger(j,2);
+    if(option!=0){jass_rterror(j,"BankOptionGet supports only c_bankOptionSignature (0)");return jass_pushboolean(j,false);}
+    return jass_pushboolean(j,id&&(sc2_banks[id-1].options&1u)!=0);
+}
+static uint32_t sc2_BankOptionSet(jass_t *j) {
+    int id=sc2_bank_id(j,1), option=jass_checkinteger(j,2); bool enabled=jass_checkboolean(j,3);
+    if(option!=0){jass_rterror(j,"BankOptionSet supports only c_bankOptionSignature (0)");return 0;}
+    if(id){if(enabled)sc2_banks[id-1].options|=1u;else sc2_banks[id-1].options&=~1u;}
+    return 0;
+}
 
-static uint32_t sc2_BankSave(jass_t *j) {
-    int id = sc2_bank_id(j, 1);
+static bool sc2_bank_save_id(jass_t *j, int id) {
     char path[1024], tmp[1100];
     FILE *f;
     bool ok;
     uint32_t magic = SC2_BANK_MAGIC;
     uint16_t version = SC2_BANK_FORMAT_VERSION;
-    if (!id) return 0;
+    if (id<1||id>SC2_BANK_MAX||!sc2_banks[id-1].live) return false;
     sc2Bank_t *b = &sc2_banks[id - 1];
     if (!sc2_bank_path(j, b->name, b->player, path, sizeof(path)) ||
-        snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return 0;
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return false;
     f = fopen(tmp, "wb");
-    if (!f) { jass_rterror(j, "BankSave: cannot create bank file"); return 0; }
+    if (!f) { jass_rterror(j, "BankSave: cannot create bank file"); return false; }
     uint32_t count = (uint32_t)b->count;
     ok = fwrite(&magic, sizeof(magic), 1, f) == 1 && fwrite(&version, sizeof(version), 1, f) == 1 &&
         fwrite(&count, sizeof(count), 1, f) == 1;
@@ -283,7 +294,13 @@ static uint32_t sc2_BankSave(jass_t *j) {
     }
     if (fflush(f) != 0) ok = false;
     if (fclose(f) != 0) ok = false;
-    if (!ok || rename(tmp, path) != 0) { remove(tmp); jass_rterror(j, "BankSave: write/replace failed"); }
+    if (!ok || rename(tmp, path) != 0) { remove(tmp); jass_rterror(j, "BankSave: write/replace failed"); return false; }
+    return true;
+}
+
+static uint32_t sc2_BankSave(jass_t *j) {
+    int id=sc2_bank_id(j,1);
+    if(id)sc2_bank_save_id(j,id);
     return 0;
 }
 
@@ -298,6 +315,37 @@ static uint32_t sc2_BankRemove(jass_t *j) {
     memset(b, 0, sizeof(*b));
     b->retired = true;
     if (sc2_bank_last == id) sc2_bank_last = 0;
+    return 0;
+}
+static uint32_t sc2_BankDeleteCampaignBanks(jass_t *j) {
+    int player=jass_checkinteger(j,1), campaign_index=jass_checkinteger(j,2);
+    if(player<0||player>=SC2_GALAXY_HOST_PLAYERS){jass_rterror(j,"BankDeleteCampaignBanks player outside [0,31]");return 0;}
+    if(campaign_index<0||!sc2_galaxy_campaign_banks.campaign_bank_index_valid||
+       !sc2_galaxy_campaign_banks.campaign_bank_index_valid(campaign_index)){
+        jass_rterror(j,"BankDeleteCampaignBanks campaign index has no authored campaign SaveName");return 0;
+    }
+    if(!sc2_galaxy_campaign_banks.campaign_bank_count||!sc2_galaxy_campaign_banks.campaign_bank_name){
+        jass_rterror(j,"BankDeleteCampaignBanks requires authored GameData campaign bank metadata");return 0;
+    }
+    uint32_t count=sc2_galaxy_campaign_banks.campaign_bank_count(player,campaign_index);
+    if(count>SC2_BANK_MAX){jass_rterror(j,"BankDeleteCampaignBanks authored bank count exceeds local limit");return 0;}
+    /* Validate the whole GameData list before removing any file. */
+    for(uint32_t i=0;i<count;i++){
+        cstring_t name=sc2_galaxy_campaign_banks.campaign_bank_name(player,campaign_index,i); char path[1024];
+        if(!name||!*name||!strcmp(name,"campaign-progress")||!sc2_bank_path(j,name,player,path,sizeof(path))){
+            if(!jass_rterror_pending(j))jass_rterror(j,"BankDeleteCampaignBanks received invalid authored bank metadata");
+            return 0;
+        }
+    }
+    for(uint32_t i=0;i<count;i++){
+        cstring_t name=sc2_galaxy_campaign_banks.campaign_bank_name(player,campaign_index,i); char path[1024];
+        if(!sc2_bank_path(j,name,player,path,sizeof(path))) return 0;
+        for(int bank=0;bank<SC2_BANK_MAX;bank++) if(sc2_banks[bank].live&&sc2_banks[bank].player==player&&!strcmp(sc2_banks[bank].name,name)){
+            if(sc2_bank_last==bank+1)sc2_bank_last=0;
+            free(sc2_banks[bank].values);memset(&sc2_banks[bank],0,sizeof(sc2_banks[bank]));sc2_banks[bank].retired=true;
+        }
+        if(remove(path)!=0&&errno!=ENOENT){jass_rterror(j,"BankDeleteCampaignBanks could not remove an authored campaign bank");return 0;}
+    }
     return 0;
 }
 
@@ -339,6 +387,25 @@ static sc2BankValue_t *sc2_bank_value(jass_t *j, int id, cstring_t section, cstr
     return v;
 }
 
+static int sc2_bank_open_named(jass_t *j, cstring_t name, int player) {
+    char path[1024];
+    for (int id=1; id<=SC2_BANK_MAX; id++) {
+        sc2Bank_t *bank=&sc2_banks[id-1];
+        if (bank->live&&bank->player==player&&!strcmp(bank->name,name)) return id;
+    }
+    if (!sc2_bank_path(j,name,player,path,sizeof(path))) return 0;
+    int id;
+    for (id=1;id<=SC2_BANK_MAX&&(sc2_banks[id-1].live||sc2_banks[id-1].retired);id++);
+    if (id>SC2_BANK_MAX) { jass_rterror(j,"BankLoad: bank handle capacity exhausted");return 0; }
+    sc2BankValue_t *values=NULL;int count=0,capacity=0;
+    if (!sc2_bank_load_file(j,path,&values,&count,&capacity,true)) return 0;
+    sc2Bank_t *bank=&sc2_banks[id-1];
+    memset(bank,0,sizeof(*bank));
+    bank->live=bank->loaded=true;bank->player=player;bank->count=count;bank->capacity=capacity;bank->values=values;
+    strlcpy(bank->name,name,sizeof(bank->name));sc2_bank_last=id;
+    return id;
+}
+
 static uint32_t sc2_BankValueSetFromInt(jass_t *j) {
     int id = sc2_bank_id(j, 1);
     if (id) { sc2BankValue_t *v = sc2_bank_value(j, id, jass_checkstring(j, 2), jass_checkstring(j, 3), SC2_BANK_INT, true); if (v) snprintf(v->value, sizeof(v->value), "%d", jass_checkinteger(j, 4)); }
@@ -347,6 +414,48 @@ static uint32_t sc2_BankValueSetFromInt(jass_t *j) {
 static uint32_t sc2_BankValueGetAsInt(jass_t *j) {
     int id = sc2_bank_id(j, 1); sc2BankValue_t *v = id ? sc2_bank_value(j, id, jass_checkstring(j, 2), jass_checkstring(j, 3), SC2_BANK_INT, false) : NULL;
     return jass_pushinteger(j, v ? atoi(v->value) : 0);
+}
+
+static bool sc2_bank_challenge_score_set(jass_t *j,int player,cstring_t challenge,int32_t score) {
+    if(player<0||player>31||!challenge||!*challenge||strlen(challenge)>=64) {
+        jass_rterror(j,"Challenge score: invalid player or challenge name");return false;
+    }
+    int id=sc2_bank_open_named(j,"Challenge",player);
+    if(!id)return false;
+    sc2BankValue_t *value=sc2_bank_value(j,id,challenge,"Score",SC2_BANK_INT,true);
+    if(!value)return false;
+    snprintf(value->value,sizeof(value->value),"%d",score);
+    return sc2_bank_save_id(j,id);
+}
+
+static bool sc2_bank_challenge_score_get(jass_t *j,int player,cstring_t challenge,int32_t *score) {
+    if(player<0||player>31||!challenge||!*challenge||strlen(challenge)>=64||!score) {
+        jass_rterror(j,"Challenge score: invalid player or challenge name");return false;
+    }
+    int id=sc2_bank_open_named(j,"Challenge",player);
+    if(!id)return false;
+    sc2BankValue_t *value=sc2_bank_value(j,id,challenge,"Score",SC2_BANK_INT,false);
+    *score=0;
+    if(!value)return true;
+    char *end=NULL;
+    long parsed=strtol(value->value,&end,10);
+    if(end==value->value||*end||parsed<INT32_MIN||parsed>INT32_MAX) {
+        jass_rterror(j,"Challenge score: invalid stored score");return false;
+    }
+    *score=(int32_t)parsed;
+    return true;
+}
+
+static bool sc2_bank_challenge_text_set(jass_t *j,int player,cstring_t challenge,cstring_t text) {
+    if(player<0||player>31||!challenge||!*challenge||strlen(challenge)>=64||!text||strlen(text)>=256) {
+        jass_rterror(j,"Challenge score text: invalid player, challenge name, or text");return false;
+    }
+    int id=sc2_bank_open_named(j,"Challenge",player);
+    if(!id)return false;
+    sc2BankValue_t *value=sc2_bank_value(j,id,challenge,"ScoreText",SC2_BANK_TEXT,true);
+    if(!value)return false;
+    strlcpy(value->value,text,sizeof(value->value));
+    return sc2_bank_save_id(j,id);
 }
 static uint32_t sc2_BankValueSetFromFlag(jass_t *j) {
     int id = sc2_bank_id(j, 1); if (id) { sc2BankValue_t *v = sc2_bank_value(j, id, jass_checkstring(j, 2), jass_checkstring(j, 3), SC2_BANK_FLAG, true); if (v) strlcpy(v->value, jass_checkboolean(j, 4) ? "1" : "0", sizeof(v->value)); } return 0;

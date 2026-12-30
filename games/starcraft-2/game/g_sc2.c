@@ -30,6 +30,57 @@ static cstring_t SC2_GalaxyMapName(void) {
     sc2Map_t const *map = SC2_MapCurrent();
     return map && map->map_name[0] ? map->map_name : NULL;
 }
+static bool SC2_GalaxySettingBool(cstring_t name, bool fallback) {
+    cstring_t value=gi.CvarString ? gi.CvarString(name,fallback ? "1" : "0") : NULL;
+    if(!value) return fallback;
+    if(!strcmp(value,"1") || !strcasecmp(value,"true")) return true;
+    if(!strcmp(value,"0") || !strcasecmp(value,"false")) return false;
+    fprintf(stderr,"SC2 Galaxy: invalid boolean launch setting %s='%s'\n",name,value);
+    return fallback;
+}
+static int32_t SC2_GalaxySettingInt(cstring_t name, int32_t fallback) {
+    cstring_t value=gi.CvarString ? gi.CvarString(name,NULL) : NULL;
+    if(!value || !*value) return fallback;
+    char *end=NULL; long parsed=strtol(value,&end,10);
+    if(!end || *end || parsed<INT32_MIN || parsed>INT32_MAX) {
+        fprintf(stderr,"SC2 Galaxy: invalid integer launch setting %s='%s'\n",name,value);
+        return fallback;
+    }
+    return (int32_t)parsed;
+}
+static cstring_t SC2_GalaxyCampaignEntry(int32_t campaign_index) {
+    return campaign_index<0 ? NULL : SC2_MapCampaignEntryForSaveIndex((uint32_t)campaign_index);
+}
+static bool SC2_GalaxyCampaignBankIndexValid(int32_t campaign_index) {
+    return SC2_GalaxyCampaignEntry(campaign_index)!=NULL;
+}
+static uint32_t SC2_GalaxyCampaignBankCount(int32_t player,int32_t campaign_index) {
+    cstring_t entry=SC2_GalaxyCampaignEntry(campaign_index);
+    if(player<0 || player>=SC2_GALAXY_HOST_PLAYERS || !entry) return 0;
+    return SC2_MapCatalogFieldValueCount(19,entry,"CampaignData.CampaignBanks",player);
+}
+static cstring_t SC2_GalaxyCampaignBankName(int32_t player,int32_t campaign_index,uint32_t ordinal) {
+    cstring_t entry=SC2_GalaxyCampaignEntry(campaign_index);
+    if(player<0 || player>=SC2_GALAXY_HOST_PLAYERS || !entry || ordinal>=SC2_GalaxyCampaignBankCount(player,campaign_index)) return NULL;
+    char path[96]; snprintf(path,sizeof(path),"CampaignData.CampaignBanks[%u]",ordinal);
+    cstring_t value=SC2_MapCatalogFieldValue(19,entry,path,player);
+    return value && *value ? value : NULL;
+}
+static void SC2_GalaxyApplySessionContext(void) {
+    sc2GalaxySessionContext_t context={
+        .test_config_type=SC2_GalaxySettingInt("sc2_galaxy_test_config_type",0),
+        .test_map=SC2_GalaxySettingBool("sc2_galaxy_test_map",false),
+        .test_map_auto=SC2_GalaxySettingBool("sc2_galaxy_test_map_auto",false),
+        .examinable=SC2_GalaxySettingBool("sc2_galaxy_examinable",false),
+        .online=SC2_GalaxySettingBool("online_mode",false),
+        .transition_map=SC2_GalaxySettingBool("sc2_galaxy_transition_map",false),
+        .blizzard_map=SC2_GalaxySettingBool("sc2_galaxy_blizzard_map",false),
+        .data_fully_downloaded_players=(uint32_t)SC2_GalaxySettingInt("sc2_galaxy_data_fully_downloaded_players",0)
+    };
+    galaxy_set_session_context(&context);
+    sc2GalaxyCampaignBankApi_t campaign_banks={SC2_GalaxyCampaignBankIndexValid,SC2_GalaxyCampaignBankCount,SC2_GalaxyCampaignBankName};
+    galaxy_set_campaign_bank_api(&campaign_banks);
+}
 
 static uint32_t G_WriteClientDatagram(edict_t *ent, uint8_t *data, uint32_t size) {
     (void)ent;
@@ -747,6 +798,11 @@ static bool SC2_GalaxyUnitIsAlive(void *ent_ptr) {
     edict_t *ent = (edict_t *)ent_ptr;
     return ent && ent->inuse && SC2_UnitAlive(SC2_UnitState(ent));
 }
+static int32_t SC2_GalaxyUnitNumber(void *ent_ptr) {
+    edict_t *ent = ent_ptr;
+    return ent && ent >= sc2_edicts && ent < sc2_edicts + globals.num_edicts
+        ? (int32_t)(ent - sc2_edicts) : -1;
+}
 
 static void SC2_GalaxyUnitMove(void *ent_ptr, float x, float y) {
 #ifdef SC2_DEBUG_CUTSCENE
@@ -867,6 +923,8 @@ static bool SC2_GalaxyMapBounds(float *x1,float *y1,float *x2,float *y2) { box2_
 static bool SC2_GalaxyRegionIdByName(cstring_t name,uint32_t *id) { sc2MapRegion_t const *r=SC2_MapRegionByName(name);if(!r||!id)return false;*id=r->id;return true; }
 
 static void SC2_InitGalaxyHost(void) {
+    sc2GalaxyCampaignBankApi_t campaign_banks={SC2_GalaxyCampaignBankIndexValid,SC2_GalaxyCampaignBankCount,SC2_GalaxyCampaignBankName};
+    galaxy_set_campaign_bank_api(&campaign_banks);
     galaxy_set_server_cheat_query(SC2_GalaxyServerCheatsEnabled);
     sc2_galaxy_on_camera          = SC2_GalaxySetCamera;
     sc2_galaxy_on_cinematic       = SC2_GalaxyCinematicMode;
@@ -903,6 +961,7 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_unit_state = SC2_UnitState;
     sc2_galaxy_unit_changed = SC2_UnitChanged;
     sc2_galaxy_unit_location = SC2_UnitLocation;
+    sc2_galaxy_unit_number = SC2_GalaxyUnitNumber;
     sc2_galaxy_unit_set_height = SC2_GalaxyUnitSetHeight;
     sc2_galaxy_unit_set_scale = SC2_GalaxyUnitSetScale;
     sc2_galaxy_unit_from_id = SC2_UnitFromId;
@@ -1018,8 +1077,10 @@ static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
     galaxy_set_script_dir(mapFilename);
     galaxy_set_storage_path(SC2_GalaxyStoragePath);
     sc2_level.vm = galaxy_open(Game_ReadFile, gi.GetTime, gi.MemAlloc, gi.MemFree);
-    if (sc2_level.vm)
+    if (sc2_level.vm) {
+        SC2_GalaxyApplySessionContext();
         galaxy_start(sc2_level.vm);  /* map globals, then trigger registration */
+    }
     return true;
 }
 

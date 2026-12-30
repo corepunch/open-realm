@@ -36,6 +36,15 @@ static cstring_t test_conversation_index(cstring_t state_id, uint32_t index) {
 }
 
 /* Standalone Galaxy tests link game natives without the game-owned HUD module. */
+static uint32_t test_game_msg_count;
+static char test_game_msg[256];
+bool SC2_HUD_DisplayMessage(uint32_t player, int32_t area, cstring_t message) {
+    if (player >= 32 || area < 0 || area > 9 || !message || strlen(message) >= sizeof(test_game_msg)) return false;
+    test_game_msg_count++;
+    snprintf(test_game_msg, sizeof(test_game_msg), "%s", message);
+    return true;
+}
+void SC2_HUD_ClearMessages(uint32_t player, int32_t area) { (void)player; (void)area; }
 bool SC2_HUD_DialogControlHookup(int32_t type, cstring_t path, int32_t *control) {
     (void)type; (void)path; (void)control; return false;
 }
@@ -44,6 +53,7 @@ static int32_t test_dialog_w[256], test_dialog_h[256], test_control_w[256], test
 static float test_control_value[256];
 static float test_dialog_alpha[256];
 static int32_t test_dialog_x[256], test_dialog_y[256];
+static int32_t test_control_type[256], test_control_parent[256];
 static float test_control_fixed[256][32][3];
 static bool test_dialog_visible[256][32], test_control_visible[256][32];
 static bool test_control_enabled[256][32];
@@ -53,12 +63,13 @@ bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
     (void)player; (void)offset_x; (void)offset_y; return control > 1000 && anchor >= 0 && anchor <= 8;
 }
 bool SC2_HUD_DialogControlSetPositionRelative(int32_t c,uint32_t p,int32_t a,int32_t r,int32_t ra,int32_t x,int32_t y) { (void)x;(void)y;return p<32&&a>=0&&a<=8&&r>=0&&ra>=0&&ra<=8&&c>1000&&c<=1000+test_dialog_control_next; }
-void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; memset(test_dialog_w,0,sizeof(test_dialog_w));memset(test_dialog_h,0,sizeof(test_dialog_h));memset(test_control_w,0,sizeof(test_control_w));memset(test_control_h,0,sizeof(test_control_h));memset(test_control_dialog,0,sizeof(test_control_dialog));memset(test_control_value,0,sizeof(test_control_value));memset(test_dialog_alpha,0,sizeof(test_dialog_alpha));memset(test_control_fixed,0,sizeof(test_control_fixed));memset(test_dialog_visible,0,sizeof(test_dialog_visible));memset(test_control_visible,0,sizeof(test_control_visible));memset(test_control_enabled,1,sizeof(test_control_enabled)); }
+void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; memset(test_dialog_w,0,sizeof(test_dialog_w));memset(test_dialog_h,0,sizeof(test_dialog_h));memset(test_control_w,0,sizeof(test_control_w));memset(test_control_h,0,sizeof(test_control_h));memset(test_control_dialog,0,sizeof(test_control_dialog));memset(test_control_type,0,sizeof(test_control_type));memset(test_control_parent,0,sizeof(test_control_parent));memset(test_control_value,0,sizeof(test_control_value));memset(test_dialog_alpha,0,sizeof(test_dialog_alpha));memset(test_control_fixed,0,sizeof(test_control_fixed));memset(test_dialog_visible,0,sizeof(test_dialog_visible));memset(test_control_visible,0,sizeof(test_control_visible));memset(test_control_enabled,1,sizeof(test_control_enabled)); }
 int32_t SC2_HUD_DialogCreate(int32_t w, int32_t h, int32_t a, int32_t x, int32_t y, bool modal) {
     (void)a; (void)x; (void)y; (void)modal;int32_t id=++test_dialog_next;if(id<256){test_dialog_w[id]=w;test_dialog_h[id]=h;}return id;
 }
 int32_t SC2_HUD_DialogLastCreated(void) { return test_dialog_next; }
-int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { (void)t;int32_t id=1000+(++test_dialog_control_next);if(test_dialog_control_next<256)test_control_dialog[test_dialog_control_next]=d;return id; }
+int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { if(d<=0||d>test_dialog_next||test_dialog_control_next>=255)return 0;int32_t id=1000+(++test_dialog_control_next);test_control_dialog[test_dialog_control_next]=d;test_control_type[test_dialog_control_next]=t;return id; }
+int32_t SC2_HUD_DialogControlCreateInPanel(int32_t panel, int32_t t) { if(panel<1001||panel>1255)return 0;int32_t i=panel-1000;if(i>test_dialog_control_next||test_control_type[i]!=12)return 0;int32_t child=SC2_HUD_DialogControlCreate(test_control_dialog[i],t);if(child>1000)test_control_parent[child-1000]=panel;return child; }
 bool SC2_HUD_DialogDestroy(int32_t d) { return d > 0 && d <= test_dialog_next; }
 bool SC2_HUD_DialogDestroyAll(void) { return true; }
 bool SC2_HUD_DialogSetTitle(int32_t d,cstring_t title) { return d>0&&d<=test_dialog_next&&title; }
@@ -1446,6 +1457,19 @@ TEST(galaxy, vm_objective_lifecycle) {
 
 TEST(galaxy, vm_dialog_native_family) {
     gal_state_t s = gal_new();
+    SC2_HUD_DialogControlsReset();
+    T_EQ(SC2_HUD_DialogControlCreateInPanel(99999, 1), 0);
+    int32_t test_dialog = SC2_HUD_DialogCreate(100, 50, 4, 0, 0, false);
+    int32_t text_control = SC2_HUD_DialogControlCreate(test_dialog, 1);
+    int32_t test_panel = SC2_HUD_DialogControlCreate(test_dialog, 12);
+    int32_t test_child = SC2_HUD_DialogControlCreateInPanel(test_panel, 1);
+    T_ASSERT(test_child > 1000);
+    T_EQ(SC2_HUD_DialogControlCreateInPanel(text_control, 1), 0);
+    if (test_child > 1000) {
+        T_EQ(test_control_parent[test_child - 1000], test_panel);
+        T_EQ(test_control_dialog[test_child - 1000], test_dialog);
+    }
+    SC2_HUD_DialogControlsReset();
     galaxy_reset();
     jass_sethost(&MAKE(jassHost_t, .MemAlloc = gal_alloc, .MemFree = gal_free,
         .natives = gal_assert_natives, .galaxy_natives = galaxy_get_natives()));
@@ -1462,6 +1486,8 @@ TEST(galaxy, vm_dialog_native_family) {
         "if (!DialogIsVisible(d, 0)) { TestFail(\"dialog visibility query\"); }"
         "int c = DialogControlCreate(d, 1);"
         "if (c == 0 || DialogControlLastCreated() != c) { TestFail(\"control identity\"); }"
+        "int panel = DialogControlCreate(d, 12); int nested = DialogControlCreateInPanel(panel, 1);"
+        "if (nested == 0 || DialogControlGetDialog(nested) != d) { TestFail(\"panel child identity\"); }"
         "DialogControlSetSize(c, PlayerGroupAll(), 120, 24);"
         "DialogControlSetPosition(c, PlayerGroupAll(), 4, 0, 0);"
         "DialogControlSetPositionRelative(c, PlayerGroupAll(), 0, peer, 8, 2, 3);"
@@ -2690,6 +2716,17 @@ TEST(galaxy, vm_event_time_and_player) {
 #include "test_galaxy_eventcore.h"
 #include "test_galaxy_triggerlife.h"
 #include "test_galaxy_regions.h"
+#include "test_galaxy_session.h"
+
+/* Galaxy host text natives need a localization provider; catalog VM tests use
+ * stable source keys and do not load a retail language archive. */
+cstring_t SC2_HUD_Localized(cstring_t key) {
+    if (key && !strcmp(key, "Param/Value/TextTest")) return "Localized text value";
+    if (key && !strcmp(key, "Param/Expression/TextTest")) return "Hello ~Name~";
+    return key ? key : "";
+}
+#include "test_galaxy_text.h"
+#include "test_galaxy_ui_frames.h"
 
 
 #endif /* BZ_TESTS */

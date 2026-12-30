@@ -270,6 +270,15 @@ Protocol 15 briefly sent WC3 noise parameters (magnitude, velocity, `vertOnly`) 
 waveform in `client/cl_view.c`; protocol 17 replaced that with these offsets, and older peers are
 rejected by the versioned handshake.
 
+## SC2 rich text tags
+
+Protocol 26 appends the generation-keyed `TE_TEXT_TAG_STYLE` temp event. The existing `TE_TEXT_TAG` payload
+is unchanged and remains the path for basic world labels and WC3 text tags. SC2 sends a bounded style snapshot
+only after a rich property changes; it carries image configstring indices rather than asset paths. The client
+ignores stale generations and validates dimensions, alignment, colors, image indices and finite values before
+applying a snapshot. Protocol 25 peers are rejected by the existing strict signon version check. This changes
+the network protocol but does not change saves or game-state structs.
+
 ## Key files
 
 | File | Purpose |

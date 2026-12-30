@@ -287,10 +287,12 @@ test-sc2-campaign: $(SC2_TEST_BINARY) install-share
 	@test -f "$(SC2_CAMPAIGN_DATA)/Maps/Campaign/TRaynor01.SC2Map" || { echo "SC2_CAMPAIGN_DATA is missing Maps/Campaign/TRaynor01.SC2Map: $(SC2_CAMPAIGN_DATA)" >&2; exit 2; }
 	@mkdir -p "$(TESTS_DIR)"
 	@if [ -n "$$SC2_BANK_DIR" ]; then \
-		$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'; \
+		$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*' && \
+		$(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign_bank.*'; \
 	else bank_dir=$$(mktemp -d "$(TESTS_DIR)/.campaign-banks.XXXXXX") || exit 1; trap 'rm -rf "$$bank_dir"' EXIT; \
 		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*' && \
-		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*'; fi
+		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign.*' && \
+		SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_CAMPAIGN_DATA)" +dedicated 1 +map Maps/Campaign/TRaynor01.SC2Map +com_frame_limit 1 +test 'sc2_campaign_bank.*'; fi
 
 .PHONY: test-sc2-userdata-retail
 test-sc2-userdata-retail: $(SC2_TEST_BINARY) install-share

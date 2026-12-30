@@ -16,7 +16,7 @@
 #define PORT_SERVER 27910
 #endif
 #define PORT_SERVER_STRING BZ_XSTR(PORT_SERVER)
-#define BZ_PROTOCOL_VERSION 25 // v25 typed camera preference during signon; reject peers with the old input contract
+#define BZ_PROTOCOL_VERSION 26 // v26 generation-scoped rich text tag style event; reject legacy wire peers
 
 
 typedef struct entityState_s entityState_t;

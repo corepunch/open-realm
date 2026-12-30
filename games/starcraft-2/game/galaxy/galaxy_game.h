@@ -1,5 +1,7 @@
 /* galaxy_game.h — string, text, color, game, AI, and data-table natives */
-static uint32_t sc2_StringExternal(jass_t *j)     { cstring_t s = jass_checkstring(j,1); return jass_pushstring(j, s ? s : ""); }
+static uint32_t sc2_StringExternal(jass_t *j)     { cstring_t s = jass_checkstring(j,1); return jass_pushstring(j, SC2_HUD_Localized(s ? s : "")); }
+static uint32_t sc2_StringExternalHotkey(jass_t *j) { return sc2_StringExternal(j); }
+static uint32_t sc2_StringExternalAsset(jass_t *j) { return sc2_StringExternal(j); }
 
 /* Text expressions keep token values per expression ID until map shutdown. GameStrings
  * templates use ~CODE~ tokens; c_textExpressionTokenMain replaces the externalized template. */
@@ -46,8 +48,8 @@ static uint32_t sc2_TextExpressionAssemble(jass_t *j) {
     cstring_t id = jass_checkstring(j, 1);
     if (!id) id = "";
     sc2TextToken_t const *main = sc2_text_token(id, SC2_TEXT_EXPR_MAIN, strlen(SC2_TEXT_EXPR_MAIN));
-    /* StringExternal does not consult GameStrings yet, so the externalized template is the ID itself. */
-    cstring_t src = main ? main->value : id;
+    cstring_t localized = SC2_HUD_Localized(id);
+    cstring_t src = main ? main->value : localized;
     size_t size = strlen(src) + 1;
     for (cstring_t s = src; (s = strchr(s, '~')); ) {
         cstring_t end = strchr(s + 1, '~');
@@ -121,7 +123,6 @@ static uint32_t sc2_AITimePause(jass_t *j) {
 static uint32_t sc2_AITimeIsPaused(jass_t *j) { return jass_pushboolean(j, sc2_ai_paused); }
 static uint32_t sc2_AIGetTime(jass_t *j) { return jass_pushnumber(j, (float)sc2_clock_ms[2] / 1000.0f); }
 static uint32_t sc2_AIDisableAllScouting(jass_t *j)          { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_CampaignMode(jass_t *j)                  { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_FixedToInt(jass_t *j)  { return jass_pushinteger(j, (int32_t)jass_checknumber(j, 1)); }
 static uint32_t sc2_BoolToInt(jass_t *j) { return jass_pushinteger(j, jass_checkboolean(j, 1) ? 1 : 0); }
 static uint32_t sc2_FixedToString(jass_t *j) {
@@ -238,9 +239,6 @@ static uint32_t sc2_GameCheatsEnabled(jass_t *j) {
     return jass_pushboolean(j, enabled);
 }
 static uint32_t sc2_GameIsDebugOptionSet(jass_t *j)          { (void)j; return jass_pushboolean(j, false); }
-static uint32_t sc2_GameIsTestMap(jass_t *j)                 { (void)j; return jass_pushboolean(j, false); }
-static uint32_t sc2_GameIsTransitionMap(jass_t *j)           { (void)j; return jass_pushboolean(j, false); }
-static uint32_t sc2_GameMapIsBlizzard(jass_t *j)             { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GamePauseAllCharges(jass_t *j)           { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_IntToFixed(jass_t *j) { return jass_pushnumber(j, (float)jass_checkinteger(j, 1)); }
 static uint32_t sc2_IntToString(jass_t *j) {
@@ -314,12 +312,5 @@ static uint32_t sc2_StringToText(jass_t *j) {
     return jass_pushstring(j, s ? s : "");
 }
 static uint32_t sc2_TextCase(jass_t *j) {
-    cstring_t src  = jass_checkstring(j, 1);
-    bool upper  = jass_checkboolean(j, 2);
-    if (!src) return jass_pushstring(j, "");
-    char buf[512]; int32_t i = 0;
-    for (; src[i] && i < (int32_t)sizeof(buf) - 1; i++)
-        buf[i] = (char)(upper ? toupper((unsigned char)src[i]) : tolower((unsigned char)src[i]));
-    buf[i] = '\0';
-    return jass_pushstring(j, buf);
+    return sc2_StringCase(j);
 }

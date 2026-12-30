@@ -225,11 +225,90 @@ static bool sc2_cq_path(char *out,size_t cap,char const * parent,xmlNode *node,b
     if (has) { size_t n=strlen(index); if (used+n+2>=cap) return false; out[used++]='['; memcpy(out+used,index,n); used+=n; out[used++]=']'; }
     out[used]='\0'; return true;
 }
+typedef struct { xmlChar const *name; uint32_t total, explicit_count, next_index; } sc2CqSiblingGroup_t;
+static uint32_t sc2_cq_xml_name_hash(xmlChar const *name) {
+    uint32_t h=2166136261u;
+    for (xmlChar const *p=name;*p;++p) h=(h^*p)*16777619u;
+    return h ? h : 1;
+}
+static int32_t sc2_cq_sibling_group_find(sc2CqSiblingGroup_t const *groups,uint32_t const *slots,
+                                         uint32_t capacity,xmlChar const *name) {
+    uint32_t at=sc2_cq_xml_name_hash(name)&(capacity-1);
+    while (slots[at]) {
+        uint32_t group=slots[at]-1;
+        if (!strcmp((char const *)groups[group].name,(char const *)name)) return (int32_t)group;
+        at=(at+1)&(capacity-1);
+    }
+    return -1;
+}
+static bool sc2_cq_name_ends_array(xmlChar const *name) {
+    size_t n=strlen((char const *)name);
+    return n>=5 && !strcasecmp((char const *)name+n-5,"Array");
+}
+static bool sc2_cq_explicit_index_used(xmlNode *parent,xmlChar const *name,uint32_t index) {
+    char text[192],*end=NULL;
+    for (xmlNode *s=parent ? parent->children : NULL;s;s=s->next) {
+        if (s->type!=XML_ELEMENT_NODE || strcmp((char const *)s->name,(char const *)name) ||
+            !sc2_cq_xml_attr(s,"index",text,sizeof(text))) continue;
+        unsigned long parsed=strtoul(text,&end,10);
+        if (end!=text && !*end && parsed==index) return true;
+    }
+    return false;
+}
 static bool sc2_cq_parse_fields(sc2CatalogQueryStore_t *s,uint32_t entry,xmlNode *node,char const * parent_path,bool root) {
+    uint32_t child_count=0;
+    for (xmlNode *c=node ? node->children : NULL;c;c=c->next)
+        if (c->type==XML_ELEMENT_NODE) ++child_count;
+    uint32_t group_capacity=16;
+    while (group_capacity<child_count*2u) {
+        if (group_capacity>UINT32_MAX/2u) return false;
+        group_capacity*=2u;
+    }
+    sc2CqSiblingGroup_t *groups=child_count ? calloc(child_count,sizeof(*groups)) : NULL;
+    uint32_t *group_slots=child_count ? calloc(group_capacity,sizeof(*group_slots)) : NULL;
+    if (child_count && (!groups || !group_slots)) { free(groups); free(group_slots); return false; }
+    uint32_t group_count=0;
+    for (xmlNode *c=node ? node->children : NULL;c;c=c->next) {
+        if (c->type!=XML_ELEMENT_NODE) continue;
+        uint32_t at=sc2_cq_xml_name_hash(c->name)&(group_capacity-1);
+        while (group_slots[at] && strcmp((char const *)groups[group_slots[at]-1].name,(char const *)c->name))
+            at=(at+1)&(group_capacity-1);
+        if (!group_slots[at]) {
+            group_slots[at]=++group_count;
+            groups[group_count-1].name=c->name;
+        }
+        sc2CqSiblingGroup_t *group=&groups[group_slots[at]-1];
+        ++group->total;
+        char index[192];
+        if (sc2_cq_xml_attr(c,"index",index,sizeof(index))) ++group->explicit_count;
+    }
+    bool ok=true;
     for (xmlNode *c=node ? node->children : NULL;c;c=c->next) {
         if (c->type!=XML_ELEMENT_NODE) continue;
         char path[512],value[4096],type[64];
-        if (!sc2_cq_path(path,sizeof(path),parent_path,c,root)) return false;
+        if (!sc2_cq_path(path,sizeof(path),parent_path,c,root)) { ok=false; break; }
+        int32_t group_i=sc2_cq_sibling_group_find(groups,group_slots,group_capacity,c->name);
+        if (group_i<0) { ok=false; break; }
+        sc2CqSiblingGroup_t *group=&groups[group_i];
+        char explicit_index[192];
+        bool has_explicit=sc2_cq_xml_attr(c,"index",explicit_index,sizeof(explicit_index));
+        bool indexed=has_explicit || group->total>1 || sc2_cq_name_ends_array(c->name);
+        if (indexed && !has_explicit) {
+            uint32_t index=group->next_index;
+            while (group->explicit_count && sc2_cq_explicit_index_used(c->parent,c->name,index)) {
+                if (index==UINT32_MAX) { ok=false; break; }
+                ++index;
+            }
+            if (!ok) break;
+            if (index==UINT32_MAX) { ok=false; break; }
+            group->next_index=index+1;
+            size_t used=strlen(path);
+            if (used>=3 && !strcmp(path+used-3,"[0]") && sc2_cq_has_index_child(c)) {
+                path[used-3]='\0'; used-=3;
+            }
+            int written=snprintf(path+used,sizeof(path)-used,"[%u]",index);
+            if (written<0 || (size_t)written>=sizeof(path)-used) { ok=false; break; }
+        }
         uint32_t scope=s->query.entries[entry].scope;
         uint32_t name=sc2_cq_intern(s,(char const *)c->name);
         uint32_t flags=(sc2_cq_xml_attr(c,"index",(char[192]){0},192) || sc2_cq_has_index_child(c)) ? SC2_CATALOG_QUERY_ARRAY : 0;
@@ -246,15 +325,16 @@ static bool sc2_cq_parse_fields(sc2CatalogQueryStore_t *s,uint32_t entry,xmlNode
         else if (category==1) type_i=sc2_cq_intern(s,"string");
         else if (category==3) type_i=sc2_cq_intern(s,"fixed");
         else if (category==7) type_i=sc2_cq_intern(s,"int");
-        if (!name || !sc2_cq_add_field(s,scope,name,type_i,category,flags)) return false;
+        if (!name || !sc2_cq_add_field(s,scope,name,type_i,category,flags)) { ok=false; break; }
         if (has_value) {
             uint32_t path_i=sc2_cq_intern(s,path),text_i=sc2_cq_intern(s,value);
             if (!path_i || !sc2_cq_add_value(s,entry,path_i,text_i,SC2_CATALOG_QUERY_ANY_PLAYER) ||
-                !sc2_cq_add_schema_path(s,scope,path,value)) return false;
+                !sc2_cq_add_schema_path(s,scope,path,value)) { ok=false; break; }
         }
-        if (c->children && !sc2_cq_parse_fields(s,entry,c,path,false)) return false;
+        if (c->children && !sc2_cq_parse_fields(s,entry,c,path,false)) { ok=false; break; }
     }
-    return true;
+    free(groups); free(group_slots);
+    return ok;
 }
 static bool sc2_cq_parse_doc(sc2CatalogQueryStore_t *s,int32_t catalog,char const * prefix,
         void *context,char const * root,xmlDoc *doc,sc2CatalogQueryReadDoc_t read_doc,uint32_t depth) {

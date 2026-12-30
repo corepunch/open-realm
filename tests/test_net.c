@@ -2194,6 +2194,30 @@ TEST(net, ui_frame_delta_preserves_text_length) {
     T_EQ(out.textLength, 19);
 }
 
+TEST(net, ui_frame_delta_roundtrips_full_dialog_list_payload) {
+    uint8_t buf[4096];
+    char text[2049];
+    sizeBuf_t sb = make_msg_buf(buf, sizeof(buf));
+    uiFrame_t from = {0}, to = { .number = 9, .flags = { .type = FT_LISTBOX } }, out = {0};
+    uint32_t bits = 0;
+    int number;
+
+    memset(text, 'x', sizeof(text) - 1);
+    for (size_t i = 255; i < sizeof(text) - 1; i += 256) text[i] = '\n';
+    text[sizeof(text) - 1] = '\0';
+    to.text = text;
+    MSG_WriteDeltaUIFrame(&sb, &from, &to, true);
+    sb.readcount = 0;
+    number = MSG_ReadEntityBits(&sb, &bits);
+    MSG_ReadDeltaUIFrame(&sb, &out, number, bits);
+
+    T_EQ(number, 9);
+    T_EQ(out.flags.type, FT_LISTBOX);
+    T_NOT_NULL(out.text);
+    T_EQ(strlen(out.text), 2048);
+    T_STREQ(out.text, text);
+}
+
 TEST(net, ui_frame_delta_preserves_extension_and_gamepad_flags) {
     uint8_t buf[128];
     sizeBuf_t sb = make_msg_buf(buf, sizeof(buf));

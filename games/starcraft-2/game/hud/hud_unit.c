@@ -76,6 +76,8 @@ void SC2_HUD_PrepareUnitPanel(edict_t const *unit, uint32_t selected_count) {
 void SC2_HUD_Update(edict_t *client) {
     if (!client || !client->client) return;
     uint32_t player=client->client->ps.number,count=0;
+    SC2_HUD_WriteMessages(client);
+    SC2_HUD_WriteMessages(client);
     edict_t *selected=NULL,*edicts=globals.edicts;
     uint64_t hash=1469598103934665603ull;
     for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {

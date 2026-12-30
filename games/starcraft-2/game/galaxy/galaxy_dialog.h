@@ -111,8 +111,122 @@ static uint32_t sc2_DialogControlCreate(jass_t *j) {
     int32_t d=jass_checkinteger(j,1), t=jass_checkinteger(j,2), id=SC2_HUD_DialogControlCreate(d,t);
     if(!id){jass_rterror(j,"DialogControlCreate: unsupported control type or invalid dialog");return 0;} return jass_pushinteger(j,id);
 }
+static uint32_t sc2_DialogControlCreateInPanel(jass_t *j) {
+    int32_t panel=jass_checkinteger(j,1), type=jass_checkinteger(j,2);
+    int32_t id=SC2_HUD_DialogControlCreateInPanel(panel,type);
+    if(!id){jass_rterror(j,"DialogControlCreateInPanel: unsupported control type or invalid panel");return 0;}
+    return jass_pushinteger(j,id);
+}
+static uint32_t sc2_DialogControlAddItem(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);cstring_t text=jass_checkstring(j,3);
+    if(!players){jass_rterror(j,"DialogControlAddItem: invalid playergroup");return 0;}
+    for(int32_t i=0;i<players->count;i++)if(players->items[i]<0||players->items[i]>=32||
+        !SC2_HUD_DialogControlAddItem(control,(uint32_t)players->items[i],text)){jass_rterror(j,"DialogControlAddItem: invalid list control, player, text, or capacity");return 0;}
+    return 0;
+}
+static uint32_t sc2_DialogControlRemoveItem(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);int32_t index=jass_checkinteger(j,3);
+    if(!players){jass_rterror(j,"DialogControlRemoveItem: invalid playergroup");return 0;}
+    for(int32_t i=0;i<players->count;i++)if(players->items[i]<0||players->items[i]>=32||
+        !SC2_HUD_DialogControlRemoveItem(control,(uint32_t)players->items[i],index)){jass_rterror(j,"DialogControlRemoveItem: invalid list control, player, or index");return 0;}
+    return 0;
+}
+static uint32_t sc2_DialogControlRemoveAllItems(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);
+    if(!players){jass_rterror(j,"DialogControlRemoveAllItems: invalid playergroup");return 0;}
+    for(int32_t i=0;i<players->count;i++)if(players->items[i]<0||players->items[i]>=32||
+        !SC2_HUD_DialogControlRemoveAllItems(control,(uint32_t)players->items[i])){jass_rterror(j,"DialogControlRemoveAllItems: invalid list control or player");return 0;}
+    return 0;
+}
+static uint32_t sc2_DialogControlSelectItem(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);int32_t index=jass_checkinteger(j,3);
+    if(!players){jass_rterror(j,"DialogControlSelectItem: invalid playergroup");return 0;}
+    for(int32_t i=0;i<players->count;i++)if(players->items[i]<0||players->items[i]>=32||
+        !SC2_HUD_DialogControlSelectItem(control,(uint32_t)players->items[i],index)){jass_rterror(j,"DialogControlSelectItem: invalid list control, player, or index");return 0;}
+    return 0;
+}
+static uint32_t sc2_DialogControlClearSelectedItem(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);
+    if(!players){jass_rterror(j,"DialogControlClearSelectedItem: invalid playergroup");return 0;}
+    for(int32_t i=0;i<players->count;i++)if(players->items[i]<0||players->items[i]>=32||
+        !SC2_HUD_DialogControlClearSelectedItem(control,(uint32_t)players->items[i])){jass_rterror(j,"DialogControlClearSelectedItem: invalid list control or player");return 0;}
+    return 0;
+}
+static uint32_t sc2_DialogControlGetItemCount(jass_t *j) {
+    int32_t count=0,selected=0,control=jass_checkinteger(j,1),player=jass_checkinteger(j,2);
+    if(player<0||player>=32||!SC2_HUD_DialogControlGetItemState(control,(uint32_t)player,&count,&selected))
+        jass_rterror(j,"DialogControlGetItemCount: invalid list control or player");
+    return jass_pushinteger(j,count);
+}
+static uint32_t sc2_DialogControlGetSelectedItem(jass_t *j) {
+    int32_t count=0,selected=-1,control=jass_checkinteger(j,1),player=jass_checkinteger(j,2);
+    if(player<0||player>=32||!SC2_HUD_DialogControlGetItemState(control,(uint32_t)player,&count,&selected))
+        jass_rterror(j,"DialogControlGetSelectedItem: invalid list control or player");
+    return jass_pushinteger(j,selected);
+}
+static uint32_t sc2_DialogControlGetPropertyAsInt(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1),property=jass_checkinteger(j,2),player=jass_checkinteger(j,3),value=0;
+    if(player<0||player>=32){jass_rterror(j,"DialogControlGetPropertyAsInt: invalid player");return jass_pushinteger(j,0);}
+    if(property==14||property==15) {
+        int32_t width=0,height=0;
+        if(!SC2_HUD_DialogControlGetSize(control,(uint32_t)player,&width,&height))jass_rterror(j,"DialogControlGetPropertyAsInt: invalid control");
+        value=property==14?width:height;
+    } else if(property==22||property==23) {
+        int32_t count=0,selected=-1;
+        if(!SC2_HUD_DialogControlGetItemState(control,(uint32_t)player,&count,&selected))jass_rterror(j,"DialogControlGetPropertyAsInt: property requires a list control");
+        value=property==22?count:selected;
+    } else { jass_rterror(j,"DialogControlGetPropertyAsInt: unsupported property"); }
+    return jass_pushinteger(j,value);
+}
+static uint32_t sc2_DialogControlGetPropertyAsText(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1),property=jass_checkinteger(j,2),player=jass_checkinteger(j,3);
+    cstring_t value=NULL;
+    if(player<0||player>=32||(property!=1&&property!=11)||
+       !SC2_HUD_DialogControlGetText(control,(uint32_t)player,property==11,&value)) {
+        jass_rterror(j,"DialogControlGetPropertyAsText: unsupported property or invalid control/player");
+        return jass_pushstring(j,"");
+    }
+    return jass_pushstring(j,value?value:"");
+}
+static uint32_t sc2_DialogControlGetPropertyAsString(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1),property=jass_checkinteger(j,2),player=jass_checkinteger(j,3);
+    cstring_t value=NULL;
+    if(player<0||player>=32||(property!=4&&property!=21)||
+       !SC2_HUD_DialogControlGetString(control,(uint32_t)player,property,&value)) {
+        jass_rterror(j,"DialogControlGetPropertyAsString: unsupported property or invalid control/player");
+        return jass_pushstring(j,"");
+    }
+    return jass_pushstring(j,value?value:"");
+}
+static uint32_t sc2_DialogControlGetPropertyAsColor(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1),property=jass_checkinteger(j,2),player=jass_checkinteger(j,3);
+    uint32_t value=0;
+    if(player<0||player>=32||property!=6||
+       !SC2_HUD_DialogControlGetColor(control,(uint32_t)player,&value)) {
+        jass_rterror(j,"DialogControlGetPropertyAsColor: unsupported property or invalid control/player");
+        return jass_pushinteger(j,0);
+    }
+    return jass_pushinteger(j,(int32_t)value);
+}
+static uint32_t sc2_DialogControlGetPropertyAsBool(jass_t *j) {
+    int32_t control=jass_checkinteger(j,1),property=jass_checkinteger(j,2),player=jass_checkinteger(j,3);bool value=false,ok=false;
+    if(player>=0&&player<32&&property==12)ok=SC2_HUD_DialogControlIsVisible(control,(uint32_t)player,&value);
+    else if(player>=0&&player<32&&property==13)ok=SC2_HUD_DialogControlIsEnabled(control,(uint32_t)player,&value);
+    if(!ok)jass_rterror(j,"DialogControlGetPropertyAsBool: unsupported property or invalid control/player");
+    return jass_pushboolean(j,value);
+}
 static uint32_t sc2_DialogControlDestroy(jass_t *j) {
     int32_t id=jass_checkinteger(j,1); if(!SC2_HUD_DialogControlDestroy(id))jass_rterror(j,"DialogControlDestroy: invalid control");return 0;
+}
+static uint32_t sc2_DialogControlDestroyAll(jass_t *j) {
+    int32_t dialog=jass_checkinteger(j,1);
+    if(!SC2_HUD_DialogControlDestroyAll(dialog))jass_rterror(j,"DialogControlDestroyAll: invalid dialog");
+    return 0;
+}
+static uint32_t sc2_DialogControlGetType(jass_t *j) {
+    int32_t type=0;
+    if(!SC2_HUD_DialogControlGetType(jass_checkinteger(j,1),&type))jass_rterror(j,"DialogControlGetType: invalid control");
+    return jass_pushinteger(j,type);
 }
 static uint32_t sc2_DialogControlSetSize(jass_t *j) {
     int32_t c=jass_checkinteger(j,1);sc2GGroup_t *g=sc2_player_group_arg(j,2);int32_t w=jass_checkinteger(j,3),h=jass_checkinteger(j,4);
@@ -199,8 +313,12 @@ static uint32_t sc2_DialogControlSetPropertyAsText(jass_t *j) {
 static uint32_t sc2_DialogControlSetPropertyAsString(jass_t *j) {
     int32_t c=jass_checkinteger(j,1),prop=jass_checkinteger(j,2);sc2GGroup_t *g=sc2_player_group_arg(j,3);cstring_t value=jass_checkstring(j,4);
     if(!g){jass_rterror(j,"DialogControlSetPropertyAsString: invalid playergroup");return 0;}
-    if(prop!=4){jass_rterror(j,"DialogControlSetPropertyAsString: unsupported property");return 0;}
-    for(int32_t i=0;i<g->count;i++)if(!SC2_HUD_DialogControlSetImage(c,(uint32_t)g->items[i],value)){jass_rterror(j,"DialogControlSetPropertyAsString: invalid control, player, or image");return 0;}
+    if(prop!=4&&prop!=21){jass_rterror(j,"DialogControlSetPropertyAsString: unsupported property");return 0;}
+    for(int32_t i=0;i<g->count;i++) {
+        bool ok=prop==4?SC2_HUD_DialogControlSetImage(c,(uint32_t)g->items[i],value):
+            SC2_HUD_DialogControlSetText(c,(uint32_t)g->items[i],value);
+        if(g->items[i]<0||g->items[i]>=32||!ok){jass_rterror(j,"DialogControlSetPropertyAsString: invalid control, player, or value");return 0;}
+    }
     return 0;
 }
 static uint32_t sc2_DialogControlSetPropertyAsInt(jass_t *j) {
@@ -236,8 +354,12 @@ static uint32_t sc2_DialogControlGetPropertyAsFixed(jass_t *j) {
 static uint32_t sc2_DialogControlSetPropertyAsBool(jass_t *j) {
     int32_t c=jass_checkinteger(j,1),prop=jass_checkinteger(j,2);sc2GGroup_t *g=sc2_player_group_arg(j,3);bool value=jass_checkboolean(j,4);
     if(!g){jass_rterror(j,"DialogControlSetPropertyAsBool: invalid playergroup");return 0;}
-    if(prop!=12){jass_rterror(j,"DialogControlSetPropertyAsBool: unsupported property");return 0;}
-    for(int32_t i=0;i<g->count;i++)if(!SC2_HUD_DialogControlSetVisible(c,(uint32_t)g->items[i],value)){jass_rterror(j,"DialogControlSetPropertyAsBool: invalid control or player");return 0;}
+    if(prop!=12&&prop!=13){jass_rterror(j,"DialogControlSetPropertyAsBool: unsupported property");return 0;}
+    for(int32_t i=0;i<g->count;i++) {
+        bool ok=prop==12?SC2_HUD_DialogControlSetVisible(c,(uint32_t)g->items[i],value):
+            SC2_HUD_DialogControlSetEnabled(c,(uint32_t)g->items[i],value);
+        if(g->items[i]<0||g->items[i]>=32||!ok){jass_rterror(j,"DialogControlSetPropertyAsBool: invalid control or player");return 0;}
+    }
     return 0;
 }
 static uint32_t sc2_DialogControlSetPropertyAsColor(jass_t *j) {

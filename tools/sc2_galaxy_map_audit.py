@@ -437,12 +437,119 @@ def build_report(maps_root: pathlib.Path, galaxy_root: pathlib.Path) -> dict[str
     }
 
 
+def native_family(name: str) -> str:
+    """Return the leading API family token used by native names."""
+    if name in {"ACos", "ATan", "AbsF", "AbsI", "AngleBetweenPoints", "Ceiling", "Cos",
+                "DistanceBetweenPoints", "Floor", "FloorI", "MaxF", "MaxI", "MidPoint",
+                "MinF", "MinI", "Pow", "Sin", "SquareRoot", "Tan"}:
+        return "Math"
+    acronym = re.match(r"^[A-Z]+(?=[A-Z][a-z])", name)
+    if acronym:
+        return acronym.group(0)
+    word = re.match(r"^[A-Z][a-z]*", name)
+    return word.group(0) if word else "Other"
+
+
+def coverage_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Summarize a unique map union; duplicate map reachability counts once."""
+    if not isinstance(report, dict) or not isinstance(report.get("reports"), list) or not isinstance(report.get("signature_inventory"), dict):
+        raise ValueError("audit report is missing reports or signature_inventory")
+    if not isinstance(report.get("map_count"), int) or report["map_count"] != len(report["reports"]):
+        raise ValueError("audit report map_count does not match reports")
+    reachable: set[str] = set()
+    for row in report["reports"]:
+        names=row.get("reachable_declared_natives") if isinstance(row,dict) else None
+        if not isinstance(names,list) or any(not isinstance(name,str) for name in names):
+            raise ValueError("audit report has an invalid reachable native list")
+        reachable.update(names)
+    inventory = report["signature_inventory"]
+    for name in reachable:
+        record=inventory.get(name)
+        if not isinstance(record,dict) or record.get("registration_status") not in {"registered","placeholder_candidate","missing"}:
+            raise ValueError(f"audit report has invalid registration status for {name}")
+    summary: dict[str, Any] = {
+        "map_count": report.get("map_count", 0), "reachable": len(reachable),
+        "registered": 0, "candidates": [], "missing": [], "families": {},
+    }
+    by_family: dict[str, set[str]] = defaultdict(set)
+    for name in reachable:
+        by_family[native_family(name)].add(name)
+        status = inventory[name]["registration_status"]
+        if status != "missing":
+            summary["registered"] += 1
+        if status == "placeholder_candidate":
+            summary["candidates"].append(name)
+        elif status == "missing":
+            summary["missing"].append(name)
+    for family, names in sorted(by_family.items()):
+        candidates = sorted(n for n in names if inventory[n]["registration_status"] == "placeholder_candidate")
+        missing = sorted(n for n in names if inventory[n]["registration_status"] == "missing")
+        summary["families"][family] = {
+            "reachable": len(names), "registered": len(names)-len(missing),
+            "candidates": len(candidates), "missing": len(missing),
+        }
+    summary["candidates"].sort(); summary["missing"].sort()
+    return summary
+
+
+def format_coverage_summary(report: dict[str, Any]) -> str:
+    summary = coverage_summary(report)
+    registry = report.get("host_registry", {})
+    declarations = report.get("native_declarations", {})
+    lines = [
+        "## Current Reachable Native Coverage",
+        "",
+        f"The static union covers {summary['map_count']} maps and {summary['reachable']} unique reachable declarations. "
+        f"{summary['registered']} have host registrations, including {len(summary['candidates'])} heuristic candidates. "
+        f"{len(summary['missing'])} have no host binding. Across all retail Galaxy sources there are "
+        f"{declarations.get('all_retail_galaxy_files_union', 0)} unique declarations; "
+        f"{registry.get('registered_from_all_retail_galaxy_files', 0)} names are registered and "
+        f"{registry.get('unregistered_from_all_retail_galaxy_files', 0)} are unregistered. "
+        "Registration does not establish signature or behavioral support.",
+        "",
+        "| Family | Reachable | Registered | Candidate | Unregistered |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for family, row in summary["families"].items():
+        lines.append(f"| {family} | {row['reachable']} | {row['registered']} | {row['candidates']} | {row['missing']} |")
+    for key, title in (("missing", "Reachable names with no host binding"),
+                       ("candidates", "Reachable registered heuristic candidates")):
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for name in summary[key]: grouped[native_family(name)].append(name)
+        lines.extend(["", f"### {title}", "", "<details markdown=\"1\">",
+                      f"<summary>{len(summary[key])} names, grouped by API family</summary>", ""])
+        for family in sorted(grouped):
+            lines.append(f"- **{family}:** " + ", ".join(f"`{name}`" for name in sorted(grouped[family])))
+        lines.extend(["", "</details>"])
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--maps-root", required=True, type=pathlib.Path)
-    parser.add_argument("--galaxy-root", required=True, type=pathlib.Path)
-    parser.add_argument("--output", required=True, type=pathlib.Path)
+    parser.add_argument("--maps-root", type=pathlib.Path)
+    parser.add_argument("--galaxy-root", type=pathlib.Path)
+    parser.add_argument("--output", type=pathlib.Path)
+    parser.add_argument("--summary-from-json", type=pathlib.Path,
+                        help="format an existing frozen audit report without re-auditing source files")
+    parser.add_argument("--summary-output", type=pathlib.Path,
+                        help="write deterministic Markdown family counts and reachable name lists")
     args = parser.parse_args(argv)
+    if args.summary_from_json:
+        if not args.summary_output:
+            parser.error("--summary-from-json requires --summary-output")
+        try:
+            report=json.loads(args.summary_from_json.read_text())
+        except (OSError,json.JSONDecodeError) as error:
+            parser.error(f"cannot read audit JSON: {error}")
+        try:
+            summary=format_coverage_summary(report)
+        except ValueError as error:
+            parser.error(str(error))
+        args.summary_output.parent.mkdir(parents=True,exist_ok=True)
+        args.summary_output.write_text(summary)
+        return 0
+    if not args.maps_root or not args.galaxy_root or not args.output:
+        parser.error("--maps-root, --galaxy-root and --output are required for an audit")
     maps_root, galaxy_root, output = (path.resolve() for path in (args.maps_root, args.galaxy_root, args.output))
     if not maps_root.is_dir() or not galaxy_root.is_dir():
         parser.error("--maps-root and --galaxy-root must be existing directories")
@@ -453,6 +560,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
+    if args.summary_output:
+        args.summary_output.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_output.write_text(format_coverage_summary(report))
     unresolved = sum(len(item.get("unresolved_includes", [])) for item in report["reports"])
     for profile in sorted({item["profile"] for item in report["reports"]}):
         group = [item for item in report["reports"] if item["profile"] == profile]
