@@ -55,11 +55,22 @@
 #define SC2_FRAME_BATCH_TEXT            (1 << 11)
 #define SC2_FRAME_HAS_DESC_FLAGS        (1 << 12)
 #define SC2_FRAME_DESC_FLAGS_INTERNAL   (1 << 13)
+#define SC2_FRAME_HAS_TEXT              (1 << 14) // distinguishes explicit empty text from inherited content
+#define SC2_FRAME_HAS_STYLE             (1 << 15) // distinguishes explicit style from inherited style
+#define SC2_FRAME_HAS_ITEM_HEIGHT       (1 << 16) // presence bit; ItemHeight uses layout pixels
+#define SC2_FRAME_HAS_ITEM_STYLE        (1 << 17) // distinguishes explicit item style from inherited style
+#define SC2_FRAME_HAS_LABEL_STYLE       (1 << 18) // distinguishes explicit label style from inherited style
+#define SC2_FRAME_HAS_INSETS            (1 << 19) // insets use layout pixels in top/left/bottom/right order
+#define SC2_FRAME_HAS_REQUIRED_DEFINES  (1 << 20) // preserves native RequiredDefines through inheritance
+#define SC2_FRAME_HAS_BACKGROUND_IMAGE  (1 << 21) // preserves BackgroundImage references through inheritance
+#define SC2_FRAME_HAS_SELECTED_IMAGE    (1 << 22) // preserves SelectedImage references through inheritance
 
 /* SC2 texture flags */
 #define SC2_TEX_TILED                   (1 << 0)
 #define SC2_TEX_HAS_TEXTURE             (1 << 1)
 #define SC2_TEX_LAYER_HIDDEN            (1 << 2)
+#define SC2_TEX_HAS_TILED                (1 << 3) // lets explicit false override inherited tiling
+#define SC2_TEX_HAS_LAYER_VISIBILITY     (1 << 4) // presence bit; allows visible to override inherited hidden state
 
 /* SC2 anchor flags */
 #define SC2_ANCHOR_HAS                  (1 << 0)
@@ -186,15 +197,20 @@ typedef struct sc2BaseFrame_s {
     struct { sc2BaseFramePoints_t x, y; } points;
     rect_t screen_rect;
     color32_t color;
-    float alpha;
+    float alpha, min_aspect;
     struct { float width, height; } size;
     uint32_t image;
+    /* String views point into the layout pool and expire at SC2_LayoutShutdown. */
+    cstring_t style, item_style, label_style, required_defines;
+    cstring_t background_image, selected_image;
+    int item_height;
+    bool end_cap, border, horizontal_border, nine_slice;
     rect_t texcoord;
     cstring_t text;
     uint32_t stat;
     cstring_t onclick, tooltip;
     uint8_t hotkey;
-    uiLabel_t label;
+    union { uiLabel_t label; uiListBox_t const *listbox; };
     color32_t text_color;
     struct {
         uint32_t bg;
@@ -229,7 +245,7 @@ typedef struct {
     uint32_t state_count;
     rect_t coords;
     bool has_coords;
-    uint32_t flags;
+    uint32_t flags, present;
 } sc2ParsedTexture_t;
 
 typedef struct {
@@ -242,7 +258,13 @@ typedef struct sc2Frame_s {
     sc2FrameType type;
     UINAME template_path;
     UINAME image_ref;
-    float width, height;
+    cstring_t handle;
+    /* Parsed refs live in the layout string pool; template clones copy these pointers. */
+    cstring_t text, style, item_style, label_style, required_defines;
+    cstring_t background_image, selected_image;
+    int item_height;
+    float insets[4];
+    float width, height, min_aspect;
     uint32_t flags;
     color32_t color;
     float alpha;
@@ -259,7 +281,15 @@ typedef struct sc2Frame_s {
     uint32_t model_flags;
 } sc2Frame_t;
 
+typedef struct sc2LayoutStringBlock_s {
+    struct sc2LayoutStringBlock_s *next;
+    size_t used, capacity;
+    char data[];
+} sc2LayoutStringBlock_t;
+
 typedef struct {
+    sc2LayoutStringBlock_t *string_pool;
+    bool string_pool_failed;
     sc2Frame_t *templates[SC2_MAX_TEMPLATES];
     sc2Frame_t *template_blocks[SC2_TEMPLATE_BLOCK_COUNT];
     int num_templates;
@@ -278,7 +308,12 @@ typedef struct {
     int (*ImageIndex)(cstring_t imageName);
     int (*ModelIndex)(cstring_t modelName);
     int (*FontIndex)(cstring_t fontName, uint32_t fontSize);
+    bool (*IncludeFrame)(sc2Frame_t const *frame);
+    cstring_t aspect_state;
+    int active_texture_layer; /* zero selects layer 0; a valid visible layer selects that layer */
 } sc2LayoutImport_t;
+
+extern sc2LayoutImport_t sc2_layout_import;
 
 /* -------------------------------------------------------------------------- */
 /* Bind macros                                                                 */
@@ -294,6 +329,8 @@ typedef struct {
 void         SC2_LayoutInit(void);
 void         SC2_LayoutShutdown(void);
 bool         SC2_LayoutParseFile(cstring_t filename);
+bool         SC2_LayoutParseSelected(cstring_t filename, cstring_t const *names);
+bool         SC2_LayoutFlattenRoots(cstring_t const *names);
 bool         SC2_LayoutFlatten(cstring_t root_name);
 bool         SC2_LayoutBuildMainMenu(void);
 bool         SC2_LayoutBuildGameUI(void);
@@ -329,7 +366,6 @@ void SC2_SetEnabled(sc2Frame_t *frame, bool enabled);
 #include <ctype.h>
 #include "common/tinyxml.h"
 
-extern sc2LayoutImport_t sc2_layout_import;
 
 #ifndef CLAMP
 #define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
@@ -359,9 +395,50 @@ static void SC2_XmlFree(cstring_t s) {
     if (s) xmlFree((xmlChar *)s);
 }
 
+/* Keep parsed strings once per layout; cloned HUD templates only copy these pointers. */
+static cstring_t SC2_LayoutStoreString(cstring_t text) {
+    enum { SC2_LAYOUT_STRING_BLOCK_BYTES = 4096 };
+    size_t length = strlen(text) + 1;
+    sc2LayoutStringBlock_t *block = sc2_layout.string_pool;
+    if (!block || block->capacity - block->used < length) {
+        size_t capacity = length > SC2_LAYOUT_STRING_BLOCK_BYTES ? length : SC2_LAYOUT_STRING_BLOCK_BYTES;
+        if (capacity > SIZE_MAX - sizeof(*block)) {
+            sc2_layout.string_pool_failed = true;
+            return NULL;
+        }
+        block = malloc(sizeof(*block) + capacity);
+        if (!block) {
+            sc2_layout.string_pool_failed = true;
+            return NULL;
+        }
+        block->used = 0;
+        block->capacity = capacity;
+        block->next = sc2_layout.string_pool;
+        sc2_layout.string_pool = block;
+    }
+    char *stored = block->data + block->used;
+    memcpy(stored, text, length);
+    block->used += length;
+    return stored;
+}
+
+static void SC2_LayoutFreeStringPool(void) {
+    sc2LayoutStringBlock_t *block = sc2_layout.string_pool;
+    while (block) {
+        sc2LayoutStringBlock_t *next = block->next;
+        free(block);
+        block = next;
+    }
+    sc2_layout.string_pool = NULL;
+}
+
 static struct { cstring_t name; sc2FrameType type; } sc2_frame_types[] = {
     { "Frame",                  SC2_FRAMETYPE_FRAME },
     { "Button",                 SC2_FRAMETYPE_BUTTON },
+    { "GlueButton",             SC2_FRAMETYPE_BUTTON },
+    { "GlueOptionsButton",      SC2_FRAMETYPE_BUTTON },
+    { "CustomGamePlayButton",   SC2_FRAMETYPE_BUTTON },
+    { "OfflineGameTileListItem", SC2_FRAMETYPE_BUTTON },
     { "Image",                  SC2_FRAMETYPE_IMAGE },
     { "Label",                  SC2_FRAMETYPE_LABEL },
     { "EditBox",                SC2_FRAMETYPE_EDITBOX },
@@ -386,6 +463,7 @@ static struct { cstring_t name; sc2FrameType type; } sc2_frame_types[] = {
     { "AIButton",               SC2_FRAMETYPE_AI_BUTTON },
     { "PylonButton",            SC2_FRAMETYPE_PYLON_BUTTON },
     { "MessageDisplay",         SC2_FRAMETYPE_MESSAGE_DISPLAY },
+    { "GameMessageDisplay",     SC2_FRAMETYPE_MESSAGE_DISPLAY },
     { "AlertPanel",             SC2_FRAMETYPE_ALERT_PANEL },
     { "AlertDisplay",           SC2_FRAMETYPE_ALERT_DISPLAY },
     { "ChatBar",                SC2_FRAMETYPE_CHAT_BAR },
@@ -581,6 +659,26 @@ static void SC2_ResolveTemplate(sc2Frame_t *frame, sc2Frame_t *tmpl) {
             frame->flags |= copy_props[i].present;
         }
     }
+    static const struct { size_t offset, size; uint32_t present; } copy_text[] = {
+        { offsetof(sc2Frame_t, text), sizeof(((sc2Frame_t *)0)->text), SC2_FRAME_HAS_TEXT },
+        { offsetof(sc2Frame_t, style), sizeof(((sc2Frame_t *)0)->style), SC2_FRAME_HAS_STYLE },
+        { offsetof(sc2Frame_t, item_style), sizeof(((sc2Frame_t *)0)->item_style), SC2_FRAME_HAS_ITEM_STYLE },
+        { offsetof(sc2Frame_t, label_style), sizeof(((sc2Frame_t *)0)->label_style), SC2_FRAME_HAS_LABEL_STYLE },
+        { offsetof(sc2Frame_t, item_height), sizeof(((sc2Frame_t *)0)->item_height), SC2_FRAME_HAS_ITEM_HEIGHT },
+        { offsetof(sc2Frame_t, insets), sizeof(((sc2Frame_t *)0)->insets), SC2_FRAME_HAS_INSETS },
+        { offsetof(sc2Frame_t, required_defines), sizeof(((sc2Frame_t *)0)->required_defines),
+          SC2_FRAME_HAS_REQUIRED_DEFINES },
+        { offsetof(sc2Frame_t, background_image), sizeof(((sc2Frame_t *)0)->background_image),
+          SC2_FRAME_HAS_BACKGROUND_IMAGE },
+        { offsetof(sc2Frame_t, selected_image), sizeof(((sc2Frame_t *)0)->selected_image),
+          SC2_FRAME_HAS_SELECTED_IMAGE },
+    };
+    FOR_LOOP(i, sizeof(copy_text) / sizeof(*copy_text)) {
+        if (!(frame->flags & copy_text[i].present) && (tmpl->flags & copy_text[i].present)) {
+            memcpy((char *)frame + copy_text[i].offset, (char const *)tmpl + copy_text[i].offset, copy_text[i].size);
+            frame->flags |= copy_text[i].present;
+        }
+    }
     static const struct {
         uint32_t flag;
         uint32_t present;
@@ -622,7 +720,7 @@ static void SC2_ResolveTemplate(sc2Frame_t *frame, sc2Frame_t *tmpl) {
         sc2ParsedAnchor_t merged[SC2_MAX_ANCHORS];
         for (int i = 0; i < tmpl->num_anchors && num < SC2_MAX_ANCHORS; i++)
             merged[num++] = tmpl->anchors[i];
-        for (int i = 0; i < frame->num_anchors && num < SC2_MAX_ANCHORS; i++) {
+        for (int i = 0; i < frame->num_anchors; i++) {
             bool found = false;
             for (int j = 0; j < num; j++) {
                 if (merged[j].side == frame->anchors[i].side) {
@@ -631,17 +729,27 @@ static void SC2_ResolveTemplate(sc2Frame_t *frame, sc2Frame_t *tmpl) {
                     break;
                 }
             }
-            if (!found) merged[num++] = frame->anchors[i];
+            if (!found && num < SC2_MAX_ANCHORS) merged[num++] = frame->anchors[i];
         }
         memcpy(frame->anchors, merged, sizeof(merged));
         frame->num_anchors = num;
     }
 
-    if (frame->num_textures == 0 && tmpl->num_textures > 0) {
-        for (int i = 0; i < tmpl->num_textures; i++) {
-            frame->textures[i] = tmpl->textures[i];
-            frame->num_textures++;
+    for (int i = 0; i < tmpl->num_textures; i++) {
+        sc2ParsedTexture_t *dst = &frame->textures[i];
+        sc2ParsedTexture_t const *src = &tmpl->textures[i];
+        if (!(dst->flags & SC2_TEX_HAS_TEXTURE) && (src->flags & SC2_TEX_HAS_TEXTURE)) {
+            SC2_Strncpyz(dst->resource, src->resource, sizeof(dst->resource));
+            dst->flags |= SC2_TEX_HAS_TEXTURE;
         }
+        if (!dst->texture_type[0]) SC2_Strncpyz(dst->texture_type, src->texture_type, sizeof(dst->texture_type));
+        if (!dst->state_count) dst->state_count = src->state_count;
+        if (!dst->has_coords && src->has_coords) { dst->coords = src->coords; dst->has_coords = true; }
+        if (!(dst->present & SC2_TEX_HAS_TILED))
+            dst->flags = (dst->flags & ~SC2_TEX_TILED) | (src->flags & SC2_TEX_TILED);
+        if (!(dst->present & SC2_TEX_HAS_LAYER_VISIBILITY))
+            dst->flags = (dst->flags & ~SC2_TEX_LAYER_HIDDEN) | (src->flags & SC2_TEX_LAYER_HIDDEN);
+        if (frame->num_textures <= i) frame->num_textures = i + 1;
     }
 
     /* Preserve template draw order while merging named overrides. In particular,
@@ -811,10 +919,9 @@ static void SC2_ParseTexture(void *node, sc2Frame_t *frame, int layer_override) 
 
     cstring_t tiled = SC2_XmlGetProp(node, "tiled");
     if (tiled) {
-        if (!strcasecmp(tiled, "true") || !strcasecmp(tiled, "1"))
-            tex->flags |= SC2_TEX_TILED;
-        else
-            tex->flags &= ~SC2_TEX_TILED;
+        if (!strcasecmp(tiled, "true") || !strcasecmp(tiled, "1")) tex->flags |= SC2_TEX_TILED;
+        else tex->flags &= ~SC2_TEX_TILED;
+        tex->present |= SC2_TEX_HAS_TILED;
         SC2_XmlFree(tiled);
     }
 
@@ -909,6 +1016,7 @@ static void SC2_ParseFrameAttrs(void *node, sc2Frame_t *frame) {
     }
     FOR_LOOP(i, sizeof(sc2_frame_attrs) / sizeof(*sc2_frame_attrs)) {
         cstring_t text = SC2_XmlGetProp(node, sc2_frame_attrs[i].name);
+        if (!text && !strcmp(sc2_frame_attrs[i].name, "name")) text = SC2_XmlGetProp(node, "Name");
         if (!text) continue;
         SC2_Strncpyz((char *)frame + sc2_frame_attrs[i].offset, text, sc2_frame_attrs[i].size);
         SC2_XmlFree(text);
@@ -927,6 +1035,9 @@ typedef enum {
     SC2_FIELD_LAYER_VISIBLE,
     SC2_FIELD_TEXTURE_TYPE,
     SC2_FIELD_STATE_COUNT,
+    SC2_FIELD_STRING,
+    SC2_FIELD_INT,
+    SC2_FIELD_INSETS,
 } sc2FrameFieldType_t;
 
 typedef struct {
@@ -938,6 +1049,8 @@ typedef struct {
 } sc2FrameField_t;
 
 static const sc2FrameField_t sc2_frame_fields[] = {
+    { "Handle",           offsetof(sc2Frame_t, handle),            SC2_FIELD_STRING,         0,                            0 },
+    { "MinVisibleAspectRatio", offsetof(sc2Frame_t, min_aspect),   SC2_FIELD_FLOAT,          0,                            0 },
     { "Width",            offsetof(sc2Frame_t, width),            SC2_FIELD_RESOLVED_FLOAT, 0,                            SC2_FRAME_HAS_WIDTH },
     { "Height",           offsetof(sc2Frame_t, height),           SC2_FIELD_RESOLVED_FLOAT, 0,                            SC2_FRAME_HAS_HEIGHT },
     { "Alpha",            offsetof(sc2Frame_t, alpha),            SC2_FIELD_FLOAT,          0,                            SC2_FRAME_HAS_ALPHA },
@@ -955,6 +1068,15 @@ static const sc2FrameField_t sc2_frame_fields[] = {
     { "LayerVisible",     0,                                      SC2_FIELD_LAYER_VISIBLE,  0,                            0 },
     { "TextureType",      0,                                      SC2_FIELD_TEXTURE_TYPE,   0,                            0 },
     { "StateCount",       0,                                      SC2_FIELD_STATE_COUNT,    0,                            0 },
+    { "Text",             offsetof(sc2Frame_t, text),              SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_TEXT },
+    { "Style",            offsetof(sc2Frame_t, style),             SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_STYLE },
+    { "ItemStyle",        offsetof(sc2Frame_t, item_style),        SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_ITEM_STYLE },
+    { "LabelStyle",       offsetof(sc2Frame_t, label_style),       SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_LABEL_STYLE },
+    { "ItemHeight",       offsetof(sc2Frame_t, item_height),       SC2_FIELD_INT,            0,                            SC2_FRAME_HAS_ITEM_HEIGHT },
+    { "Insets",           offsetof(sc2Frame_t, insets),            SC2_FIELD_INSETS,         0,                            SC2_FRAME_HAS_INSETS },
+    { "RequiredDefines",  offsetof(sc2Frame_t, required_defines),  SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_REQUIRED_DEFINES },
+    { "BackgroundImage",  offsetof(sc2Frame_t, background_image),  SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_BACKGROUND_IMAGE },
+    { "SelectedImage",    offsetof(sc2Frame_t, selected_image),    SC2_FIELD_STRING,         0,                            SC2_FRAME_HAS_SELECTED_IMAGE },
 };
 
 static bool SC2_ParseFrameField(void *node, sc2Frame_t *frame) {
@@ -973,6 +1095,7 @@ static bool SC2_ParseFrameField(void *node, sc2Frame_t *frame) {
             case SC2_FIELD_FLOAT: {
                 float *value = (float *)((char *)frame + f->offset);
                 if (!xmlGetAttrFloat(node, "val", value)) return true;
+                if (!strcasecmp(tag, "Alpha") && *value > 1.0f) *value /= 255.0f;
                 break;
             }
             case SC2_FIELD_BOOL: {
@@ -1030,10 +1153,9 @@ static bool SC2_ParseFrameField(void *node, sc2Frame_t *frame) {
                 xmlGetAttrInt(node, "layer", &layer);
                 if (val && layer >= 0 && layer < SC2_MAX_TEXTURES) {
                     if (layer >= frame->num_textures) frame->num_textures = layer + 1;
-                    if (!strcasecmp(val, "false") || !strcasecmp(val, "0"))
-                        frame->textures[layer].flags |= SC2_TEX_LAYER_HIDDEN;
-                    else
-                        frame->textures[layer].flags &= ~SC2_TEX_LAYER_HIDDEN;
+                    if (!strcasecmp(val, "false") || !strcasecmp(val, "0")) frame->textures[layer].flags |= SC2_TEX_LAYER_HIDDEN;
+                    else frame->textures[layer].flags &= ~SC2_TEX_LAYER_HIDDEN;
+                    frame->textures[layer].present |= SC2_TEX_HAS_LAYER_VISIBILITY;
                 }
                 if (val) SC2_XmlFree(val);
                 break;
@@ -1053,6 +1175,25 @@ static bool SC2_ParseFrameField(void *node, sc2Frame_t *frame) {
             case SC2_FIELD_STATE_COUNT:
                 SC2_ParseStateCount(node,frame);
                 break;
+            case SC2_FIELD_STRING: {
+                cstring_t val = SC2_XmlGetProp(node, "val");
+                if (val) {
+                    cstring_t stored = SC2_LayoutStoreString(val);
+                    SC2_XmlFree(val);
+                    if (!stored) return true;
+                    *(cstring_t *)((char *)frame + f->offset) = stored;
+                }
+                break;
+            }
+            case SC2_FIELD_INT:
+                if (!xmlGetAttrInt(node, "val", (int *)((char *)frame + f->offset))) return true;
+                break;
+            case SC2_FIELD_INSETS: {
+                static cstring_t const sides[] = { "top", "left", "bottom", "right" };
+                FOR_LOOP(j, sizeof(sides) / sizeof(*sides))
+                    frame->insets[j] = SC2_ResolveAttrInt(node, sides[j], 0);
+                break;
+            }
         }
         frame->flags |= f->present;
         return true;
@@ -1092,6 +1233,43 @@ static const sc2ChildTag_t sc2_child_tags[] = {
     { NULL, NULL }
 };
 
+/* Navigation templates size the hit area around the localized label. The
+ * selected aspect state replaces individual anchors before instance merging. */
+static void SC2_ApplyAspectState(xmlNode *group, sc2Frame_t *frame) {
+    cstring_t name = SC2_XmlGetProp(group, "name");
+    if (!name || strcasecmp(name, "AspectRatioState")) return;
+    for (xmlNode *state = group->children; state; state = state->next) {
+        name = SC2_XmlGetProp(state, "name");
+        if (!name || strcasecmp(name, sc2_layout_import.aspect_state)) continue;
+        for (xmlNode *action = state->children; action; action = action->next) {
+            cstring_t target = SC2_XmlGetProp(action, "frame");
+            cstring_t type = SC2_XmlGetProp(action, "type");
+            if (!target || !type) continue;
+            if (!strncasecmp(target, "$this/", 6)) target += 6;
+            for (int i = 0; i < frame->num_children; i++) {
+                sc2Frame_t *child = frame->children[i];
+                if (strcasecmp(child->name, target)) continue;
+                if (!strcasecmp(type, "SetAnchor")) {
+                    cstring_t side = SC2_XmlGetProp(action, "side");
+                    if (!side) continue;
+                    for (int j = 0; j < child->num_anchors; j++) {
+                        if (child->anchors[j].side != SC2_LookupSide(side)) continue;
+                        child->anchors[j] = child->anchors[--child->num_anchors];
+                        break;
+                    }
+                    SC2_ParseAnchor(action, child);
+                } else if (!strcasecmp(type, "SetProperty")) {
+                    cstring_t style = SC2_XmlGetProp(action, "style");
+                    if (style) {
+                        child->style = SC2_LayoutStoreString(style);
+                        child->flags |= SC2_FRAME_HAS_STYLE;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void SC2_ParseFrameChildren(void *node, sc2Frame_t *frame) {
     for (xmlNode *cur = ((xmlNode *)node)->children; cur; cur = cur->next) {
         if (cur->type != XML_ELEMENT_NODE) continue;
@@ -1105,6 +1283,11 @@ static void SC2_ParseFrameChildren(void *node, sc2Frame_t *frame) {
             }
         }
     }
+    if (sc2_layout_import.aspect_state) {
+        for (xmlNode *cur = ((xmlNode *)node)->children; cur; cur = cur->next)
+            if (cur->type == XML_ELEMENT_NODE && !strcasecmp((cstring_t)cur->name, "StateGroup"))
+                SC2_ApplyAspectState(cur, frame);
+    }
 }
 
 static void SC2_ParseTopLevelFrame(void *node) {
@@ -1114,7 +1297,7 @@ static void SC2_ParseTopLevelFrame(void *node) {
     SC2_ParseFrameChildren(node, frame);
 }
 
-static void SC2_ParseDescNode(void *node) {
+static void SC2_ParseDescNode(void *node, cstring_t const *names) {
     SC2_ResolveIncludes(node);
 
     for (xmlNode *cur = (xmlNode *)node; cur; cur = cur->next) {
@@ -1126,8 +1309,15 @@ static void SC2_ParseDescNode(void *node) {
     int templates_before = sc2_layout.num_templates;
     for (xmlNode *cur = (xmlNode *)node; cur; cur = cur->next) {
         if (cur->type != XML_ELEMENT_NODE) continue;
-        if (!strcasecmp((char const *)cur->name, "Frame"))
-            SC2_ParseTopLevelFrame(cur);
+        if (strcasecmp((cstring_t)cur->name, "Frame")) continue;
+        if (names) {
+            cstring_t name = SC2_XmlGetProp(cur, "name");
+            if (!name) name = SC2_XmlGetProp(cur, "Name");
+            cstring_t const *match = names;
+            while (*match && (!name || strcasecmp(*match, name))) match++;
+            if (!*match) continue;
+        }
+        SC2_ParseTopLevelFrame(cur);
     }
 
     /* Per-file resolution: resolve templates whose definitions were already
@@ -1261,7 +1451,17 @@ static void SC2_ResolveAnchors(sc2Frame_t *src, sc2BaseFrame_t *dst) {
 static uint32_t SC2_ResolveFramePath(uint32_t source, cstring_t path) {
     uint32_t cursor = source;
     char part[128];
-    if (strncasecmp(path, "$parent", 7) && strncasecmp(path, "$root", 5)) {
+    /* GlueUI publishes sibling-screen anchors by handle. Only instantiated
+     * frames can satisfy a handle reference. */
+    if (*path == '$' && strncasecmp(path, "$parent", 7) && strncasecmp(path, "$root", 5) &&
+        strncasecmp(path, "$this", 5)) {
+        for (int i = 0; i < sc2_layout.num_templates; ++i) {
+            sc2Frame_t const *f = sc2_layout.templates[i];
+            if (f->resolved_frame && f->handle && !strcasecmp(path + 1, f->handle))
+                return f->resolved_frame->number;
+        }
+    }
+    if (strncasecmp(path, "$parent", 7) && strncasecmp(path, "$root", 5) && strncasecmp(path, "$this", 5)) {
         cursor = sc2_layout.frames[source].parent_index;
         if (cursor == UINT32_MAX) cursor = 0;
     }
@@ -1274,6 +1474,7 @@ static uint32_t SC2_ResolveFramePath(uint32_t source, cstring_t path) {
             if (cursor == UINT32_MAX) return UINT32_MAX;
             cursor = sc2_layout.frames[cursor].parent_index;
         } else if (!strcasecmp(part, "$root")) cursor = 0;
+        else if (!strcasecmp(part, "$this")) cursor = source;
         else {
             uint32_t found = UINT32_MAX;
             for (uint32_t i=0; i<(uint32_t)sc2_layout.num_frames; i++)
@@ -1307,7 +1508,7 @@ static void SC2_ResolveNamedRelatives(void) {
 }
 
 static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
-    if (!frame) return;
+    if (!frame || (sc2_layout_import.IncludeFrame && !sc2_layout_import.IncludeFrame(frame))) return;
     if (sc2_layout.num_frames >= SC2_MAX_FRAMES) {
         if (!sc2_frame_limit_reported) {
             fprintf(stderr, "SC2_Layout: flattened frame limit exhausted at %d/%d\n",
@@ -1325,6 +1526,15 @@ static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
     dst->type = SC2_MapFrameType(frame->type);
     dst->sc2_type = frame->type;
     dst->name = frame->name;
+    dst->text = (frame->flags & SC2_FRAME_HAS_TEXT) ? frame->text : NULL;
+    dst->style = (frame->flags & SC2_FRAME_HAS_STYLE) ? frame->style : NULL;
+    dst->item_style = (frame->flags & SC2_FRAME_HAS_ITEM_STYLE) ? frame->item_style : NULL;
+    dst->label_style = (frame->flags & SC2_FRAME_HAS_LABEL_STYLE) ? frame->label_style : NULL;
+    dst->required_defines = (frame->flags & SC2_FRAME_HAS_REQUIRED_DEFINES) ? frame->required_defines : NULL;
+    dst->background_image = (frame->flags & SC2_FRAME_HAS_BACKGROUND_IMAGE) ? frame->background_image : NULL;
+    dst->selected_image = (frame->flags & SC2_FRAME_HAS_SELECTED_IMAGE) ? frame->selected_image : NULL;
+    dst->item_height = (frame->flags & SC2_FRAME_HAS_ITEM_HEIGHT) ? frame->item_height : 0;
+    if (frame->flags & SC2_FRAME_HAS_INSETS) memcpy(dst->backdrop.insets, frame->insets, sizeof(frame->insets));
     dst->parent_index = (parent_index >= 0) ? (uint32_t)parent_index : (uint32_t)-1;
 
     if (dst->type == FT_TEXT) {
@@ -1357,27 +1567,27 @@ static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
     }
 
     SC2_ResolveAnchors(frame, dst);
-    dst->texcoord=(rect_t){0,0,1,1};
-    if (frame->num_textures) {
-        sc2ParsedTexture_t const *tex=&frame->textures[0];
-        if (tex->has_coords) dst->texcoord=tex->coords;
-        if (tex->state_count>1) dst->texcoord.h/=tex->state_count;
-    }
-
-    if (frame->type == SC2_FRAMETYPE_MODEL && frame->num_textures > 0 && frame->textures[0].flags & SC2_TEX_HAS_TEXTURE)
-        dst->image = sc2_layout_import.ModelIndex ? (uint32_t)sc2_layout_import.ModelIndex(frame->textures[0].resource) : 0;
-    else if (frame->type != SC2_FRAMETYPE_MODEL && frame->num_textures > 0 && frame->textures[0].flags & SC2_TEX_HAS_TEXTURE)
-        dst->image = sc2_layout_import.ImageIndex ? (uint32_t)sc2_layout_import.ImageIndex(frame->textures[0].resource) : 0;
-
-    for (int i = 0; i < frame->num_textures; i++) {
-        sc2ParsedTexture_t *tex = &frame->textures[i];
-        if (!(tex->flags & SC2_TEX_HAS_TEXTURE)) continue;
-        if ((tex->flags & SC2_TEX_TILED) && dst->backdrop.bg == 0) {
-            dst->backdrop.bg = 0;
-            dst->backdrop.flags |= SC2_BACKDROP_TILE;
-        }
-        if (!strcasecmp(tex->texture_type, "Border") && dst->backdrop.edge == 0) {
-            dst->backdrop.edge = 0;
+    if (frame->flags & SC2_FRAME_COLLAPSE_LAYOUT) dst->min_aspect = frame->min_aspect;
+    int active_layer = 0;
+    int requested_layer = sc2_layout_import.active_texture_layer;
+    if (requested_layer > 0 && requested_layer < frame->num_textures &&
+        (frame->textures[requested_layer].flags & SC2_TEX_HAS_TEXTURE) &&
+        !(frame->textures[requested_layer].flags & SC2_TEX_LAYER_HIDDEN)) active_layer = requested_layer;
+    sc2ParsedTexture_t const *tex = frame->num_textures ? &frame->textures[active_layer] : NULL;
+    dst->texcoord = (rect_t){0, 0, 1, 1};
+    if (tex) {
+        if (tex->has_coords) dst->texcoord = tex->coords;
+        if (tex->state_count > 1) dst->texcoord.h /= tex->state_count;
+        dst->end_cap = !strcasecmp(tex->texture_type, "EndCap");
+        dst->border = !strcasecmp(tex->texture_type, "Border");
+        dst->nine_slice = !strcasecmp(tex->texture_type, "NineSlice");
+        dst->horizontal_border = !strcasecmp(tex->texture_type, "HorizontalBorder");
+        if (tex->flags & SC2_TEX_TILED) dst->backdrop.flags |= SC2_BACKDROP_TILE;
+        if (tex->flags & SC2_TEX_HAS_TEXTURE) {
+            if (frame->type == SC2_FRAMETYPE_MODEL)
+                dst->image = sc2_layout_import.ModelIndex ? (uint32_t)sc2_layout_import.ModelIndex(tex->resource) : 0;
+            else
+                dst->image = sc2_layout_import.ImageIndex ? (uint32_t)sc2_layout_import.ImageIndex(tex->resource) : 0;
         }
     }
 
@@ -1389,6 +1599,7 @@ static void SC2_FlattenFrame(sc2Frame_t *frame, int parent_index) {
 
 void SC2_LayoutInit(void) {
     for (int i = 0; i < SC2_TEMPLATE_BLOCK_COUNT; i++) free(sc2_layout.template_blocks[i]);
+    SC2_LayoutFreeStringPool();
     memset(&sc2_layout, 0, sizeof(sc2_layout));
     sc2_template_limit_reported = false;
     sc2_frame_limit_reported = false;
@@ -1396,12 +1607,17 @@ void SC2_LayoutInit(void) {
 
 void SC2_LayoutShutdown(void) {
     for (int i = 0; i < SC2_TEMPLATE_BLOCK_COUNT; i++) free(sc2_layout.template_blocks[i]);
+    SC2_LayoutFreeStringPool();
     memset(&sc2_layout, 0, sizeof(sc2_layout));
     sc2_template_limit_reported = false;
     sc2_frame_limit_reported = false;
 }
 
 bool SC2_LayoutParseFile(cstring_t filename) {
+    return SC2_LayoutParseSelected(filename, NULL);
+}
+
+bool SC2_LayoutParseSelected(cstring_t filename, cstring_t const *names) {
     void *buf = NULL;
     int len = sc2_layout_import.FS_ReadFile(filename, &buf);
     if (len < 0 || !buf) {
@@ -1423,23 +1639,45 @@ bool SC2_LayoutParseFile(cstring_t filename) {
         return false;
     }
 
-    SC2_ParseDescNode(root->children);
+    SC2_ParseDescNode(root->children, names);
     xmlFreeDoc(doc);
+    if (sc2_layout.string_pool_failed) {
+        fprintf(stderr, "SC2_Layout: failed to allocate parsed strings in '%s'\n", filename);
+        return false;
+    }
     return true;
 }
 
 bool SC2_LayoutBuildMainMenu(void) {
-    SC2_LayoutInit();
-    static cstring_t glue_files[] = {
+    /* Offline MPQ glue. Load the dependencies of the screens we actually bind.
+     * DescIndex also names unshipped screens and the in-game HUD. */
+    static cstring_t const files[] = {
         "UI/Layout/Common/StandardConstants.SC2Layout",
         "UI/Layout/Common/StandardTemplates.SC2Layout",
-        "UI/Layout/Glue/GlueMainMenu.SC2Layout",
-        NULL,
+        "UI/Layout/Common/StandardDialog.SC2Layout",
+        "UI/Layout/Glue/ScreenBackground.SC2Layout",
+        "UI/Layout/Glue/MapInfoPanel.SC2Layout",
+        "UI/Layout/Glue/CampaignPanel.SC2Layout",
+        "UI/Layout/Glue/ScreenSingle.SC2Layout",
     };
-    for (int i = 0; glue_files[i]; i++)
-        if (!SC2_LayoutParseFile(glue_files[i]))
-            fprintf(stderr, "SC2_Layout: failed to load glue file '%s'\n", glue_files[i]);
-    return SC2_LayoutFlatten("GlueMainMenu");
+    static cstring_t const roots[] = { "ScreenBackground", "ScreenSingle", "StandardDialog", "ExitDialog", NULL };
+    SC2_LayoutInit();
+    for (unsigned i = 0; i < sizeof(files) / sizeof(*files); ++i)
+        if (!SC2_LayoutParseFile(files[i])) return false;
+    return SC2_LayoutFlattenRoots(roots);
+}
+
+bool SC2_LayoutFlattenRoots(cstring_t const *roots) {
+    for (unsigned i = 0; roots[i]; ++i) {
+        sc2Frame_t *root = SC2_FindTemplate(roots[i]);
+        if (!root || root->parent) {
+            fprintf(stderr, "SC2_Layout: missing menu root '%s'\n", roots[i]);
+            return false;
+        }
+        SC2_FlattenFrame(root, -1);
+    }
+    SC2_ResolveNamedRelatives();
+    return !sc2_template_limit_reported && !sc2_frame_limit_reported;
 }
 
 bool SC2_LayoutBuildGameUI(void) {

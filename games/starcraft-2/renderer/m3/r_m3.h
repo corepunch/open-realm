@@ -44,6 +44,75 @@ M3_DECL_ANIMREF(Vector2, vec2_t);
 M3_DECL_ANIMREF(Vector3, vec3_t);
 M3_DECL_ANIMREF(Vector4, vec4_t);
 
+/* LITE v7. Omni lights are attached to a joint in the animated pose. */
+typedef struct {
+    uint16_t type, bone;
+    uint32_t flags, lod, shadow_lod;
+    m3Vector3AnimRef_t color;
+    m3Float32AnimRef_t intensity;
+    m3Vector3AnimRef_t specular_color;
+    m3Float32AnimRef_t specular_intensity, far_attenuation;
+    float unknown;
+    m3Float32AnimRef_t near_attenuation, hot_spot, falloff;
+} m3LightV7_t;
+
+_Static_assert(sizeof(m3LightV7_t) == 212 && offsetof(m3LightV7_t, intensity) == 52 &&
+               offsetof(m3LightV7_t, near_attenuation) == 152, "M3 LITE v7 layout");
+
+/* PAR_ v12 is kept in the model buffer. Offsets belong to the disk record,
+ * including the fields used only by non-billboard and model emitters. */
+typedef struct {
+    uint32_t bone, material;
+    m3Float32AnimRef_t speed;
+    uint8_t speed_variation[104];
+    m3Float32AnimRef_t lifetime;
+    uint8_t lifetime_variation[40];
+    float size_mid, color_mid, alpha_mid, rotation_mid;
+    m3Vector3AnimRef_t sizes, rotations;
+    m3PixelAnimRef_t colors[3];
+    uint8_t forces[52];
+    uint32_t max_particles;
+    m3Float32AnimRef_t rate;
+    uint32_t area_type;
+    m3Vector3AnimRef_t area_size;
+    uint8_t area_and_variation[296];
+    uint32_t particle_type;
+    float aspect;
+    uint8_t other[428];
+    uint32_t flags;
+    uint8_t trailing[124];
+} m3ParticleV12_t;
+
+_Static_assert(sizeof(m3ParticleV12_t) == 1316 && offsetof(m3ParticleV12_t, rate) == 396 &&
+               offsetof(m3ParticleV12_t, particle_type) == 752 && offsetof(m3ParticleV12_t, flags) == 1188,
+               "M3 PAR_ v12 layout");
+
+static inline m3ParticleV12_t const *M3_ParticleRecords(void const *data, size_t length, uint32_t version, uint32_t count) {
+    return version == 12 && count && count <= length / sizeof(m3ParticleV12_t) ? data : NULL;
+}
+
+static inline vec3_t M3_ParticleSizes(m3ParticleV12_t const *emitter, mat4_t const *transform) {
+    vec3_t axis = { transform->v[0], transform->v[1], transform->v[2] };
+    return Vector3_scale(&emitter->sizes.initValue, Vector3_len(&axis));
+}
+
+/* LAYR uses non-contiguous source IDs for the four mesh UV sets. */
+static inline unsigned M3_MeshUVIndex(uint32_t source) {
+    switch (source) {
+        case 1: return 1;
+        case 9: return 2;
+        case 10: return 3;
+        default: return 0;
+    }
+}
+
+/* The authoring tool stores a signed rotation in radians. UVs are transformed
+ * about the texture origin before the translation and sampler wrap. */
+static inline mat3_t M3_LayerUVMatrix(vec2_t scale, float angle, vec2_t offset) {
+    float c = angle ? cosf(angle) : 1, s = angle ? sinf(angle) : 0;
+    return (mat3_t){ .v = { scale.x * c, scale.x * s, 0, -scale.y * s, scale.y * c, 0, offset.x, offset.y, 1 } };
+}
+
 typedef struct {
     vec3_t min;
     vec3_t max;
@@ -156,13 +225,26 @@ typedef struct {
     uint32_t unknown5[2];
 } m3Region_t;
 
-struct m3Camera
-{
-    /*0x00*/ int32_t d1;
+typedef struct m3Camera_s {
+    /* CAM_ version 3 disk record; later fields are not needed for camera extraction. */
+    /*0x00*/ uint32_t bone_index;
     /*0x04*/ Reference name;
-    /*0x0C*/ uint16_t flags1;
-    /*0x0E*/ uint16_t flags2;
-};
+    /*0x10*/ m3Float32AnimRef_t fov;
+    /*0x24*/ uint32_t flags;
+    /*0x28*/ m3Float32AnimRef_t far_clip;
+    /*0x3C*/ m3Float32AnimRef_t near_clip;
+} m3Camera_t;
+
+_Static_assert(sizeof(m3Camera_t) == 80, "M3 CAM_ v3 camera prefix layout");
+_Static_assert(offsetof(m3Camera_t, fov) == 16 && offsetof(m3Camera_t, flags) == 36 &&
+               offsetof(m3Camera_t, far_clip) == 40 && offsetof(m3Camera_t, near_clip) == 60,
+               "M3 CAM_ v3 camera field offsets");
+
+static inline bool M3_ParseCameraRecord(void const *bytes, size_t size, uint32_t version, m3Camera_t *out) {
+    if (!bytes || !out || version != 3 || size < sizeof(*out)) return false;
+    memcpy(out, bytes, sizeof(*out));
+    return true;
+}
 
 struct m3Event
 {
@@ -398,7 +480,7 @@ typedef struct m3Model_s {
     uint32_t unknown4[16];
     Reference attachmentPoints;
     Reference attachmentPointAddons;
-    Reference ligts;
+    Reference lights;
     Reference shbxData;
     Reference cameras;
     Reference unknown21;
@@ -461,5 +543,13 @@ static inline void M3_RotateTurret(mat4_t *bone, float delta) {
 }
 
 m3Model_t *R_LoadModelM3(void *buffer, uint32_t size);
+bool M3_GetCamera(m3Model_t const *model, uint32_t index, m3Camera_t *camera);
+bool M3_GetCameraTransformAtTime(m3Model_t const *model, m3Camera_t const *camera,
+                                 uint32_t time, mat4_t *transform);
+m3SequenceTimeline_t const *M3_FindAnimationAtTime(m3Model_t const *model, uint32_t time, uint32_t *localtime);
+vec3_t M3_GetVector3AnimValue(m3Model_t const *model, m3SequenceTimeline_t const *timeline,
+                              m3Vector3AnimRef_t const *animref, uint32_t time);
+vec4_t M3_GetVector4AnimValue(m3Model_t const *model, m3SequenceTimeline_t const *timeline,
+                              m3Vector4AnimRef_t const *animref, uint32_t time);
 
 #endif // M3HEADER_H_

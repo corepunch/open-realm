@@ -57,6 +57,7 @@ typedef struct drawText_s {
     uiFontJustificationV_t valign;
     texture_t const * *icons;
     rect_t clip;
+    color32_t glow_color; /* zero alpha disables the text halo */
 } drawText_t;
 
 /* Image drawing parameters */

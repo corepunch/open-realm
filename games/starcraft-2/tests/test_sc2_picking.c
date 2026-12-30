@@ -71,6 +71,38 @@ TEST(sc2_control, layout_models_keep_native_axes) {
     T_FEQ(up.x, 0, 0.0001f); T_FEQ(up.y, 0, 0.0001f); T_FEQ(up.z, 1, 0.0001f);
 }
 
+/* A glue scene must use its camera bone and reject malformed camera records. */
+TEST(sc2_control, menu_scene_uses_embedded_camera) {
+    m3Camera_t camera = { .bone_index = 1, .fov.initValue = 0.8f,
+        .near_clip.initValue = 0.1f, .far_clip.initValue = 50.0f };
+    struct m3Header head = { .nRefs = 1 };
+    struct ReferenceEntry entry = { .id = "_MAC", .nEntries = 1, .version = 3 };
+    m3Bone_t bones[2] = { { .parent = -1 }, { .parent = 0 } };
+    FOR_LOOP(i, 2) {
+        bones[i].scale.initValue = (vec3_t){1, 1, 1};
+        bones[i].rotation.initValue.w = 1;
+    }
+    bones[0].position.initValue = (vec3_t){4, 2, 0};
+    bones[1].position.initValue = (vec3_t){0, 0, 5};
+    m3Model_t m3 = { .head = &head, .refs = &entry, .buffer = &camera, .size = sizeof(camera),
+        .bones = bones, .bonesNum = 2, .cameras.nEntries = 1 };
+    model_t model = { .modeltype = ID_43DM, .m3 = &m3 };
+    renderEntity_t entity = { .model = &model, .scale = 1, .flags = RF_PORTRAIT_LIGHTING };
+    viewDef_t view = { .rdflags = RDF_USE_ENTITY_CAMERA | RDF_UI_SPRITE };
+    T_ASSERT(R_ExtractEntityCamera(&entity, 1.5f, &view));
+    vec3_t center = Matrix4_multiply_vector3(&view.viewProjectionMatrix, &MAKE(vec3_t, 4, 2, 0));
+    T_FEQ(center.x, 0, 0.001f);
+    T_FEQ(center.y, 0, 0.001f);
+    bones[0].parent = 1;
+    T_ASSERT(!R_ExtractEntityCamera(&entity, 1.5f, &view));
+    bones[0].parent = -1;
+    camera.near_clip.initValue = 100;
+    T_ASSERT(!R_ExtractEntityCamera(&entity, 1.5f, &view));
+    camera.near_clip.initValue = 0.1f;
+    entry.offset = 1;
+    T_ASSERT(!R_ExtractEntityCamera(&entity, 1.5f, &view));
+}
+
 /* M3's native -Y front must follow the snapshot's +X-based gameplay heading. */
 TEST(sc2_control, model_front_follows_heading) {
     model_t model = { .modeltype = ID_43DM };

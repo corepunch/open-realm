@@ -222,6 +222,16 @@ typedef struct modelState_s {
     int fogOfWar;
     float layerAlpha;
     vec4_t geosetColor;
+#ifdef USE_MODEL_LAYER_EFFECTS
+    vec3_t eye, fresnel;
+    int specularMap;
+    mat3_t specularUV;
+    vec4_t specularColor; /* RGB intensity and one-based channel, zero for RGB. */
+    float specularPower;
+    int opacityMap;
+    mat3_t opacityUV;
+    vec4_t opacityParams; /* one-based channel, signed multiplier, clamp insets */
+#endif
     mat3_t uvMatrix;
     bool alphaKey;
     float alphaCutoff;

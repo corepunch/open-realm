@@ -1,0 +1,11 @@
+<Desc>
+    <Frame type="CampaignPanel" name="CampaignPanel">
+        <Frame type="Image" name="CampaignProgressImage"><Anchor relative="$parent"/></Frame>
+        <Frame type="Image" name="BackgroundImage"><Anchor relative="$parent"/><Texture val="@@UI/TestPlate"/></Frame>
+        <Frame type="Button" name="NewButton" template="StandardTemplates/TestAction">
+            <Text val="@UI/TestStart"/>
+            <Anchor side="Left" relative="$parent/BackgroundImage" pos="Min" offset="43"/>
+            <Anchor side="Top" relative="$parent" pos="Min" offset="38"/>
+        </Frame>
+    </Frame>
+</Desc>

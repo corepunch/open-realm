@@ -26,8 +26,11 @@ extern "C" {
 #define FILE_END 2
 #endif
 
+/* The engine and archive backend may include different platform headers.
+ * Keep this shared record independent of their respective MAX_PATH values. */
+enum { SFILE_NAME_CAPACITY = 260 };
 typedef struct {
-    char cFileName[MAX_PATH];
+    char cFileName[SFILE_NAME_CAPACITY];
     char *szPlainName;
     uint32_t dwHashIndex;
     uint32_t dwBlockIndex;
@@ -40,6 +43,9 @@ typedef struct {
 } sfileFindData_t;
 
 bool SFileOpenArchive(cstring_t filename, uint32_t priority, uint32_t flags, handle_t *archive);
+#ifdef HAVE_CASC
+bool SFileOpenArchiveView(handle_t storage, cstring_t prefix, handle_t *archive);
+#endif
 bool SFileOpenArchiveFromMemory(void const *data, uint32_t size, uint32_t flags, handle_t *archive);
 bool SFileCloseArchive(handle_t archive);
 

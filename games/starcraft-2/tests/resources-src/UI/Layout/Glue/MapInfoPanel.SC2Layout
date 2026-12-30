@@ -1,0 +1,12 @@
+<Desc>
+    <Frame type="MapInfoPanel" name="MapInfoPanelTemplate">
+        <Frame type="Image" name="Background">
+            <Texture val="@UI/TestPlate"/><Anchor relative="$parent"/>
+        </Frame>
+        <Frame type="Label" name="NameValue">
+            <Style val="Fixture"/>
+            <Anchor side="Top" relative="$parent" pos="Min"/>
+            <Anchor side="Left" relative="$parent" pos="Min"/>
+        </Frame>
+    </Frame>
+</Desc>

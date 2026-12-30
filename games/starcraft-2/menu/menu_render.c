@@ -1,328 +1,464 @@
-/*
- * menu_render.c — SC2 menu frame layout solving and rendering.
- *
- * Solves sc2BaseFrame_t anchor positions to screen rectangles and draws
- * images/text/models through the renderer API, mirroring the WC3 menu
- * renderer pattern but operating on the SC2Layout frame tree.
- */
-
+/* The menu owns local bindings. The parser owns frame storage and the renderer owns GPU resources. */
 #include "menu_local.h"
-#include "menu_screen.h"
-
-#define SC2_MAX_DRAW_DEPTH 64
+#include "menu_catalog.h"
+#include "menu_style.h"
+#include "menu_border.h"
+#include "menu_background.h"
+#include "common/tinyxml.h"
 
 typedef struct {
-    rect_t rect;
-    bool solved;
-} sc2FrameRuntime_t;
+    font_t const *font;
+    color32_t normal, highlight, disabled;
+    color32_t glow;
+    uiFontJustificationH_t horizontal;
+    uiFontJustificationV_t vertical;
+    sc2BaseFrame_t *hit, *hover;
+    unsigned list_bg, selection;
+    float edges[2][2];
+    uint8_t solved, solving;
+    bool hidden;
+} sc2MenuRuntime_t;
 
-static sc2FrameRuntime_t runtimes[SC2_MAX_FRAMES];
-static rect_t scene_rect;
-static bool scene_rect_valid;
-static sc2BaseFrame_t *menu_frames;
-static uint32_t menu_frame_count;
+typedef struct {
+    cstring_t ref;
+    texture_t const *texture;
+    size2_t size;
+    bool loaded;
+} sc2MenuImage_t;
 
+static struct { ARRAY(sc2BaseFrame_t, frames); } layout;
+static sc2MenuRuntime_t *runtime;
+static rect_t scene;
+static bool dirty;
+static model_t const *background;
+static uint32_t background_start, background_length, background_time, background_epoch;
+static uint32_t background_previous, background_delta, background_generation;
+static bool background_started;
+static environLight_t background_light[3];
+static texture_t const *minimap;
+/* One entry per distinct atlas, including hover states. Slot zero is untextured. */
+static sc2MenuImage_t images[64];
+static unsigned num_images;
 sc2LayoutImport_t sc2_layout_import;
 
-#define SC2_MENU_MAX_IMAGES 256
-#define SC2_MENU_MAX_FONTS  32
-
-static struct { char name[256]; texture_t const *tex; } menu_images[SC2_MENU_MAX_IMAGES];
-static int menu_image_count;
-static struct { char name[256]; uint32_t size; font_t const *font; } menu_fonts[SC2_MENU_MAX_FONTS];
-static int menu_font_count;
-
-static int SC2_MenuFS_ReadFile(cstring_t filename, void **buf) { return mi.FS_ReadFile(filename, buf); }
-static void SC2_MenuFS_FreeFile(void *buf) { mi.FS_FreeFile(buf); }
-
-static int SC2_MenuImageIndex(cstring_t name) {
-    if (!name || !*name) return 0;
-    for (int i = 1; i < menu_image_count; i++)
-        if (!strcmp(menu_images[i].name, name)) return i;
-    if (menu_image_count >= SC2_MENU_MAX_IMAGES) return 0;
-    int idx = menu_image_count ? menu_image_count : 1;
-    if (!menu_image_count) menu_image_count = 1;
-    strncpy(menu_images[idx].name, name, sizeof(menu_images[0].name) - 1);
-    menu_images[idx].tex = NULL;
-    menu_image_count = idx + 1;
-    return idx;
-}
-
-static int SC2_MenuModelIndex(cstring_t name) { return mi.ModelIndex ? mi.ModelIndex(name) : 0; }
-
-static int SC2_MenuFontIndex(cstring_t name, uint32_t size) {
-    if (!name || !*name) return 0;
-    for (int i = 1; i < menu_font_count; i++)
-        if (menu_fonts[i].size == size && !strcmp(menu_fonts[i].name, name)) return i;
-    if (menu_font_count >= SC2_MENU_MAX_FONTS) return 0;
-    int idx = menu_font_count ? menu_font_count : 1;
-    if (!menu_font_count) menu_font_count = 1;
-    strncpy(menu_fonts[idx].name, name, sizeof(menu_fonts[0].name) - 1);
-    menu_fonts[idx].size = size;
-    menu_fonts[idx].font = NULL;
-    menu_font_count = idx + 1;
-    return idx;
-}
-
-static texture_t const *SC2_GetTexture(int index) {
-    if (index <= 0 || index >= menu_image_count) return NULL;
-    if (!menu_images[index].tex && menu_images[index].name[0]) {
-        refExport_t *renderer = mi.GetRenderer();
-        if (renderer) menu_images[index].tex = renderer->LoadTexture(menu_images[index].name);
+static int SC2_MenuImageIndex(cstring_t ref) {
+    for (unsigned i = 1; i <= num_images; ++i)
+        if (!strcasecmp(images[i].ref, ref)) return i;
+    if (num_images + 1 >= sizeof(images) / sizeof(*images)) {
+        fprintf(stderr, "SC2_Menu: image limit reached loading '%s'\n", ref);
+        return 0;
     }
-    return menu_images[index].tex;
+    SC2_CatalogRequest(ref, true);
+    images[++num_images].ref = ref;
+    return num_images;
 }
 
-static font_t const *SC2_GetFont(int index) {
-    if (index <= 0 || index >= menu_font_count) return NULL;
-    if (!menu_fonts[index].font && menu_fonts[index].name[0]) {
-        refExport_t *renderer = mi.GetRenderer();
-        if (renderer) menu_fonts[index].font = renderer->LoadFont(menu_fonts[index].name, menu_fonts[index].size);
+static sc2MenuImage_t *SC2_Image(unsigned index) {
+    sc2MenuImage_t *img = &images[index];
+    if (!img->loaded) {
+        img->loaded = true;
+        cstring_t path = SC2_CatalogValue(img->ref, true);
+        if (!path) {
+            fprintf(stderr, "SC2_Menu: missing asset reference '%s'\n", img->ref);
+            return img;
+        }
+        img->texture = mi.GetRenderer()->LoadTexture(path);
+        img->size = mi.GetRenderer()->GetTextureSize(img->texture);
     }
-    return menu_fonts[index].font;
+    return img;
 }
 
 void SC2_InitLayoutHost(void) {
     sc2_layout_import = (sc2LayoutImport_t){
-        .FS_ReadFile = SC2_MenuFS_ReadFile,
-        .FS_FreeFile = SC2_MenuFS_FreeFile,
-        .ImageIndex  = SC2_MenuImageIndex,
-        .ModelIndex  = SC2_MenuModelIndex,
-        .FontIndex   = SC2_MenuFontIndex,
+        .FS_ReadFile = mi.FS_ReadFile, .FS_FreeFile = mi.FS_FreeFile, .ImageIndex = SC2_MenuImageIndex,
+        .active_texture_layer = 1,
     };
 }
 
-bool SC2_MenuBuildLayout(void) {
-    if (!SC2_LayoutBuildMainMenu()) {
-        fprintf(stderr, "SC2_Menu: failed to build main menu layout\n");
+void SC2_MenuShutdownLayout(void) {
+    if (runtime) mi.MemFree(runtime);
+    runtime = NULL;
+    background = NULL;
+    background_started = false;
+    memset(background_light, 0, sizeof(background_light));
+    background_delta = 0;
+    background_generation++;
+    background_time = background_start = background_length = 0;
+    minimap = NULL;
+    layout.frames = NULL;
+    ARRAY_COUNT(layout.frames) = num_images = 0;
+    memset(images, 0, sizeof(images));
+    scene = (rect_t){0};
+    SC2_FreeCatalog();
+    SC2_FreeStyles();
+    SC2_LayoutShutdown();
+    SC2_InitLayoutHost();
+}
+
+static sc2BaseFrame_t *SC2_Parent(sc2BaseFrame_t const *frame) {
+    return frame->parent_index < ARRAY_COUNT(layout.frames) ? &layout.frames[frame->parent_index] : NULL;
+}
+
+static bool SC2_BindStyle(sc2BaseFrame_t *frame) {
+    static uiFontJustificationH_t const horizontal[] = { FONT_JUSTIFYLEFT, FONT_JUSTIFYCENTER, FONT_JUSTIFYRIGHT };
+    static uiFontJustificationV_t const vertical[] = { FONT_JUSTIFYTOP, FONT_JUSTIFYMIDDLE, FONT_JUSTIFYBOTTOM };
+    sc2MenuRuntime_t *r = &runtime[frame->number];
+    sc2MenuStyle_t style;
+    cstring_t name = frame->style;
+    while (*name == '@') name++;
+    if (!SC2_GetStyle(name, &style) || !*style.font || !style.height) {
+        fprintf(stderr, "SC2_Menu: invalid style '%s' on '%s'\n", frame->style, frame->name);
         return false;
     }
-    menu_frames = SC2_LayoutGetFrames(&menu_frame_count);
-    fprintf(stderr, "SC2_Menu: built %u glue frames\n", (unsigned)menu_frame_count);
-    return menu_frame_count > 0;
+    r->font = mi.GetRenderer()->LoadFont(style.font, style.height);
+    if (!r->font) {
+        fprintf(stderr, "SC2_Menu: failed to load font '%s'\n", style.font);
+        return false;
+    }
+    r->normal = style.color;
+    r->highlight = style.highlight;
+    r->disabled = style.disabled;
+    r->glow = style.glow ? style.glow_color : (color32_t){ 0, 0, 0, 0 };
+    r->horizontal = horizontal[style.hjustify];
+    r->vertical = vertical[style.vjustify];
+    return true;
 }
 
-void SC2_MenuShutdownLayout(void) {
-    SC2_LayoutShutdown();
-    menu_frames = NULL;
-    menu_frame_count = 0;
-    scene_rect_valid = false;
-    memset(runtimes, 0, sizeof(runtimes));
-    memset(menu_images, 0, sizeof(menu_images));
-    menu_image_count = 0;
-    memset(menu_fonts, 0, sizeof(menu_fonts));
-    menu_font_count = 0;
+/* The glue model is a catalog ID. Later data layers can replace its file. */
+static void SC2_ReadBackgroundModel(handle_t data, uint32_t size, void *path) {
+    xmlDoc *doc = xmlParseMemory(data, size);
+    xmlNode *root = doc ? xmlDocGetRootElement(doc) : NULL;
+    for (xmlNode *node = root ? root->children : NULL; node; node = node->next) {
+        if (strcasecmp((cstring_t)node->name, "CModel")) continue;
+        cstring_t id = (cstring_t)xmlGetProp(node, BAD_CAST "id");
+        if (!id || strcasecmp(id, "MainMenuSpace")) continue;
+        for (xmlNode *child = node->children; child; child = child->next) {
+            if (strcasecmp((cstring_t)child->name, "Model")) continue;
+            cstring_t value = (cstring_t)xmlGetProp(child, BAD_CAST "value");
+            if (value) snprintf(path, MAX_PATHLEN, "%s", value);
+        }
+    }
+    xmlFreeDoc(doc);
 }
 
-sc2BaseFrame_t *SC2_MenuFindFrame(cstring_t name) {
-    return SC2_LayoutFindFrameByName(name);
+/* FileListBox names its images by template path, outside its own child list. */
+static unsigned SC2_ListImage(cstring_t ref) {
+    if (!ref) return 0;
+    cstring_t slash = strrchr(ref, '/');
+    sc2Frame_t *image = SC2_LayoutFindTemplate(slash ? slash + 1 : ref);
+    if (!image || !image->num_textures || !(image->textures[0].flags & SC2_TEX_HAS_TEXTURE)) {
+        fprintf(stderr, "SC2_Menu: missing list image '%s'\n", ref);
+        return 0;
+    }
+    return SC2_MenuImageIndex(image->textures[0].resource);
 }
 
-sc2BaseFrame_t *SC2_MenuFindChild(sc2BaseFrame_t *parent, cstring_t name) {
-    return SC2_LayoutFindChildFrame(parent, name);
+/* The disconnected screen has no save progress. The game supplies its introductory artwork
+ * at runtime in the otherwise textureless CampaignProgressImage slot. */
+bool SC2_MenuBuildLayout(void) {
+    return SC2_LayoutBuildMainMenu() && SC2_MenuBindLayout(false);
 }
 
-void SC2_InvalidateLayout(void) {
-    scene_rect_valid = false;
-    FOR_LOOP(i, SC2_MAX_FRAMES) runtimes[i].solved = false;
+bool SC2_MenuBindLayout(bool retail) {
+    layout.frames = SC2_LayoutGetFrames(&ARRAY_COUNT(layout.frames));
+    runtime = mi.MemAlloc(sizeof(*runtime) * ARRAY_COUNT(layout.frames));
+    if (!runtime) return false;
+    memset(runtime, 0, sizeof(*runtime) * ARRAY_COUNT(layout.frames));
+    if (!SC2_ReadStyles()) {
+        fprintf(stderr, "SC2_Menu: cannot load UI/FontStyles.SC2Style\n");
+        return false;
+    }
+    FOR_EACH_ARRAY(sc2BaseFrame_t, f, layout.frames) {
+        if (f->required_defines) f->ui_flags |= SC2_UIFLAG_HIDDEN;
+        if (f->sc2_type == SC2_FRAMETYPE_BUTTON) {
+            runtime[f->number].hit = SC2_LayoutFindChildFrame(f, "HitTestFrame");
+            runtime[f->number].hover = SC2_LayoutFindChildFrame(f, "HoverImage");
+            sc2BaseFrame_t *label = SC2_LayoutFindChildFrame(f, "Label");
+            if (label) {
+                if (!label->style) label->style = f->style;
+                if (!label->text) label->text = f->text;
+            }
+        }
+        if (f->item_height) {
+            runtime[f->number].list_bg = SC2_ListImage(f->background_image);
+            runtime[f->number].selection = SC2_ListImage(f->selected_image);
+        }
+        if (f->type == FT_TEXT) SC2_CatalogRequest(f->text, false);
+        if ((f->type == FT_TEXT || f->item_height) && f->style && !SC2_BindStyle(f)) return false;
+    }
+    sc2BaseFrame_t *intro = SC2_LayoutFindFrameByName("CampaignProgressImage");
+    if (intro && !intro->image)
+        intro->image = SC2_MenuImageIndex("Assets/Textures/ui_bnet_singleplayer_intro_bg.dds");
+    SC2_FreeStyles();
+    if (!SC2_ReadCatalog()) {
+        fprintf(stderr, "SC2_Menu: missing GameData/Assets.txt or LocalizedData/GameStrings.txt\n");
+        return false;
+    }
+    FOR_EACH_ARRAY(sc2BaseFrame_t, f, layout.frames) {
+        if (f->type != FT_TEXT || !f->text) continue;
+        cstring_t text = SC2_CatalogValue(f->text, false);
+        if (!text) fprintf(stderr, "SC2_Menu: missing text '%s' on '%s'\n", f->text, f->name);
+        f->text = text;
+    }
+    char path[MAX_PATHLEN] = {0};
+    if (retail) {
+        if (!SC2_RetailBackgroundPath(path, sizeof(path), background_light)) return false;
+    } else mi.FS_ReadFileAll("GameData/ModelData.xml", SC2_ReadBackgroundModel, path);
+    if (*path) background = mi.GetRenderer()->LoadModel(path);
+    else fprintf(stderr, "SC2_Menu: missing MainMenuSpace in GameData/ModelData.xml\n");
+    refExport_t *renderer = mi.GetRenderer();
+    if (retail && background && renderer->GetModelAnimationDuration && renderer->SetEntityAnimFrame) {
+        renderEntity_t pose = {0};
+        uint32_t length;
+        if (renderer->GetModelAnimationDuration(background, "Stand", &length) && length &&
+            renderer->SetEntityAnimFrame(background, "Stand", &pose) && pose.frame >= length - 1) {
+            background_start = pose.frame - (length - 1);
+            background_length = length;
+        } else fprintf(stderr, "SC2_Menu: missing Stand sequence in %s\n", path);
+    }
+    dirty = true;
+    return true;
+}
+
+static drawText_t SC2_Label(sc2BaseFrame_t const *frame, cstring_t value, rect_t rect) {
+    sc2MenuRuntime_t const *r = &runtime[frame->number];
+    sc2BaseFrame_t *parent = SC2_Parent(frame);
+    unsigned flags = parent ? parent->ui_flags : 0;
+    color32_t color = flags & SC2_UIFLAG_DISABLED ? r->disabled : flags & SC2_UIFLAG_HOVERED ? r->highlight : r->normal;
+    return (drawText_t){ .font = r->font, .text = value, .rect = rect, .color = color, .glow_color = r->glow,
+        .halign = r->horizontal, .valign = r->vertical, .textWidth = rect.w,
+        .flags = DRAW_TEXT_FIXED_COLOR | (rect.w > 0 ? DRAW_WORD_WRAP : 0) };
+}
+
+/* A parent may stretch to its label while that label is pinned to the
+ * parent's near edge. Resolve only the requested edge, independently per axis. */
+static float SC2_MenuEdge(sc2BaseFrame_t *frame, bool x, bool far);
+
+static float SC2_ResolveAnchor(sc2BaseFramePoint_t const *p, bool x) {
+    float offset = x ? p->offset : -p->offset;
+    float start = x ? scene.x : scene.y, size = x ? scene.w : scene.h;
+    if (p->relative_index < ARRAY_COUNT(layout.frames)) {
+        sc2BaseFrame_t *rel = &layout.frames[p->relative_index];
+        if (p->targetPos != FPP_MID) return SC2_MenuEdge(rel, x, p->targetPos == FPP_MAX) + offset;
+        return (SC2_MenuEdge(rel, x, false) + SC2_MenuEdge(rel, x, true)) * 0.5f + offset;
+    }
+    if (p->targetPos == FPP_MID) start += size * 0.5f;
+    if (p->targetPos == FPP_MAX) start += size;
+    return start + offset;
+}
+
+static float SC2_NaturalExtent(sc2BaseFrame_t *f, bool x) {
+    if (f->min_aspect && scene.w < scene.h * f->min_aspect) return 0;
+    float extent = x ? f->size.width : f->size.height;
+    if (extent) return extent;
+    if (f->image) {
+        size2_t size = SC2_Image(f->image)->size;
+        return x ? size.width * fabsf(f->texcoord.w) : size.height * fabsf(f->texcoord.h);
+    }
+    if (f->type == FT_TEXT && runtime[f->number].font && f->text && *f->text) {
+        float width = x ? 0 : SC2_MenuEdge(f, true, true) - SC2_MenuEdge(f, true, false);
+        drawText_t text = SC2_Label(f, f->text, (rect_t){ .w = width });
+        vec2_t size = mi.GetRenderer()->GetTextSize(&text);
+        return x ? size.x : size.y;
+    }
+    return 0;
+}
+
+static float SC2_MenuEdge(sc2BaseFrame_t *f, bool x, bool far) {
+    sc2MenuRuntime_t *r = &runtime[f->number];
+    unsigned bit = 1u << (x * 2 + far);
+    if (r->solved & bit) return r->edges[x][far];
+    if (r->solving & bit) {
+        fprintf(stderr, "SC2_Menu: cyclic anchor on '%s'\n", f->name);
+        return 0;
+    }
+    r->solving |= bit;
+    sc2BaseFramePoint_t const *pts = x ? f->points.x : f->points.y;
+    sc2BaseFramePoint_t const *edge = &pts[far ? FPP_MAX : FPP_MIN];
+    sc2BaseFramePoint_t const *opposite = &pts[far ? FPP_MIN : FPP_MAX];
+    float result;
+    if (pts[FPP_MID].used)
+        result = SC2_ResolveAnchor(&pts[FPP_MID], x) + (far ? 0.5f : -0.5f) * SC2_NaturalExtent(f, x);
+    else if (edge->used && edge->relative_index != f->number)
+        result = SC2_ResolveAnchor(edge, x);
+    else if (opposite->used && opposite->relative_index != f->number)
+        result = SC2_ResolveAnchor(opposite, x) + (far ? 1 : -1) * SC2_NaturalExtent(f, x);
+    else result = far ? SC2_NaturalExtent(f, x) : 0;
+    r->edges[x][far] = result;
+    r->solved |= bit;
+    r->solving &= ~bit;
+    return result;
+}
+
+static void SC2_SolveRect(sc2BaseFrame_t *f) {
+    float x = SC2_MenuEdge(f, true, false), y = SC2_MenuEdge(f, false, false);
+    f->screen_rect = (rect_t){ x, y, SC2_MenuEdge(f, true, true) - x, SC2_MenuEdge(f, false, true) - y };
 }
 
 rect_t SC2_GetSceneRect(void) {
-    if (scene_rect_valid) return scene_rect;
-    refExport_t *renderer = mi.GetRenderer();
-    scene_rect = renderer ? renderer->GetUISceneRect() : (rect_t){ 0, 0, UI_BASE_WIDTH, UI_BASE_HEIGHT };
-    scene_rect_valid = true;
-    return scene_rect;
-}
-
-static rect_t SC2_SolveRect(sc2BaseFrame_t const *frame);
-
-static rect_t SC2_RelativeRect(uint32_t idx) {
-    if (idx >= menu_frame_count) return SC2_GetSceneRect();
-    return SC2_SolveRect(&menu_frames[idx]);
-}
-
-/* Resolve an anchor point to an absolute coordinate. */
-static float SC2_ResolveAnchor(sc2BaseFramePoint_t const *p, bool is_x) {
-    rect_t rel = p->relative_index < menu_frame_count ? SC2_RelativeRect(p->relative_index) : SC2_GetSceneRect();
-    vec2_t b = is_x ? (vec2_t){ rel.x, rel.x + rel.w } : (vec2_t){ rel.y, rel.y + rel.h };
-    float anchor = (p->targetPos == FPP_MID) ? (b.x + b.y) / 2.0f : (p->targetPos == FPP_MAX ? b.y : b.x);
-    return anchor + (is_x ? p->offset : -p->offset);
-}
-
-/* Solve one axis from sc2BaseFrame_t anchor points. */
-static vec2_t SC2_SolveAxis(sc2BaseFrame_t const *frame, sc2BaseFramePoint_t const *pts,
-                            float size, bool is_x) {
-    (void)frame;
-    sc2BaseFramePoint_t const *pmin = &pts[FPP_MIN], *pmid = &pts[FPP_MID], *pmax = &pts[FPP_MAX];
-
-    if (pmid->used) {
-        float anchor = SC2_ResolveAnchor(pmid, is_x);
-        return (vec2_t){ anchor - size / 2.0f, size };
+    rect_t next = mi.GetRenderer()->GetUISceneRect();
+    if (dirty || memcmp(&next, &scene, sizeof(scene))) {
+        scene = next;
+        dirty = false;
+        FOR_EACH_ARRAY(sc2BaseFrame_t, f, layout.frames) {
+            sc2MenuRuntime_t *r = &runtime[f->number];
+            r->solved = false;
+            r->hidden = (f->ui_flags & SC2_UIFLAG_HIDDEN) || (SC2_Parent(f) && runtime[f->parent_index].hidden);
+        }
+        FOR_EACH_ARRAY(sc2BaseFrame_t, f, layout.frames)
+            if (!runtime[f->number].hidden) SC2_SolveRect(f);
     }
-    if (pmin->used && pmax->used) {
-        float lo = SC2_ResolveAnchor(pmin, is_x);
-        float hi = SC2_ResolveAnchor(pmax, is_x);
-        return (vec2_t){ lo, hi - lo };
-    }
-    if (pmax->used) {
-        float anchor = SC2_ResolveAnchor(pmax, is_x);
-        return (vec2_t){ anchor - size, size };
-    }
-    if (pmin->used) {
-        float anchor = SC2_ResolveAnchor(pmin, is_x);
-        return (vec2_t){ anchor, size };
-    }
-    return (vec2_t){ 0, size };
+    return scene;
 }
 
-static rect_t SC2_SolveRect(sc2BaseFrame_t const *frame) {
-    uint32_t idx = frame->number;
-    if (idx < SC2_MAX_FRAMES && runtimes[idx].solved) return runtimes[idx].rect;
-
-    float w = frame->size.width, h = frame->size.height;
-    vec2_t xp = SC2_SolveAxis(frame, frame->points.x, w, true);
-    vec2_t yp = SC2_SolveAxis(frame, frame->points.y, h, false);
-    rect_t r = { xp.x, yp.x, xp.y, yp.y };
-
-    if (idx < SC2_MAX_FRAMES) {
-        runtimes[idx].rect = r;
-        runtimes[idx].solved = true;
-    }
-    return r;
-}
-
-bool SC2_FrameContainsPoint(sc2BaseFrame_t const *frame, float x, float y) {
-    rect_t r = SC2_SolveRect(frame);
-    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-}
-
-/* Hit test: deepest visible frame containing the point. */
 sc2BaseFrame_t *SC2_HitTest(float x, float y) {
-    sc2BaseFrame_t *hit = NULL;
-    for (uint32_t i = 0; i < menu_frame_count; i++) {
-        sc2BaseFrame_t *f = &menu_frames[i];
-        if (f->ui_flags & (SC2_UIF_HIDDEN | SC2_UIF_DISABLED)) continue;
-        if (!f->on_event && !f->onclick) continue;
-        if (SC2_FrameContainsPoint(f, x, y)) hit = f;
+    for (uint32_t i = ARRAY_COUNT(layout.frames); i; i--) {
+        sc2BaseFrame_t *f = &layout.frames[i - 1];
+        if ((!f->onclick && !f->on_event) || (f->ui_flags & SC2_UIFLAG_DISABLED) || runtime[f->number].hidden) continue;
+        sc2BaseFrame_t *hit = runtime[f->number].hit;
+        rect_t r = hit ? hit->screen_rect : f->screen_rect;
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return f;
     }
-    return hit;
+    return NULL;
 }
 
 void SC2_SetFrameText(sc2BaseFrame_t *frame, cstring_t text) {
+    if (frame->sc2_type == SC2_FRAMETYPE_BUTTON) frame = SC2_LayoutFindChildFrame(frame, "Label");
     if (frame) frame->text = text;
-}
-
-void SC2_SetFrameOnClick(sc2BaseFrame_t *frame, cstring_t command) {
-    if (frame) frame->onclick = command;
+    dirty = true;
 }
 
 void SC2_SetFrameHidden(sc2BaseFrame_t *frame, bool hidden) {
     if (!frame) return;
-    if (hidden) frame->ui_flags |= SC2_UIF_HIDDEN;
-    else frame->ui_flags &= ~SC2_UIF_HIDDEN;
+    if (hidden) frame->ui_flags |= SC2_UIFLAG_HIDDEN;
+    else frame->ui_flags &= ~SC2_UIFLAG_HIDDEN;
+    dirty = true;
 }
 
-/* Draw one image frame. */
-static void SC2_DrawImage(sc2BaseFrame_t const *frame, rect_t const *rect) {
-    refExport_t *renderer = mi.GetRenderer();
-    if (!renderer || !renderer->DrawImageEx || !frame->image) return;
-    texture_t const *tex = SC2_GetTexture((int)frame->image);
-    if (!tex) return;
+/* EndCap states consist of a split pair of ends followed by a stretchable center strip. */
+static void SC2_DrawEndCap(drawImage_t image, float width) {
+    rect_t rect = image.screen;
+    float cap = MIN(rect.w, width) * 0.5f;
+    image.uv.h *= 0.5f;
+    image.uv.w *= 0.5f;
+    image.screen.w = cap;
+    mi.GetRenderer()->DrawImageEx(&image);
+    image.screen.x = rect.x + rect.w - cap;
+    image.uv.x += image.uv.w;
+    mi.GetRenderer()->DrawImageEx(&image);
+    if (rect.w <= 2 * cap) return;
+    image.screen.x = rect.x + cap;
+    image.screen.w = rect.w - 2 * cap;
+    image.uv.x -= image.uv.w;
+    image.uv.w *= 2;
+    image.uv.y += image.uv.h;
+    mi.GetRenderer()->DrawImageEx(&image);
+}
 
-    drawImage_t di = {
-        .texture = tex,
-        .shader = SHADER_UI,
-        .screen = *rect,
-        .uv = frame->texcoord,
-        .color = frame->color,
-    };
-    if (frame->alpha < 1.0f) {
-        di.color.a = (uint8_t)(frame->alpha * 255.0f);
+static void SC2_DrawTexture(sc2BaseFrame_t *frame) {
+    sc2BaseFrame_t *button = SC2_Parent(frame);
+    unsigned flags = button ? button->ui_flags : 0;
+    if (button && button->sc2_type == SC2_FRAMETYPE_BUTTON) {
+        if (!strcasecmp(frame->name, "SelectedImage") && !(flags & SC2_UIFLAG_CHECKED)) return;
+        if (!strcasecmp(frame->name, "HoverImage") && !(flags & SC2_UIFLAG_HOVERED)) return;
+        if (!strcasecmp(frame->name, "NormalImage") && (flags & SC2_UIFLAG_HOVERED) &&
+            runtime[button->number].hover) return;
     }
-    renderer->DrawImageEx(&di);
-}
-
-/* Draw one text frame. */
-static void SC2_DrawText(sc2BaseFrame_t const *frame, rect_t const *rect) {
-    refExport_t *renderer = mi.GetRenderer();
-    if (!renderer || !renderer->DrawText || !frame->text || !*frame->text) return;
-    if (!frame->label.font) return;
-
-    font_t const *font = SC2_GetFont((int)frame->label.font);
-    if (!font) return;
-
-    color32_t color = frame->text_color;
-    if (!color.a && !color.r && !color.g && !color.b)
-        color = (color32_t){ 255, 255, 255, 255 };
-    if (!color.a) color.a = 255;
-
-    drawText_t dt = {
-        .font = font,
-        .text = frame->text,
-        .rect = *rect,
-        .color = color,
-        .textWidth = rect->w,
-        .lineHeight = 1.0f,
-        .halign = frame->label.textalignx,
-        .valign = frame->label.textaligny,
-    };
-    renderer->DrawText(&dt);
-}
-
-/* Draw one frame and its children depth-first. */
-static void SC2_DrawFrameRecursive(sc2BaseFrame_t *frame, int depth) {
-    if (!frame || depth > SC2_MAX_DRAW_DEPTH) return;
-    if (frame->ui_flags & SC2_UIF_HIDDEN) return;
-
-    rect_t rect = SC2_SolveRect(frame);
-    if (rect.w <= 0 && rect.h <= 0) return;
-
-    /* Render based on common FT types mapped from SC2 types. */
-    switch (frame->type) {
-        case FT_TEXTURE:
-            SC2_DrawImage(frame, &rect);
-            break;
-        case FT_TEXT:
-            SC2_DrawText(frame, &rect);
-            break;
-        case FT_FRAME:
-            /* Buttons and structural frames: draw image if present, then text. */
-            if (frame->image) SC2_DrawImage(frame, &rect);
-            if (frame->text) SC2_DrawText(frame, &rect);
-
-            /* Hover highlight for interactive frames. */
-            if ((frame->ui_flags & SC2_UIF_HOVERED) && frame->onclick) {
-                refExport_t *renderer = mi.GetRenderer();
-                if (renderer && renderer->DrawImageEx) {
-                    drawImage_t di = {
-                        .shader = SHADER_UI,
-                        .screen = rect,
-                        .uv = { 0, 0, 1, 1 },
-                        .color = { 255, 255, 255, 40 },
-                    };
-                    renderer->DrawImageEx(&di);
-                }
-            }
-            break;
-        default:
-            if (frame->image) SC2_DrawImage(frame, &rect);
-            if (frame->text) SC2_DrawText(frame, &rect);
-            break;
+    color32_t color = frame->color;
+    float alpha = frame->alpha;
+    if (button && button->sc2_type == SC2_FRAMETYPE_BUTTON) {
+        if (!strcmp(frame->name, "HomeIconHover") || !strcmp(frame->name, "HoverFrameImage"))
+            alpha = (flags & SC2_UIFLAG_HOVERED) != 0;
+        if (!strcmp(frame->name, "SelectedFrameImage") || !strcmp(frame->name, "SelectedGlowImage") ||
+            !strcmp(frame->name, "UnderlineImage")) alpha = (flags & SC2_UIFLAG_CHECKED) != 0;
     }
-
-    /* Draw children (depth-first). */
-    for (uint32_t i = 0; i < menu_frame_count; i++) {
-        if (menu_frames[i].parent_index == frame->number)
-            SC2_DrawFrameRecursive(&menu_frames[i], depth + 1);
+    if (!alpha) return;
+    color.a = (uint8_t)(color.a * alpha);
+    if (flags & SC2_UIFLAG_DISABLED) color.a /= 2;
+    if (!frame->image) {
+        if (color.r != 255 || color.g != 255 || color.b != 255)
+            mi.GetRenderer()->DrawFill(&frame->screen_rect, color);
+        return;
     }
+    sc2MenuImage_t *atlas = SC2_Image(frame->image);
+    if (!atlas->texture) return;
+    drawImage_t image = { .texture = atlas->texture, .screen = frame->screen_rect, .uv = frame->texcoord,
+        .color = color, .shader = SHADER_UI, .alphamode = BLEND_MODE_BLEND };
+    if ((flags & SC2_UIFLAG_PRESSED) && image.uv.h <= 0.5f) image.uv.y += image.uv.h;
+    if (frame->end_cap) SC2_DrawEndCap(image, atlas->size.width);
+    else if (frame->nine_slice) SC2_DrawNineSlice(image, atlas->size);
+    else if (frame->horizontal_border || frame->border) SC2_DrawBorder(image, atlas->size, frame->horizontal_border);
+    else mi.GetRenderer()->DrawImageEx(&image);
 }
 
-void SC2_DrawFrame(sc2BaseFrame_t *frame) {
-    SC2_DrawFrameRecursive(frame, 0);
+static void SC2_DrawListImage(unsigned index, rect_t rect) {
+    if (!index) return;
+    sc2MenuImage_t *atlas = SC2_Image(index);
+    drawImage_t image = { .texture = atlas->texture, .screen = rect, .uv = {0, 0, 1, 1},
+        .color = {255, 255, 255, 255}, .shader = SHADER_UI, .alphamode = BLEND_MODE_BLEND };
+    SC2_DrawBorder(image, atlas->size, false);
 }
 
-void SC2_DrawFrames(sc2BaseFrame_t *root) {
-    SC2_InvalidateLayout();
-    SC2_DrawFrameRecursive(root, 0);
+void SC2_DrawListRow(sc2BaseFrame_t *list, cstring_t name, rect_t rect, bool selected) {
+    drawText_t text = SC2_Label(list, name, rect);
+    if (!text.font) return;
+    text.flags = DRAW_TEXT_FIXED_COLOR | DRAW_CLIP;
+    text.clip = rect;
+    if (selected) {
+        SC2_DrawListImage(runtime[list->number].selection, rect);
+        text.color = runtime[list->number].highlight;
+    }
+    mi.GetRenderer()->DrawText(&text);
+}
+
+/* Let the renderer read the camera embedded in the game's scene model. */
+void SC2_MenuTime(uint32_t time) {
+    if (!background_length) return;
+    if (!background_started) {
+        background_epoch = background_previous = time;
+        background_started = true;
+    }
+    background_delta = time - background_previous;
+    background_previous = time;
+    background_time = (time - background_epoch) % background_length;
+}
+
+static void SC2_DrawBackground(rect_t r) {
+    if (!background) return;
+    renderEntity_t entity = { .model = background, .scale = 1,
+        .instance_id = (uintptr_t)&background, .generation = background_generation,
+        .frame = background_start + background_time, .oldframe = background_start + background_time,
+        .flags = RF_NO_SHADOW | RF_NO_FOGOFWAR | RF_PORTRAIT_LIGHTING };
+    rect_t viewport = { (r.x - scene.x) / scene.w, 1 - (r.y + r.h - scene.y) / scene.h, r.w / scene.w, r.h / scene.h };
+    viewDef_t view = { .time = background_time, .viewport = viewport, .scissor = viewport, .num_entities = 1, .entities = &entity,
+        .entityLight = background_light[0], .deltaTime = background_delta,
+        .rdflags = RDF_NOWORLDMODEL | RDF_NOFRUSTUMCULL | RDF_NOFOG | RDF_USE_ENTITY_CAMERA | RDF_UI_SPRITE |
+            (background_length ? RDF_ISOLATED_PARTICLES : RDF_NOPARTICLES) };
+    mi.GetRenderer()->RenderFrame(&view);
+}
+
+/* Maps can omit a preview. Do not register a placeholder for an absent optional image. */
+void SC2_SetMapPreview(cstring_t map) {
+    char path[MAX_PATHLEN];
+    minimap = NULL;
+    if (!map || snprintf(path, sizeof(path), "%s/Minimap.tga", map) >= (int)sizeof(path)) return;
+    if (mi.FS_FileExists(path)) minimap = mi.GetRenderer()->LoadTexture(path);
+}
+
+void SC2_DrawFrames(void) {
+    SC2_GetSceneRect();
+    FOR_EACH_ARRAY(sc2BaseFrame_t, f, layout.frames) {
+        if (runtime[f->number].hidden || f->screen_rect.w <= 0 || f->screen_rect.h <= 0) continue;
+        if (f->sc2_type == SC2_FRAMETYPE_MODEL || !strcmp(f->name, "BackgroundCutsceneTemplate")) SC2_DrawBackground(f->screen_rect);
+        else if (f->type == FT_MINIMAP && minimap) {
+            drawImage_t image = { .texture = minimap, .screen = f->screen_rect, .uv = {0, 0, 1, 1},
+                .color = f->color, .shader = SHADER_UI, .alphamode = BLEND_MODE_BLEND };
+            mi.GetRenderer()->DrawImageEx(&image);
+        } else if (f->item_height) SC2_DrawListImage(runtime[f->number].list_bg, f->screen_rect);
+        else if (f->type == FT_TEXTURE) SC2_DrawTexture(f);
+        else if (f->type == FT_TEXT && f->text && *f->text && runtime[f->number].font) {
+            drawText_t text = SC2_Label(f, f->text, f->screen_rect);
+            mi.GetRenderer()->DrawText(&text);
+        }
+    }
 }

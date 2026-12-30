@@ -18,6 +18,7 @@ Prototype map-rendering and Galaxy scripting target.
 - M3 material, reference table, sequence, keyframe interpolation, and shader scaffolding.
 - Basic skeletal/skinned model render path through the compound renderer.
 - Minimal game module that can initialize, load map collision through the shared map interface, and provide required game exports.
+- Local main menu with campaign and custom map selection, sound and camera preferences, and quit confirmation.
 - Build integration through `make opensc2`.
 
 ## Partial
@@ -43,17 +44,51 @@ Build:
 make opensc2
 ```
 
-Run with the Makefile's sample StarCraft II data path and first Terran campaign map:
+Pass a retail CASC installation or the directory containing the demo's `Mods/Core.SC2Mod` and `Mods/Liberty.SC2Mod`. The default is `SC2DATA` if set, otherwise `data/StarCraft2`. On macOS, `run-sc2` also accepts an ISO and mounts it read-only for the duration of the run. Retail requires the [local CascLib build](map-storage-and-loading.md#retail-casc-storage-and-launch).
 
 ```bash
-make run-sc2
+make run-sc2 SC2_DATA="/path/to/StarCraft2.iso"
+make run-sc2 SC2_DATA="/path/to/StarCraft2"
+make run-sc2 SC2_DATA="/path/to/StarCraft2-demo.iso"
 ```
 
-Or run directly through map resolution:
+Pass a map explicitly to skip the menu. The faction-specific run targets also start directly on their component maps.
 
 ```bash
 build/bin/opensc2 -data data/StarCraft2 +map TRaynor01
+make run-sc2 ARGS="+map Maps/Campaign/TRaynor01.SC2Map"
 ```
+
+## Front end
+
+`cl_start_menu` queues `menu_main` on a disconnected client. The menu detects the installed layout set before binding the controls.
+
+### Retail
+
+Build 5.0.17 uses a browser for account authentication. The local [OfflineLogin.SC2Layout](../../../games/starcraft-2/share/UI/Layout/Glue/OfflineLogin.SC2Layout) extends the installed `ScreenLoginUnified` template with a Wings of Liberty guest panel based on the original screen reference. It uses the installation's logo, buttons, text fields, styles, and background. The account fields are display-only. The client never accepts credentials or connects to Battle.net.
+
+Choose **Play as Guest** or press Enter to open `ScreenNavigationSC2`. Use the number keys 1, 2, 5 and 7 for Home, Campaign, Custom and Replays. Custom lists local maps. The campaign selector and empty replay panel are for browsing. Online services, campaign progression, and replay playback are unavailable. Escape opens the system menu. Options controls sound, and Quit asks for confirmation.
+
+The menu reads Core and Liberty data with English localization. It resolves the product catalogs alongside the base catalogs and follows the Planets cutscene to its camera actor. The source assets stay in the local installation or ISO.
+
+### Demo
+
+The demo reads `UI/Layout/Glue/ScreenSingle.SC2Layout` and its campaign and standard control templates. Its manifest also lists `ScreenMainMenu`, which is absent from the archives.
+
+The controller in `games/starcraft-2/menu/screens/main_menu.c` binds actions to the original frames. New Campaign and Play Versus A.I. open the local map picker. Select a row, then click Play or press Enter to launch that map. The menu does not set up AI opponents or track campaign progression. Tutorial opens the installed tutorial map when available. Continue, Load and Challenges are disabled. The Game Menu button opens Options and Exit through the game's standard dialog controls.
+
+| Command | Behavior |
+| --- | --- |
+| `menu_campaign` | Lists standalone maps under `Maps/Campaign/` and `Maps/Campaigns/`. |
+| `menu_custom` | Lists other mounted `.SC2Map` and `.SC2Components` paths. |
+| `menu_options` | Shows the sound, edge scrolling and control group camera preferences in sequence. |
+| `menu_quit` | Opens the original exit confirmation with No selected. |
+
+Use Up/Down to change the selection, Tab to move between controls and Enter to activate. Page Up/Down, Left/Right and the wheel change map pages. Escape returns to the main menu or opens quit confirmation there. The picker takes one snapshot per visit through `FS_GetFileList("Maps", ...)` and displays filename stems. The selected map supplies its English title, dimensions, tileset and minimap when present. Play queues a quoted `map` command with the full normalized path. For localized mission titles and aliases see the separate [terminal picker](map-picker.md).
+
+The layout owns anchors, sizes, label styles, texture references and list metrics. The renderer reads `UI/FontStyles.SC2Style`, resolves `@@` images through layered `GameData/Assets.txt` and resolves `@` strings through `LocalizedData/GameStrings.txt`. The unpopulated campaign progress slot uses the archive's single-player introduction art. `ScreenBackground` hosts the `MainMenuSpace` model from `GameData/ModelData.xml`. Loading releases menu bindings. The [in-game HUD](hud-layout-pipeline.md) has its own layout host.
+
+Run `make test-sc2` or use `build/bin/test_sc2 'sc2_menu*'` after building the fixture binary. Synthetic archives exercise the production parser and menu exports without redistributing game files. For a framebuffer check with a local installation use `make run-sc2 SC2_DATA="/path/to/StarCraft2" ARGS="+set vid_hidden 1 +screenshot 4 +com_frame_limit 10"`.
 
 ## Notes
 

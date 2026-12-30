@@ -5,12 +5,19 @@ RENDERER_SC2_LIB := $(LIB_DIR)/librenderer-sc2$(LIB_EXT)
 GAME_SC2_LIB     := $(LIB_DIR)/libgame-sc2$(LIB_EXT)
 MENU_SC2_LIB       := $(LIB_DIR)/libmenu-sc2$(LIB_EXT)
 SC2_BINARY       := $(BIN_DIR)/opensc2$(EXE_EXT)
+SC2_CASC_BINARY  := $(BIN_DIR)/opensc2-casc$(EXE_EXT)
+CASCLIB_SRC      ?= build/sc2-retail-casc-audit-tool/CascLib
+CASCLIB_BUILD    ?= build/sc2-retail-casc-audit-tool/CascLib-build
+SC2_CASC_CONFIG  := $(SC2_DIR)/storage/sc2_casc_mounts.h
+SC2_CASC_CFLAGS  := -DHAVE_CASC -I$(CASCLIB_SRC)/src -DCASCLIB_NO_AUTO_LINK_LIBRARY -DCASCLIB_NODEBUG -include $(SC2_CASC_CONFIG)
+SC2_CASC_LIBS    := $(CASCLIB_BUILD)/libcasc.a $(if $(filter Darwin,$(shell uname -s)),-lc++,-lstdc++)
+SC2_CASC_BACKEND := $(BIN_DIR)/sc2-casc-backend.o
 SC2_GAME_HEADERS := $(shell find $(SC2_DIR)/game -name '*.h' | sort)
 SC2_COMMON_SRCS  := $(shell find $(SC2_DIR)/common -name '*.c' 2>/dev/null | sort)
 SC2_COMMON_HEADERS := $(wildcard $(SC2_DIR)/common/*.h)
 
 SC2_DEBUG_CFLAGS ?=
-SC2_CFLAGS       := $(CFLAGS) $(SC2_DEBUG_CFLAGS) -I$(SC2_DIR) -DSC2 -DOW3_LOAD_ALL_MPQS -Wno-unused-function -DBZ_GAME=\"starcraft-2\" -DUSE_SHADOWMAPS -DSC2_DEFAULT_MAP=\"Maps/Campaign/TRaynor01.SC2Map\"
+SC2_CFLAGS       := $(CFLAGS) $(SC2_DEBUG_CFLAGS) -I$(SC2_DIR) -DSC2 -DOW3_LOAD_ALL_MPQS -Wno-unused-function -DBZ_GAME=\"starcraft-2\" -DUSE_SHADOWMAPS
 SC2_IMPL_CFLAGS  := $(SC2_CFLAGS) -DSTB_SC2LAYOUT_IMPLEMENTATION -DSTB_SC2LAYOUT_GLOBALS
 SC2_TEST_CFLAGS  := $(SC2_CFLAGS) -I. -Itests -Icommon -Ishared -DTEST_SC2_MPQ=\"build/tests/test-sc2.SC2Maps\"
 
@@ -18,12 +25,18 @@ renderer-sc2: $(RENDERER_SC2_LIB)
 game-sc2:     $(GAME_SC2_LIB)
 menu-sc2:       $(MENU_SC2_LIB)
 opensc2:      $(SC2_BINARY)
+opensc2-casc: $(SC2_CASC_BINARY)
 
+$(CASCLIB_SRC)/src/CascLib.h $(CASCLIB_BUILD)/libcasc.a:
+	@echo "Missing $@. Build CascLib as documented in docs/games/starcraft-2/map-storage-and-loading.md and set CASCLIB_SRC and CASCLIB_BUILD." >&2
+	@exit 1
+
+# The front end loads its UI directly from the supplied SC2 archives.
+SC2_DATA ?= $(if $(SC2DATA),$(SC2DATA),data/StarCraft2)
 run-sc2: $(SC2_BINARY) install-share
-	$(SC2_BINARY) -data data/StarCraft2 +map Maps/Campaign/TRaynor01.SC2Map $(ARGS)
+	@tools/run_sc2_iso.sh "$(SC2_BINARY)" "$(SC2_DATA)" $(ARGS)
 
-build-run-sc2: opensc2 install-share
-	$(SC2_BINARY) -data data/StarCraft2 +map Maps/Campaign/TRaynor01.SC2Map
+build-run-sc2: run-sc2
 
 run-sc2-terran: $(SC2_BINARY) install-share
 	$(SC2_BINARY) -data data/StarCraft2 +map Maps/TerranTest.SC2Components $(ARGS)
@@ -42,26 +55,38 @@ $(BIN_DIR)/sc2map$(EXE_EXT): tools/sc2map.c $(SC2_DIR)/common/sc2_map.c $(SC2_DI
 	@$(CC) $(SC2_CFLAGS) -o $@ tools/sc2map.c $(SC2_DIR)/common/sc2_map.c common/mpq.c \
 		$(RPATH) $(LDFLAGS) -lshared -lm -lz
 
-$(eval $(call unity_lib_schema,$(RENDERER_SC2_LIB),$(RENDERER_BASE_DEPS) $(call CSRC,renderer $(SC2_DIR)/renderer) $(SC2_COMMON_SRCS),renderer-sc2,renderer $(SC2_DIR)/renderer,,$(SC2_CFLAGS),common/mpq.c,$(RENDERER_SHARED_LIBS)))
+$(eval $(call unity_lib_schema,$(RENDERER_SC2_LIB),$(RENDERER_BASE_DEPS) $(call CSRC,renderer $(SC2_DIR)/renderer) $(SC2_COMMON_SRCS),renderer-sc2,renderer $(SC2_DIR)/renderer,,$(SC2_CFLAGS) -DUSE_MODEL_LAYER_EFFECTS,common/mpq.c,$(RENDERER_SHARED_LIBS)))
 
 $(eval $(call unity_lib_schema,$(GAME_SC2_LIB),$(SC2_GAME_HEADERS) $(GAME_BASE_DEPS) $(JASS_LIB) $(WORLD_CORE_SRCS) $(SC2_COMMON_SRCS) $(call CSRC,$(SC2_DIR)/game),game-sc2,$(SC2_DIR)/game,,$(SC2_IMPL_CFLAGS),common/mpq.c,-ljass -lshared $(LIBS) -lm -lz))
 
-$(eval $(call unity_lib_schema,$(MENU_SC2_LIB),$(UI_BASE_DEPS) client/menu.h $(call CSRC,$(SC2_DIR)/menu),menu-sc2,$(SC2_DIR)/menu,,$(SC2_IMPL_CFLAGS),,-lshared))
+$(eval $(call unity_lib_schema,$(MENU_SC2_LIB),$(UI_BASE_DEPS) client/menu.h $(call CSRC,$(SC2_DIR)/menu) $(wildcard $(SC2_DIR)/menu/*.h),menu-sc2,$(SC2_DIR)/menu,,$(SC2_IMPL_CFLAGS),,-lshared))
 
-$(eval $(call app_schema,$(SC2_BINARY),$(SHARED_LIB) $(SHEET_LIB) $(GAME_SC2_LIB) $(RENDERER_SC2_LIB) $(MENU_SC2_LIB) $(APP_SRCS) $(CLIENT_HEADERS),opensc2,$(SC2_IMPL_CFLAGS),-lsheet -lshared -lgame-sc2 -lrenderer-sc2 -lmenu-sc2 $(LIBS) -lz))
+SC2_APP_DEPS := $(SHARED_LIB) $(SHEET_LIB) $(GAME_SC2_LIB) $(RENDERER_SC2_LIB) $(MENU_SC2_LIB) $(APP_SRCS) $(CLIENT_HEADERS)
+SC2_APP_LIBS := -lsheet -lshared -lgame-sc2 -lrenderer-sc2 -lmenu-sc2 $(LIBS) -lz
+$(eval $(call app_schema,$(SC2_BINARY),$(SC2_APP_DEPS),opensc2,$(SC2_IMPL_CFLAGS),$(SC2_APP_LIBS)))
+$(SC2_CASC_BACKEND): common/casc.c common/mpq.h $(SC2_CASC_CONFIG) $(CASCLIB_SRC)/src/CascLib.h | $(BIN_DIR)
+	@echo "[sc2-casc-backend]"
+	@$(CXX) $(CFLAGS) $(SC2_CASC_CFLAGS) -std=c++17 -x c++ -c common/casc.c -o $@
+
+$(eval $(call app_schema,$(SC2_CASC_BINARY),$(SC2_APP_DEPS) $(CASCLIB_BUILD)/libcasc.a $(SC2_CASC_BACKEND),opensc2-casc,$(SC2_IMPL_CFLAGS) $(SC2_CASC_CFLAGS) -DCASC_SEPARATE_BACKEND,$(SC2_APP_LIBS) -x none $(SC2_CASC_BACKEND) $(SC2_CASC_LIBS)))
 
 # ---------------------------------------------------------------------------
 # Standalone test binaries
 # ---------------------------------------------------------------------------
 # Inline camera adapters compile into each consumer; header edits previously left the live game stale.
 $(SC2_BINARY) $(GAME_SC2_LIB) $(RENDERER_SC2_LIB) $(MENU_SC2_LIB) $(BIN_DIR)/test_sc2$(EXE_EXT): $(SC2_COMMON_HEADERS)
+$(SC2_BINARY) $(SC2_CASC_BINARY): $(SC2_DIR)/game.mk $(SC2_COMMON_HEADERS)
+$(RENDERER_SC2_LIB) $(BIN_DIR)/test_sc2$(EXE_EXT): $(SC2_DIR)/renderer/m3/r_m3.h
 
 SC2_TEST_RES_DIR := $(TESTS_DIR)/sc2-resources
 SC2_TEST_SRC_DIR := $(SC2_TEST_DIR)/resources-src
 SC2_TEST_MAP_DIRS := $(SC2_DIR)/share/Maps/TerranTest.SC2Components $(SC2_DIR)/share/Maps/ProtossTest.SC2Components $(SC2_DIR)/share/Maps/ZergTest.SC2Components
 SC2_TEST_MPQ     := $(TESTS_DIR)/test-sc2.SC2Maps
 
-$(eval $(call test_schema,test-sc2,$(SHARED_LIB) $(SHEET_LIB),$(SC2_TEST_CFLAGS),$(BIN_DIR)/test_sc2$(EXE_EXT),tests/test_runner.c $(SC2_TEST_DIR)/test_sc2_map.c $(SC2_TEST_DIR)/test_sc2_layout.c $(SC2_TEST_DIR)/test_sc2_consoleui.c $(SC2_TEST_DIR)/stb_sc2layout_impl.c $(SC2_DIR)/common/sc2_map.c common/common.c common/cmd.c common/cvar.c common/msg.c common/net.c common/mpq.c,-lsheet -lshared -lm -lz $(NET_LIBS),,test-sc2-assets))
+SC2_MENU_SRCS := $(call CSRC,$(SC2_DIR)/menu)
+$(BIN_DIR)/test_sc2$(EXE_EXT): $(wildcard $(SC2_DIR)/menu/*.h)
+SC2_MENU_TESTS := $(SC2_TEST_DIR)/test_sc2_menu.c $(SC2_TEST_DIR)/test_sc2_menu_maps.c $(SC2_TEST_DIR)/test_sc2_catalog.c $(SC2_TEST_DIR)/test_sc2_style.c $(SC2_TEST_DIR)/test_sc2_background.c $(SC2_TEST_DIR)/test_sc2_retail_menu.c
+$(eval $(call test_schema,test-sc2,$(SHARED_LIB) $(SHEET_LIB),$(SC2_TEST_CFLAGS),$(BIN_DIR)/test_sc2$(EXE_EXT),tests/test_runner.c $(SC2_TEST_DIR)/test_sc2_map.c $(SC2_TEST_DIR)/test_sc2_layout.c $(SC2_TEST_DIR)/test_sc2_consoleui.c $(SC2_MENU_TESTS) $(SC2_MENU_SRCS) $(SC2_TEST_DIR)/stb_sc2layout_impl.c $(SC2_DIR)/common/sc2_map.c common/common.c common/cmd.c common/cvar.c common/msg.c common/net.c common/mpq.c,-lsheet -lshared -lm -lz $(NET_LIBS),,test-sc2-assets))
 
 $(eval $(call test_fixture_schema,test-sc2-assets,$(SC2_TEST_MPQ),$(SC2_TEST_SRC_DIR) $(SC2_TEST_MAP_DIRS),$(addprefix $(BIN_DIR)/,$(addsuffix $(EXE_EXT),sc2fixturegen mpqtool)),games/starcraft-2/game.mk Makefile))
 
@@ -104,7 +129,7 @@ test-sc2-assets: $(BIN_DIR)/sc2map$(EXE_EXT)
 	echo "$$diag" | grep -q "footprint=Footprint2x2 size=2.000x2.000 fpRadius=1.414" && \
 	echo "  sc2map diag OK"
 
-SC2_PHONY := renderer-sc2 game-sc2 menu-sc2 opensc2 run-sc2 build-run-sc2 \
+SC2_PHONY := renderer-sc2 game-sc2 menu-sc2 opensc2 opensc2-casc run-sc2 build-run-sc2 \
 	run-sc2-terran run-sc2-protoss run-sc2-zerg \
 	test-sc2 test-sc2-assets
 
@@ -119,7 +144,11 @@ test-sc2-engine: $(SC2_TEST_BINARY) test-sc2-assets | $(TEST_JUNIT_DIR)
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_economy.*'
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_production.*'
 	$(SC2_TEST_BINARY) -data $(TESTS_DIR) +dedicated 1 +test 'sc2_harvest.*'
-test-sc2: test-sc2-engine test-sc2-parity test-sc2-galaxy-audit test-sc2-unit-catalog-audit test-sc2-tech-tree-parser
+.PHONY: test-sc2-launcher
+test-sc2-launcher:
+	@python3 tests/test_sc2_launcher.py
+
+test-sc2: test-sc2-launcher test-sc2-engine test-sc2-parity test-sc2-galaxy-audit test-sc2-unit-catalog-audit test-sc2-tech-tree-parser
 
 SC2_PRODUCTION_REPORT_DIR ?= build/reports/sc2-retail-98310/production
 .PHONY: test-sc2-retail-production-actions

@@ -1,0 +1,1 @@
+UI/TestPlate=Assets/Textures/test.dds

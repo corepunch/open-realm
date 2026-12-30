@@ -1384,6 +1384,8 @@ void CL_Init(void) {
     /* Initialize UI library */
     menu = M_GetAPI((menuImport_t) {
         .FS_ReadFile = CL_UI_ReadFile,
+        .FS_ReadFileAll = FS_ReadFileAll,
+        .FS_FileExists = FS_FileExists,
         .FS_FreeFile = FS_FreeFile,
         .FS_IsArchiveMounted = FS_IsArchiveMounted,
         .FS_GetFileList = CL_UI_GetFileList,

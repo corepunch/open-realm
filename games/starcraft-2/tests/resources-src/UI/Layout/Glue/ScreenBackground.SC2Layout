@@ -1,0 +1,11 @@
+<Desc>
+    <Frame type="ScreenBackground" name="ScreenBackground">
+        <Anchor relative="$parent"/>
+        <Frame type="Model" name="BackgroundModel">
+            <Anchor side="Top" relative="$parent" pos="Min" offset="12"/>
+            <Anchor side="Bottom" relative="$parent" pos="Max"/>
+            <Anchor side="Left" relative="$parent" pos="Min"/>
+            <Anchor side="Right" relative="$parent" pos="Max"/>
+        </Frame>
+    </Frame>
+</Desc>
