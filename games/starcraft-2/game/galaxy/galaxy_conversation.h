@@ -143,7 +143,13 @@ static uint32_t sc2_ConversationDataStateIndex(jass_t *j) {
 static uint32_t sc2_ConversationDataStateSetValue(jass_t *j) {
     cstring_t id = jass_checkstring(j, 1);
     int32_t value = jass_checkinteger(j, 2);
+    int32_t old_value = id ? sc2_conversation_get(id) : 0;
     if (!id || !sc2_conversation_set(id, value)) jass_rterror(j, "ConversationDataStateSetValue: allocation failed");
+    else if (old_value != value) {
+        sc2GalaxyEvent_t event = {0};
+        snprintf(event.data.trigger.text, sizeof(event.data.trigger.text), "%s", id);
+        galaxy_emit_event(j, SC2_GALAXY_EVENT_TRIGGER_CONVERSATION_STATE, &event);
+    }
     return 0;
 }
 

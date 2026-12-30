@@ -119,15 +119,15 @@ static uint32_t sc2_UnitGroupPauseAll(jass_t *j) {
 }
 static uint32_t sc2_UnitGroupRandomUnit(jass_t *j) {
     sc2GGroup_t *g=sc2_unit_group(j); int mode=sc2_checked_index(j,2,3),count=0; int32_t result=0;
-    if (g) for (int i=0;i<g->count;i++) if (sc2_group_unit_matches(g->items[i],mode) && rand()%++count==0) result=g->items[i];
+    if (g) for (int i=0;i<g->count;i++) if (sc2_group_unit_matches(g->items[i],mode) && sc2_game_random_range((uint32_t)++count)==0) result=g->items[i];
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)result,"unit");
 }
 static uint32_t sc2_UnitGroupLoopBegin(jass_t *j) { sc2_loop_begin(j,0,sc2_unit_group(j)); return 0; }
 static uint32_t sc2_UnitGroupLoopEnd(jass_t *j) { sc2_loop_end(j,0); return 0; }
-static uint32_t sc2_UnitGroupLoopStep(jass_t *j) { sc2GLoop_t *l=sc2_loop_current(j,0); if (l) l->index++; return 0; }
-static uint32_t sc2_UnitGroupLoopDone(jass_t *j) { sc2GLoop_t *l=sc2_loop_current(j,0); return jass_pushboolean(j,!l || l->index>=l->snapshot.count); }
+static uint32_t sc2_UnitGroupLoopStep(jass_t *j) { sc2GLoop_t *l=sc2_loop_require(j,0); if (l) l->index++; return 0; }
+static uint32_t sc2_UnitGroupLoopDone(jass_t *j) { sc2GLoop_t *l=sc2_loop_require(j,0); return l ? jass_pushboolean(j,l->index>=l->snapshot.count) : 0; }
 static uint32_t sc2_UnitGroupLoopCurrent(jass_t *j) {
-    sc2GLoop_t *l=sc2_loop_current(j,0); int32_t h=l && l->index<l->snapshot.count ? l->snapshot.items[l->index] : 0;
+    sc2GLoop_t *l=sc2_loop_require(j,0); int32_t h=l && l->index<l->snapshot.count ? l->snapshot.items[l->index] : 0;
     return jass_pushlighthandle(j,(handle_t)(uintptr_t)(sc2_group_unit_matches(h,0)?h:0),"unit");
 }
 

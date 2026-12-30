@@ -123,9 +123,53 @@ static uint32_t sc2_AIGetTime(jass_t *j) { return jass_pushnumber(j, (float)sc2_
 static uint32_t sc2_AIDisableAllScouting(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_CampaignMode(jass_t *j)                  { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_FixedToInt(jass_t *j)  { return jass_pushinteger(j, (int32_t)jass_checknumber(j, 1)); }
+static uint32_t sc2_BoolToInt(jass_t *j) { return jass_pushinteger(j, jass_checkboolean(j, 1) ? 1 : 0); }
 static uint32_t sc2_FixedToString(jass_t *j) {
+    float value = jass_checknumber(j, 1);
+    int32_t precision = jass_checkinteger(j, 2);
+    if (!isfinite(value) || value < -524288.0f || value >= 524288.0f) {
+        jass_rterror(j, "FixedToString value is not representable as Galaxy fixed");
+        return 0;
+    }
+    if (precision < -1) {
+        jass_rterror(j, "FixedToString precision must be -1 or greater");
+        return 0;
+    }
+    int64_t raw = (int64_t)llroundf(value * 4096.0f);
+    bool negative = raw < 0;
+    uint64_t magnitude = (uint64_t)(negative ? -raw : raw);
+    uint64_t whole = magnitude / 4096u;
+    uint32_t fraction = (uint32_t)(magnitude % 4096u);
+    uint32_t digits = precision < 0 ? 12u : (uint32_t)MIN(precision, 12);
+    uint64_t scale = 1;
+    for (uint32_t i = 0; i < digits; i++) scale *= 10u;
+    uint64_t decimal = digits ? (uint64_t)fraction * scale / 4096u : 0;
+    while (digits && decimal % 10u == 0) { decimal /= 10u; digits--; }
     char buf[48];
-    snprintf(buf, sizeof(buf), "%.4g", (double)jass_checknumber(j, 1));
+    if (!digits) {
+        snprintf(buf, sizeof(buf), "%s%llu", negative ? "-" : "", (unsigned long long)whole);
+    } else {
+        uint64_t pad = 1;
+        for (uint32_t i = 1; i < digits; i++) pad *= 10u;
+        snprintf(buf, sizeof(buf), "%s%llu.%0*llu", negative ? "-" : "",
+                 (unsigned long long)whole, (int)digits, (unsigned long long)decimal);
+        (void)pad;
+    }
+    return jass_pushstring(j, buf);
+}
+static uint32_t sc2_FixedToText(jass_t *j) { return sc2_FixedToString(j); }
+static uint32_t sc2_FormatDuration(jass_t *j) {
+    int32_t seconds = jass_checkinteger(j, 1);
+    bool negative = seconds < 0;
+    uint64_t remaining = negative ? (uint64_t)(-(int64_t)seconds) : (uint64_t)seconds;
+    uint64_t hours = remaining / 3600u;
+    uint32_t minutes = (uint32_t)((remaining / 60u) % 60u);
+    uint32_t secs = (uint32_t)(remaining % 60u);
+    char buf[48];
+    if (hours) snprintf(buf, sizeof(buf), "%s%llu:%02u:%02u", negative ? "-" : "",
+                        (unsigned long long)hours, minutes, secs);
+    else snprintf(buf, sizeof(buf), "%s%llu:%02u", negative ? "-" : "",
+                  (unsigned long long)(remaining / 60u), secs);
     return jass_pushstring(j, buf);
 }
 /* natives.galaxy declares one integer argument; reading a second boolean aborted campaign credit formatting. */
@@ -193,15 +237,11 @@ static uint32_t sc2_GameCheatsEnabled(jass_t *j) {
                    sc2_galaxy_server_cheats_enabled && sc2_galaxy_server_cheats_enabled();
     return jass_pushboolean(j, enabled);
 }
-static uint32_t sc2_GameGetSpeedValue(jass_t *j)             { (void)j; return jass_pushnumber(j, 1.0f); }
 static uint32_t sc2_GameIsDebugOptionSet(jass_t *j)          { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GameIsTestMap(jass_t *j)                 { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GameIsTransitionMap(jass_t *j)           { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GameMapIsBlizzard(jass_t *j)             { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_GamePauseAllCharges(jass_t *j)           { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_GameSetSeedLocked(jass_t *j)             { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_GameSetSpeedLocked(jass_t *j)            { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_GameSetSpeedValue(jass_t *j)             { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_IntToFixed(jass_t *j) { return jass_pushnumber(j, (float)jass_checkinteger(j, 1)); }
 static uint32_t sc2_IntToString(jass_t *j) {
     char buf[32];
@@ -225,7 +265,9 @@ static uint32_t sc2_StringToFixed(jass_t *j) {
     value = strtof(start, &end);
     while (*end && isspace((unsigned char)*end)) end++;
     if (end == start || *end || !isfinite(value) || value < -524288.0f || value >= 524288.0f) {
-        jass_rterror(j, "StringToFixed input is not a representable fixed value"); return 0;
+        char message[192];
+        snprintf(message, sizeof(message), "StringToFixed input is not a representable fixed value: '%.96s'", s);
+        jass_rterror(j, message); return 0;
     }
     return jass_pushnumber(j, value);
 }

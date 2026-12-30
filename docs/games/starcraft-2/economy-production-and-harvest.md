@@ -67,6 +67,42 @@ target-pending/queue acceptance, and observed completion as separate fields.
 This is selected integration coverage. It does not claim that every retail
 producer, unit, upgrade, ability, or catalog action works.
 
+## TechTree natives
+
+TechTree permission state is keyed by player and authored unit, upgrade,
+behavior, requirement, or ability command. Unit and upgrade permissions are
+checked by the production action gate. Behavior permission is checked before
+an ability toggle applies its authored behaviors. Global requirements and
+specific requirement switches control evaluation of the catalog's Use and
+Show requirement trees. Disabling restrictions bypasses default restricted
+button states; explicit player overrides remain in force.
+
+Unit and upgrade counts use the retail seven-value `countType` enum. Queued,
+active, complete, incomplete, and revivable counts are derived from live
+production and unit state. The `OrBetter` values include their documented
+lower states. Player-granted upgrade levels contribute to complete counts.
+Behavior counts use the same completion modes on owned live unit stacks.
+Uninstantiated production queue items have no behavior instances, so queued
+only is zero and queued-or-better includes observed in-progress and complete
+stacks. The per-unit behavior count uses the same mode predicate.
+Unit production relationships read compiled catalog action outputs. The
+forward natives list a producer's distinct unit and upgrade outputs. The
+reverse ability-command query returns the authored command that produces a
+requested unit or upgrade.
+
+`TechTreeUnitHelp` and `TechTreeUnitHelpDefault` keep player-specific display
+settings. `UnitTypeFromString` resolves only IDs present in the merged unit
+catalog, so empty or missing campaign bank entries become null before the
+help-list script uses them. These settings do not grant production permission
+and are not yet connected to a renderer-level tech-tree panel.
+
+The campaign regression loads a real bank cold and on reload, validates known,
+empty, and unknown unit type strings, and checks all indexed Command Center
+outputs plus the reverse SCV producer command against its authored action.
+Retail Galaxy loops need an initialized index followed by the emitted
+`for (; condition; index += 1)` form. The declaration-and-postfix form in the
+probe skipped the loop body with four catalog outputs and no runtime error.
+
 Latest retail verification against the local data root passed the economy
 matrix at **552/552 assertions across 5 tests** and the unlock sequence at
 **60/60**. The generated action report records 15 sampled rows. They cover

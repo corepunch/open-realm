@@ -2,7 +2,6 @@
 
 #include "galaxy_host.h"
 #include "games/starcraft-2/game/sc2_techtree.h"
-#include "galaxy_datatable.h"
 #include "games/warcraft-3/jass/jass_api.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +9,9 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
+#include "galaxy_iteration.h"
+#include "galaxy_datetime.h"
+#include "galaxy_datatable.h"
 extern handle_t jass_newhandle(jass_t *j,uint32_t size,cstring_t type);
 
 /* -------------------------------------------------------------------------
@@ -17,6 +19,7 @@ extern handle_t jass_newhandle(jass_t *j,uint32_t size,cstring_t type);
  * Tries VFS first, then <script_dir>/<filename>, then <filename> directly.
  * ------------------------------------------------------------------------- */
 static char sc2_gdir[512] = "data/TRaynor01-galaxy";
+static bool sc2_gmap_active;
 static handle_t (*sc2_orig_readfile)(cstring_t, uint32_t *);
 static handle_t (*sc2_memalloc)(long);
 static void   (*sc2_memfree)(handle_t);
@@ -24,7 +27,8 @@ bool (*sc2_galaxy_storage_path)(cstring_t, string_t, uint32_t);
 void galaxy_set_storage_path(bool (*path)(cstring_t, string_t, uint32_t)) { sc2_galaxy_storage_path = path; }
 
 void galaxy_set_script_dir(cstring_t dir) {
-    if (dir) snprintf(sc2_gdir, sizeof(sc2_gdir), "%s", dir);
+    if (dir && *dir) { snprintf(sc2_gdir, sizeof(sc2_gdir), "%s", dir); sc2_gmap_active = true; }
+    else sc2_gmap_active = false;
 }
 
 static handle_t sc2_galaxy_readfile(cstring_t filename, uint32_t *size) {
@@ -108,6 +112,10 @@ bool (*sc2_galaxy_unit_threatens)(void *attacker,void *target,cstring_t alternat
 uint64_t (*sc2_galaxy_unit_filter_flags)(void *ent);
 bool (*sc2_galaxy_unit_test_flag)(cstring_t type,int index);
 bool (*sc2_galaxy_unit_test_attribute)(cstring_t type,int index);
+bool (*sc2_galaxy_unit_type_exists)(cstring_t type);
+uint32_t (*sc2_galaxy_tech_reverse_count)(bool upgrade,cstring_t id);
+bool (*sc2_galaxy_tech_reverse_command)(bool upgrade,cstring_t id,uint32_t index,char *ability,size_t cap,int32_t *command);
+cstring_t (*sc2_galaxy_map_name)(void);
 bool (*sc2_galaxy_unit_transform)(void *ent, cstring_t newType);
 
 void (*sc2_galaxy_on_actor_create)(unsigned actor_id, char const *model,
@@ -123,6 +131,7 @@ sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 #include "galaxy_bitmask.h"
 #include "galaxy_string.h"
 #include "galaxy_trigger.h"
+#include "galaxy_gameclock.h"
 #include "galaxy_player.h"
 #include "galaxy_point.h"
 #include "galaxy_catalog.h"
@@ -145,7 +154,8 @@ sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 
 static uint32_t sc2_event_value(jass_t *j, uint8_t expected, int which) {
     sc2evresp_t const *e = sc2_ev_now();
-    int32_t n = !e || e->type != expected ? 0 : which == 1 ? e->ival : which == 2 ? e->ival2 : e->ival3;
+    bool selection = e && e->type == SC2_EV_BATTLE_SELECTION;
+    int32_t n = !e || (e->type != expected && !selection) ? 0 : which == 1 ? e->ival : which == 2 ? e->ival2 : e->ival3;
     return jass_pushinteger(j, n);
 }
 static uint32_t sc2_EventBattleReportPanelMissionSelected(jass_t *j) { return sc2_event_value(j, SC2_EV_BATTLE_MISSION, 1); }
@@ -168,7 +178,13 @@ void galaxy_emit_event(jass_t *j, sc2GalaxyEventType_t type, sc2GalaxyEvent_t co
     static const uint8_t types[] = { SC2_EV_BATTLE_EXIT, SC2_EV_BATTLE_MISSION, SC2_EV_BATTLE_SCENE,
         SC2_EV_LOAD_DONE, SC2_EV_MERC_EXIT, SC2_EV_MERC_PURCHASE, SC2_EV_MERC_SELECT,
         SC2_EV_RESEARCH_EXIT, SC2_EV_RESEARCH_PURCHASE, SC2_EV_VICTORY_EXIT, SC2_EV_VICTORY_AGAIN,
-        SC2_EV_PING };
+        SC2_EV_PING, SC2_EV_UNIT_CHANGE_OWNER, SC2_EV_UNIT_BEHAVIOR, SC2_EV_UNIT_DAMAGE_ABSORBED,
+        SC2_EV_UNIT_HEALED, SC2_EV_UNIT_ATTACKED2, SC2_EV_UNIT_STARTED_ATTACK2,
+        SC2_EV_CAMERA_MOVE, SC2_EV_PLAYER_EFFECT, SC2_EV_TARGET_MODE, SC2_EV_MOUSE_MOVED,
+        SC2_EV_COMMAND_ERROR, SC2_EV_ALERT, SC2_EV_BATTLE_SELECTION, SC2_EV_CONVERSATION_STATE,
+        SC2_EV_CUTSCENE_BOOKMARK, SC2_EV_CUTSCENE_END, SC2_EV_MOVIE_STARTED, SC2_EV_MOVIE_FINISHED,
+        SC2_EV_MOVIE_FUNCTION, SC2_EV_PLANET_LAUNCHED, SC2_EV_PLANET_SELECTED, SC2_EV_PLANET_CANCELED,
+        SC2_EV_PLANET_REPLAY, SC2_EV_PLANET_BIRTH, SC2_EV_PLANET_DEATH };
     if ((unsigned)type >= sizeof(types) / sizeof(types[0])) return;
     sc2evresp_t e = { .type = types[type], .player = p->player };
     switch (type) {
@@ -186,6 +202,57 @@ void galaxy_emit_event(jass_t *j, sc2GalaxyEventType_t type, sc2GalaxyEvent_t co
         e.point_x = p->data.ping.point_x; e.point_y = p->data.ping.point_y;
         e.down = p->data.ping.under_construction; e.shift = p->data.ping.minimap;
         snprintf(e.text, sizeof(e.text), "%s", p->data.ping.unit_type); break;
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_CHANGE_OWNER:
+        e.type = SC2_EV_UNIT_CHANGE_OWNER; e.unit = p->data.trigger.unit; e.player = p->data.trigger.player;
+        e.owner_old = p->data.trigger.value; e.owner_new = p->data.trigger.value2; break;
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_BEHAVIOR_CHANGE:
+        e.type = SC2_EV_UNIT_BEHAVIOR; e.unit = p->data.trigger.unit; e.ival = p->data.trigger.value;
+        snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_DAMAGE_ABSORBED:
+        e.type = SC2_EV_UNIT_DAMAGE_ABSORBED; e.unit = p->data.trigger.unit; e.amount = p->data.trigger.amount;
+        snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_HEALED:
+        e.type = SC2_EV_UNIT_HEALED; e.unit = p->data.trigger.unit; e.ival = p->data.trigger.value;
+        e.amount = p->data.trigger.amount; snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_ATTACKED2:
+    case SC2_GALAXY_EVENT_TRIGGER_UNIT_STARTED_ATTACK2:
+        e.type = type == SC2_GALAXY_EVENT_TRIGGER_UNIT_ATTACKED2 ? SC2_EV_UNIT_ATTACKED2 : SC2_EV_UNIT_STARTED_ATTACK2;
+        e.unit = p->data.trigger.unit; snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_CAMERA_MOVE:
+        e.type = SC2_EV_CAMERA_MOVE; e.ival = p->data.trigger.value; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLAYER_EFFECT_USED:
+        e.type = SC2_EV_PLAYER_EFFECT; e.player = p->data.trigger.player;
+        snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_TARGET_MODE_UPDATE:
+        e.type = SC2_EV_TARGET_MODE; e.ival = p->data.trigger.value; e.abil = p->data.trigger.ability; break;
+    case SC2_GALAXY_EVENT_TRIGGER_MOUSE_MOVED:
+        e.type = SC2_EV_MOUSE_MOVED; e.player = p->data.trigger.player;
+        e.ival = p->data.trigger.value; e.ival2 = p->data.trigger.value2;
+        e.x = p->data.trigger.point_x; e.y = p->data.trigger.point_y; e.z = p->data.trigger.point_z; break;
+    case SC2_GALAXY_EVENT_TRIGGER_COMMAND_ERROR:
+        e.type = SC2_EV_COMMAND_ERROR; e.player = p->data.trigger.player; e.ival = p->data.trigger.value;
+        e.abil = p->data.trigger.ability; break;
+    case SC2_GALAXY_EVENT_TRIGGER_ALERT:
+        e.type = SC2_EV_ALERT; e.player = p->data.trigger.player;
+        snprintf(e.text, sizeof(e.text), "%s", p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_BATTLE_SELECTION:
+        e.type=SC2_EV_BATTLE_SELECTION; e.ival=p->data.trigger.value; e.ival2=p->data.trigger.value2; e.ival3=p->data.trigger.ability; break;
+    case SC2_GALAXY_EVENT_TRIGGER_CONVERSATION_STATE:
+        e.type=SC2_EV_CONVERSATION_STATE; snprintf(e.text,sizeof(e.text),"%s",p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_CUTSCENE_BOOKMARK:
+        e.type=SC2_EV_CUTSCENE_BOOKMARK; e.ival=p->data.trigger.value; snprintf(e.text,sizeof(e.text),"%s",p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_CUTSCENE_END: e.type=SC2_EV_CUTSCENE_END; e.ival=p->data.trigger.value; break;
+    case SC2_GALAXY_EVENT_TRIGGER_MOVIE_STARTED: e.type=SC2_EV_MOVIE_STARTED; break;
+    case SC2_GALAXY_EVENT_TRIGGER_MOVIE_FINISHED: e.type=SC2_EV_MOVIE_FINISHED; break;
+    case SC2_GALAXY_EVENT_TRIGGER_MOVIE_FUNCTION:
+        e.type=SC2_EV_MOVIE_FUNCTION; snprintf(e.text,sizeof(e.text),"%s",p->data.trigger.text); break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_LAUNCHED: e.type=SC2_EV_PLANET_LAUNCHED; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_SELECTED:
+        e.type=SC2_EV_PLANET_SELECTED; e.ival=p->data.trigger.value; e.ival2=p->data.trigger.value2; e.ival3=p->data.trigger.ability; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_CANCELED: e.type=SC2_EV_PLANET_CANCELED; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_REPLAY: e.type=SC2_EV_PLANET_REPLAY; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_BIRTH: e.type=SC2_EV_PLANET_BIRTH; break;
+    case SC2_GALAXY_EVENT_TRIGGER_PLANET_DEATH: e.type=SC2_EV_PLANET_DEATH; break;
     default: break;
     }
     sc2_ev_emit(j, e);
@@ -198,14 +265,18 @@ void galaxy_emit_event(jass_t *j, sc2GalaxyEventType_t type, sc2GalaxyEvent_t co
 void galaxy_loaded_reset(void);
 
 void galaxy_reset(void) {
+    galaxy_datetime_reset();
     sc2_conversation_values_clear();
     sc2_banks_reset();
     sc2_galaxy_cheats_reset();
+    sc2_game_clock_reset();
+    sc2_gmap_active = false;
     sc2_world_reset();
     sc2_objectives_reset();
     SC2_HUD_ResetCommandGates();
     SC2_HUD_DialogControlsReset();
     sc2_text_expressions_reset();
+    sc2_galaxy_thread_data_reset();
     sc2_datatables_reset();
     sc2_collections_reset();
     memset(sc2_filters,0,sizeof(sc2_filters)); sc2_filter_n=1;
@@ -252,7 +323,6 @@ void galaxy_reset(void) {
     sc2_evdepth = 0; sc2_trig_current = 0; sc2_ai_paused = false; sc2_timer_last = 0; sc2_ev_matched[0] = 0;
     memset(sc2_scopes, 0, sizeof(sc2_scopes));
     memset(sc2_unit_scope, 0, sizeof(sc2_unit_scope));
-    memset(sc2_int_loops, 0, sizeof(sc2_int_loops));
 
     galaxy_loaded_reset();
 }
@@ -317,6 +387,7 @@ void galaxy_close(jass_t *vm) {
 
 void galaxy_start(jass_t *vm) {
     if (!vm) return;
+    galaxy_datetime_capture_initial();
     if (jass_hasfunction(vm, "InitMap")) {
         fprintf(stderr, "galaxy_start: calling InitMap\n");
         jass_callbyname(vm, "InitMap", false);
@@ -350,8 +421,9 @@ void galaxy_start(jass_t *vm) {
 }
 
 void galaxy_tick(jass_t *vm) {
-    sc2_world_tick((float)SC2_EVENT_TICK_MS / 1000.0f);
-    sc2_ev_tick(vm);
+    uint32_t game_ms = sc2_game_clock_advance_ms();
+    sc2_world_tick((float)game_ms / 1000.0f);
+    sc2_ev_tick(vm, game_ms);
     sc2_run_unit_orders(vm);
     sc2_ev_spatial_tick(vm);
     jass_runevents(vm);
@@ -509,6 +581,10 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "ConversationDataChoiceSetPickedCount", sc2_ConversationDataChoiceSetPickedCount },
     { "ConversationDataChoiceSetState",       sc2_ConversationDataChoiceSetState },
     { "ConversationDataLoadStateValues",     sc2_ConversationDataLoadStateValues },
+    { "DateTimeIsAfter",                     sc2_DateTimeIsAfter },
+    { "DateTimeIsBefore",                    sc2_DateTimeIsBefore },
+    { "DateTimeToInt",                       sc2_DateTimeToInt },
+    { "CurrentDateTimeGet",                  sc2_CurrentDateTimeGet },
     { "ConversationDataLoadStateValue",      sc2_ConversationDataLoadStateValue },
     { "ConversationDataLoadNodeState",        sc2_ConversationDataLoadNodeState },
     { "ConversationDataLineGetPickedCount",   sc2_ConversationDataLineGetPickedCount },
@@ -729,13 +805,23 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "EventUnitTargetPoint",                sc2_EventUnitTargetPoint },
     { "EventUnitTargetUnit",                 sc2_EventUnitTargetUnit },
     { "EventUnitXPDelta",                    sc2_EventUnitXPDelta },
+    { "FixedToText",                         sc2_FixedToText },
+    { "GetDateTimeDay",                      sc2_GetDateTimeDay },
+    { "GetDateTimeHour",                     sc2_GetDateTimeHour },
+    { "GetDateTimeMinute",                   sc2_GetDateTimeMinute },
+    { "GetDateTimeMonth",                    sc2_GetDateTimeMonth },
+    { "GetDateTimeSecond",                   sc2_GetDateTimeSecond },
+    { "GetDateTimeWeekday",                  sc2_GetDateTimeWeekday },
+    { "GetDateTimeYear",                     sc2_GetDateTimeYear },
     { "FixedToInt",                          sc2_FixedToInt },
     { "FixedToString",                       sc2_FixedToString },
     { "FormatNumber",                        sc2_FormatNumber },
     { "GameCheatAllow",                      sc2_GameCheatAllow },
     { "GameCheatIsAllowed",                  sc2_GameCheatIsAllowed },
     { "GameCheatsEnabled",                   sc2_GameCheatsEnabled },
+    { "GameGetSpeed",                        sc2_GameGetSpeed },
     { "GameGetSpeedValue",                   sc2_GameGetSpeedValue },
+    { "GameGetSpeedValueMinimum",            sc2_GameGetSpeedValueMinimum },
     { "GameIsDebugOptionSet",                sc2_GameIsDebugOptionSet },
     { "GameIsTestMap",                       sc2_GameIsTestMap },
     { "GameIsTransitionMap",                 sc2_GameIsTransitionMap },
@@ -746,6 +832,15 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "GameSetSeedLocked",                   sc2_GameSetSeedLocked },
     { "GameSetSpeedLocked",                  sc2_GameSetSpeedLocked },
     { "GameSetSpeedValue",                   sc2_GameSetSpeedValue },
+    { "GameSetSpeedValueMinimum",            sc2_GameSetSpeedValueMinimum },
+    { "GameSetGlobalTimeScale",              sc2_GameSetGlobalTimeScale },
+    { "GameGetGlobalTimeScale",              sc2_GameGetGlobalTimeScale },
+    { "GameSetSeed",                         sc2_GameSetSeed },
+    { "GameIsSeedLocked",                    sc2_GameIsSeedLocked },
+    { "GameIsSpeedLocked",                   sc2_GameIsSpeedLocked },
+    { "FormatDuration",                      sc2_FormatDuration },
+    { "GameMapName",                         sc2_GameMapName },
+    { "GameMapPath",                         sc2_GameMapPath },
     { "GameTimeOfDayPause",                  sc2_GameTimeOfDayPause },
     { "GameTimeOfDaySet",                    sc2_GameTimeOfDaySet },
     { "GameTimeOfDayGet",                    sc2_GameTimeOfDayGet },
@@ -764,10 +859,13 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "HelpPanelAddTutorial",                sc2_HelpPanelAddTutorial },
     { "HelpPanelEnableTechTreeButton",       sc2_HelpPanelEnableTechTreeButton },
     { "HelpPanelShowTechTreeRace",           sc2_HelpPanelShowTechTreeRace },
+    { "InitialDateTimeGet",                  sc2_InitialDateTimeGet },
     { "IntLoopBegin",                        sc2_IntLoopBegin },
     { "IntLoopDone",                         sc2_IntLoopDone },
     { "IntLoopEnd",                          sc2_IntLoopEnd },
     { "IntLoopStep",                         sc2_IntLoopStep },
+    { "IntLoopCurrent",                      sc2_IntLoopCurrent },
+    { "IntToDateTime",                       sc2_IntToDateTime },
     { "IntToFixed",                          sc2_IntToFixed },
     { "IntToString",                         sc2_IntToString },
     { "IntToText",                           sc2_IntToText },
@@ -930,11 +1028,32 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "Tan",                                 sc2_Tan },
     { "TechTreeAbilityAllow",                sc2_TechTreeAbilityAllow },
     { "TechTreeAbilityIsAllowed",            sc2_TechTreeAbilityIsAllowed },
+    { "TechTreeBehaviorAllow",               sc2_TechTreeBehaviorAllow },
+    { "TechTreeBehaviorCount",               sc2_TechTreeBehaviorCount },
+    { "TechTreeBehaviorIsAllowed",            sc2_TechTreeBehaviorIsAllowed },
+    { "TechTreeRequirementsEnable",            sc2_TechTreeRequirementsEnable },
+    { "TechTreeRequirementsEnabled",           sc2_TechTreeRequirementsEnabled },
     { "TechTreeRestrictionsEnable",          sc2_TechTreeRestrictionsEnable },
+    { "TechTreeRestrictionsEnabled",         sc2_TechTreeRestrictionsEnabled },
+    { "TechTreeSpecificRequirementEnable",   sc2_TechTreeSpecificRequirementEnable },
+    { "TechTreeSpecificRequirementEnabled",  sc2_TechTreeSpecificRequirementEnabled },
+    { "TechTreeUnitAllow",                    sc2_TechTreeUnitAllow },
+    { "TechTreeUnitCount",                    sc2_TechTreeUnitCount },
+    { "TechTreeUnitIsAllowed",                sc2_TechTreeUnitIsAllowed },
+    { "TechTreeUnitProducedAbilCmd",          sc2_TechTreeUnitProducedAbilCmd },
+    { "TechTreeUnitProducedAbilCmdCount",     sc2_TechTreeUnitProducedAbilCmdCount },
+    { "TechTreeUnitProducesUnit",             sc2_TechTreeUnitProducesUnit },
+    { "TechTreeUnitProducesUnitCount",        sc2_TechTreeUnitProducesUnitCount },
+    { "TechTreeUnitProducesUpgrade",          sc2_TechTreeUnitProducesUpgrade },
+    { "TechTreeUnitProducesUpgradeCount",     sc2_TechTreeUnitProducesUpgradeCount },
     { "TechTreeUnitHelp",                    sc2_TechTreeUnitHelp },
     { "TechTreeUnitHelpDefault",             sc2_TechTreeUnitHelpDefault },
     { "TechTreeUpgradeAddLevel",             sc2_TechTreeUpgradeAddLevel },
+    { "TechTreeUpgradeAllow",                sc2_TechTreeUpgradeAllow },
     { "TechTreeUpgradeCount",                sc2_TechTreeUpgradeCount },
+    { "TechTreeUpgradeIsAllowed",            sc2_TechTreeUpgradeIsAllowed },
+    { "TechTreeUpgradeProducedAbilCmd",       sc2_TechTreeUpgradeProducedAbilCmd },
+    { "TechTreeUpgradeProducedAbilCmdCount",  sc2_TechTreeUpgradeProducedAbilCmdCount },
     { "TextCase",                            sc2_TextCase },
     { "TimerCreate",                         sc2_TimerCreate },
     { "TimerGetDuration",                    sc2_TimerGetDuration },
@@ -956,20 +1075,31 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TransmissionWait",                    sc2_TransmissionWait },
     { "TriggerAddEventAbortMission",         sc2_TriggerAddEventAbortMission },
     { "TriggerAddEventBattleReportPanelExit", sc2_TriggerAddEventBattleReportPanelExit },
+    { "TriggerAddEventBattleReportPanelSelectionChanged", sc2_TriggerAddEventBattleReportPanelSelectionChanged },
     { "TriggerAddEventBattleReportPanelPlayMission", sc2_TriggerAddEventBattleReportPanelPlayMission },
     { "TriggerAddEventBattleReportPanelPlayScene", sc2_TriggerAddEventBattleReportPanelPlayScene },
     { "TriggerAddEventButtonPressed",        sc2_TriggerAddEventButtonPressed },
+    { "TriggerAddEventCameraMove",            sc2_TriggerAddEventCameraMove },
+    { "TriggerAddEventCommandError",          sc2_TriggerAddEventCommandError },
+    { "TriggerAddEventAlert",                 sc2_TriggerAddEventAlert },
     { "TriggerAddEventChatMessage",          sc2_TriggerAddEventChatMessage },
     { "TriggerAddEventCheatUsed",            sc2_TriggerAddEventCheatUsed },
     { "TriggerAddEventCustomDialogDismissed", sc2_TriggerAddEventCustomDialogDismissed },
     { "TriggerAddEventDialogControl",        sc2_TriggerAddEventDialogControl },
     { "TriggerAddEventGameCreditsFinished",  sc2_TriggerAddEventGameCreditsFinished },
+    { "TriggerAddEventConversationStateChanged", sc2_TriggerAddEventConversationStateChanged },
+    { "TriggerAddEventCutsceneBookmarkFired", sc2_TriggerAddEventCutsceneBookmarkFired },
+    { "TriggerAddEventCutsceneEndSceneFired", sc2_TriggerAddEventCutsceneEndSceneFired },
     { "TriggerAddEventGeneric",              sc2_TriggerAddEventGeneric },
     { "TriggerAddEventGameMenuItemSelected", sc2_TriggerAddEventGameMenuItemSelected },
     { "TriggerAddEventKeyPressed",           sc2_TriggerAddEventKeyPressed },
     { "TriggerAddEventLoadGameDone",          sc2_TriggerAddEventLoadGameDone },
     { "TriggerAddEventMapInit",              sc2_TriggerAddEventMapInit },
     { "TriggerAddEventMouseClicked",         sc2_TriggerAddEventMouseClicked },
+    { "TriggerAddEventMouseMoved",            sc2_TriggerAddEventMouseMoved },
+    { "TriggerAddEventMovieStarted",          sc2_TriggerAddEventMovieStarted },
+    { "TriggerAddEventMovieFinished",         sc2_TriggerAddEventMovieFinished },
+    { "TriggerAddEventMovieFunction",         sc2_TriggerAddEventMovieFunction },
     { "TriggerAddEventMercenaryPanelExit",   sc2_TriggerAddEventMercenaryPanelExit },
     { "TriggerAddEventMercenaryPanelPurchase", sc2_TriggerAddEventMercenaryPanelPurchase },
     { "TriggerAddEventMercenaryPanelSelectionChanged", sc2_TriggerAddEventMercenaryPanelSelectionChanged },
@@ -978,10 +1108,17 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventVictoryPanelExit",     sc2_TriggerAddEventVictoryPanelExit },
     { "TriggerAddEventVictoryPanelPlayMissionAgain", sc2_TriggerAddEventVictoryPanelPlayMissionAgain },
     { "TriggerAddEventPing",                 sc2_TriggerAddEventPing },
+    { "TriggerAddEventPlayerEffectUsed",      sc2_TriggerAddEventPlayerEffectUsed },
     { "TriggerAddEventPlayerAIWave",         sc2_TriggerAddEventPlayerAIWave },
     { "TriggerAddEventPlayerAllianceChange", sc2_TriggerAddEventPlayerAllianceChange },
     { "TriggerAddEventPlayerLeft",           sc2_TriggerAddEventPlayerLeft },
     { "TriggerAddEventPlayerPropChange",     sc2_TriggerAddEventPlayerPropChange },
+    { "TriggerAddEventPlanetMissionLaunched", sc2_TriggerAddEventPlanetMissionLaunched },
+    { "TriggerAddEventPlanetMissionSelected", sc2_TriggerAddEventPlanetMissionSelected },
+    { "TriggerAddEventPlanetPanelCanceled",   sc2_TriggerAddEventPlanetPanelCanceled },
+    { "TriggerAddEventPlanetPanelReplayPressed", sc2_TriggerAddEventPlanetPanelReplayPressed },
+    { "TriggerAddEventPlanetPanelBirthComplete", sc2_TriggerAddEventPlanetPanelBirthComplete },
+    { "TriggerAddEventPlanetPanelDeathComplete", sc2_TriggerAddEventPlanetPanelDeathComplete },
     { "TriggerAddEventPurchaseExit",         sc2_TriggerAddEventPurchaseExit },
     { "TriggerAddEventPurchaseMade",         sc2_TriggerAddEventPurchaseMade },
     { "TriggerAddEventSaveGame",             sc2_TriggerAddEventSaveGame },
@@ -995,6 +1132,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventUnitAcquiredTarget",   sc2_TriggerAddEventUnitAcquiredTarget },
     { "TriggerAddEventUnitArmMagazineProgress", sc2_TriggerAddEventUnitArmMagazineProgress },
     { "TriggerAddEventUnitAttacked",         sc2_TriggerAddEventUnitAttacked },
+    { "TriggerAddEventUnitAttacked2",        sc2_TriggerAddEventUnitAttacked2 },
     { "TriggerAddEventUnitAttributeChange",  sc2_TriggerAddEventUnitAttributeChange },
     { "TriggerAddEventUnitBecomesIdle",      sc2_TriggerAddEventUnitBecomesIdle },
     { "TriggerAddEventUnitCargo",            sc2_TriggerAddEventUnitCargo },
@@ -1002,7 +1140,11 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventUnitConstructProgress", sc2_TriggerAddEventUnitConstructProgress },
     { "TriggerAddEventUnitCreated",          sc2_TriggerAddEventUnitCreated },
     { "TriggerAddEventUnitDamaged",          sc2_TriggerAddEventUnitDamaged },
+    { "TriggerAddEventUnitDamageAbsorbed",   sc2_TriggerAddEventUnitDamageAbsorbed },
     { "TriggerAddEventUnitDied",             sc2_TriggerAddEventUnitDied },
+    { "TriggerAddEventUnitBehaviorChange",   sc2_TriggerAddEventUnitBehaviorChange },
+    { "TriggerAddEventUnitChangeOwner",      sc2_TriggerAddEventUnitChangeOwner },
+    { "TriggerAddEventUnitHealed",           sc2_TriggerAddEventUnitHealed },
     { "TriggerAddEventUnitGainExperience",   sc2_TriggerAddEventUnitGainExperience },
     { "TriggerAddEventUnitGainLevel",        sc2_TriggerAddEventUnitGainLevel },
     { "TriggerAddEventUnitHighlight",        sc2_TriggerAddEventUnitHighlight },
@@ -1019,7 +1161,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventUnitSelected",         sc2_TriggerAddEventUnitSelected },
     { "TriggerAddEventUnitSpecializeProgress", sc2_TriggerAddEventUnitSpecializeProgress },
     { "TriggerAddEventUnitStartedAttack",    sc2_TriggerAddEventUnitStartedAttack },
+    { "TriggerAddEventUnitStartedAttack2",   sc2_TriggerAddEventUnitStartedAttack2 },
     { "TriggerAddEventUnitTrainProgress",    sc2_TriggerAddEventUnitTrainProgress },
+    { "TriggerAddEventTargetModeUpdate",     sc2_TriggerAddEventTargetModeUpdate },
     { "TriggerDebugOutput",                  sc2_TriggerDebugOutput },
     { "TriggerCreate",                       sc2_TriggerCreate },
     { "TriggerDestroy",                      sc2_TriggerDestroy },
@@ -1027,6 +1171,30 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerSendEvent",                    sc2_TriggerSendEvent },
     { "TriggerEnable",                       sc2_TriggerEnable },
     { "EventGenericName",                    sc2_EventGenericName },
+    { "EventCameraMoveReason",               sc2_EventCameraMoveReason },
+    { "EventCommandErrorValue",               sc2_EventCommandErrorValue },
+    { "EventCommandErrorAbilCmd",             sc2_EventCommandErrorAbilCmd },
+    { "EventAlert",                           sc2_EventAlert },
+    { "EventPlayerEffectUsed",               sc2_EventPlayerEffectUsed },
+    { "EventMouseMovedPosXUI",                sc2_EventMouseMovedPosXUI },
+    { "EventMouseMovedPosYUI",                sc2_EventMouseMovedPosYUI },
+    { "EventMouseMovedPosXWorld",             sc2_EventMouseMovedPosXWorld },
+    { "EventMouseMovedPosYWorld",             sc2_EventMouseMovedPosYWorld },
+    { "EventMouseMovedPosZWorld",             sc2_EventMouseMovedPosZWorld },
+    { "EventTargetModeAbilCmd",              sc2_EventTargetModeAbilCmd },
+    { "EventTargetModeState",                sc2_EventTargetModeState },
+    { "EventUnitOwnerOld",                   sc2_EventUnitOwnerOld },
+    { "EventUnitOwnerNew",                   sc2_EventUnitOwnerNew },
+    { "EventUnitGetWeapon",                  sc2_EventUnitGetWeapon },
+    { "EventUnitHealEffect",                 sc2_EventUnitHealEffect },
+    { "EventUnitHealVital",                  sc2_EventUnitHealVital },
+    { "EventUnitHealAmount",                 sc2_EventUnitHealAmount },
+    { "EventUnitDamageAbsorbed",             sc2_EventUnitDamageAbsorbed },
+    { "EventConversationState",               sc2_EventConversationState },
+    { "EventCutsceneId",                      sc2_EventCutsceneId },
+    { "EventCutsceneBookmark",                sc2_EventCutsceneBookmark },
+    { "EventPlanetPanelMissionSelected",      sc2_EventPlanetPanelMissionSelected },
+    { "EventPlanetPanelDifficultySelected",   sc2_EventPlanetPanelDifficultySelected },
     { "TriggerExecute",                      sc2_TriggerExecute },
     { "TriggerGetCurrent",                   sc2_TriggerGetCurrent },
     { "TriggerGetExecCount",                 sc2_TriggerGetExecCount },
@@ -1285,6 +1453,22 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "VisRevealerDestroy",                  sc2_VisRevealerDestroy },
     { "VisRevealerLastCreated",              sc2_VisRevealerLastCreated },
     { "Wait",                                sc2_Wait },
+    { "BoolToInt",                           sc2_BoolToInt },
+    { "AbsI",                                sc2_AbsI },
+    { "Ceiling",                             sc2_Ceiling },
+    { "CeilingI",                            sc2_CeilingI },
+    { "Floor",                               sc2_Floor },
+    { "FloorI",                              sc2_FloorI },
+    { "Log2",                                sc2_Log2 },
+    { "Log2I",                               sc2_Log2I },
+    { "Pow2",                                sc2_Pow2 },
+    { "Pow2I",                               sc2_Pow2I },
+    { "PowI",                                sc2_PowI },
+    { "Round",                               sc2_Round },
+    { "RoundI",                              sc2_RoundI },
+    { "SquareRootI",                         sc2_SquareRootI },
+    { "Trunc",                               sc2_Trunc },
+    { "TruncI",                              sc2_TruncI },
     { NULL, NULL },
 };
 

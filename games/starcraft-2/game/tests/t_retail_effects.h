@@ -42,6 +42,59 @@ static int32_t sc2_retail_effect_behavior_count(edict_t const *unit,cstring_t li
         if (!strcmp(unit->unit.behaviors[i].link,link)) return unit->unit.behaviors[i].count;
     return 0;
 }
+static void sc2_retail_effect_set_behavior(edict_t *unit,cstring_t id,int32_t count) {
+    unit->unit.behavior_n=1;
+    strlcpy(unit->unit.behaviors[0].link,id,sizeof(unit->unit.behaviors[0].link));
+    unit->unit.behaviors[0].count=count;
+}
+static void sc2_retail_effect_behavior_unit(edict_t *unit,uint32_t number,int player,
+                                             bool complete,cstring_t id,int32_t count) {
+    *unit=(edict_t){.inuse=true,.construction_complete=complete,.s={.number=number,.player=player}};
+    unit->unit.initialized=true;
+    unit->unit.vitals[0].value=1.0f;
+    sc2_retail_effect_set_behavior(unit,id,count);
+}
+
+TEST(sc2_unit_actions, techtree_behavior_count_uses_live_owned_behavior_modes) {
+    sc2UnitActionFrameSaved_t saved;
+    sc2_retail_effects_begin(&saved,6);
+    edict_t *complete=&sc2_edicts[1], *building=&sc2_edicts[2];
+    edict_t *enemy=&sc2_edicts[3], *unassigned=&sc2_edicts[4];
+    edict_t *dead=&sc2_edicts[5];
+    sc2_retail_effect_behavior_unit(complete,1,1,true,"TerranBuildingBurnDown",2);
+    sc2_retail_effect_behavior_unit(building,2,1,false,"TerranBuildingBurnDown",1);
+    sc2_retail_effect_behavior_unit(enemy,3,2,true,"TerranBuildingBurnDown",3);
+    sc2_retail_effect_behavior_unit(unassigned,4,-1,true,"TerranBuildingBurnDown",4);
+    sc2_retail_effect_behavior_unit(dead,5,1,true,"TerranBuildingBurnDown",5);
+    dead->unit.vitals[0].value=0;
+
+    uint32_t count=0;
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_QUEUED_ONLY,&count));
+    T_EQ(count,0u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_COMPLETE_ONLY,&count));
+    T_EQ(count,2u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_QUEUED_OR_BETTER,&count));
+    T_EQ(count,3u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_IN_PROGRESS_ONLY,&count));
+    T_EQ(count,1u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_IN_PROGRESS_OR_BETTER,&count));
+    T_EQ(count,3u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_INCOMPLETE_ONLY,&count));
+    T_EQ(count,1u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",SC2_TECH_COUNT_REVIVABLE_ONLY,&count));
+    T_EQ(count,5u);
+    T_ASSERT(SC2_TechTreeBehaviorCount(2,"TerranBuildingBurnDown",SC2_TECH_COUNT_COMPLETE_ONLY,&count));
+    T_EQ(count,3u);
+
+    T_ASSERT(SC2_TechTreeUnitBehaviorCount(complete,"TerranBuildingBurnDown",SC2_TECH_COUNT_QUEUED_OR_BETTER,&count));
+    T_EQ(count,2u);
+    T_ASSERT(SC2_TechTreeUnitBehaviorCount(building,"TerranBuildingBurnDown",SC2_TECH_COUNT_IN_PROGRESS_ONLY,&count));
+    T_EQ(count,1u);
+    T_ASSERT(SC2_TechTreeUnitBehaviorCount(dead,"TerranBuildingBurnDown",SC2_TECH_COUNT_REVIVABLE_ONLY,&count));
+    T_EQ(count,5u);
+    T_ASSERT(!SC2_TechTreeBehaviorCount(1,"TerranBuildingBurnDown",7,&count));
+    sc2_retail_effects_end(&saved);
+}
 static edict_t *sc2_retail_effect_pending_missile(uint32_t target_number) {
     for (uint32_t i=0;i<SC2_CombatTestProjectileCount();i++) {
         sc2CombatProjectileObservation_t pending={0};

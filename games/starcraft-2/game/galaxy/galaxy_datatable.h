@@ -67,12 +67,16 @@ static sc2DataVM_t *sc2_data_vm(jass_t *j) {
 }
 static sc2DataTable_t *sc2_datatable_local(jass_t *j) {
     if (sc2_data_event_overlay) return sc2_data_event_overlay;
-    sc2DataTable_t *t = jass_threaddata(j, NULL, NULL);
+    sc2GalaxyThreadData_t *thread = sc2_galaxy_thread_data(j, false);
+    sc2DataTable_t *t = thread ? thread->datatable : NULL;
     if (!t) {
+        thread = sc2_galaxy_thread_data(j, true);
+        if (!thread) return NULL;
         t = calloc(1, sizeof(*t));
         if (!t) { jass_rterror(j, "DataTable thread allocation failed"); return NULL; }
-        t = jass_threaddata(j, t, sc2_datatable_destroy);
-        if (t) sc2_datatable_register(t);
+        thread->datatable = t;
+        thread->datatable_destroy = sc2_datatable_destroy;
+        sc2_datatable_register(t);
     }
     return t;
 }

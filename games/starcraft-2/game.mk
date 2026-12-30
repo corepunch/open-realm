@@ -272,6 +272,16 @@ test-sc2-retail-combat-739-check:
 
 # Optional real campaign MapInit coverage; requires retail Galaxy libraries and TRaynor01.
 SC2_CAMPAIGN_DATA ?= data/StarCraft2
+.PHONY: test-sc2-retail-startup
+test-sc2-retail-startup: $(SC2_TEST_BINARY) install-share
+	@test -n "$(SC2_STARTUP_DATA)" || { echo "set SC2_STARTUP_DATA to a staged StarCraft II data root" >&2; exit 2; }
+	@test -n "$(SC2_STARTUP_MAP)" || { echo "set SC2_STARTUP_MAP to a map path relative to SC2_STARTUP_DATA" >&2; exit 2; }
+	@test -n "$(SC2_STARTUP_PROFILE)" || { echo "set SC2_STARTUP_PROFILE to the map's catalog profile" >&2; exit 2; }
+	@test -f "$(SC2_STARTUP_DATA)/$(SC2_STARTUP_MAP)" || { echo "SC2_STARTUP_MAP does not exist below SC2_STARTUP_DATA: $(SC2_STARTUP_DATA)/$(SC2_STARTUP_MAP)" >&2; exit 2; }
+	@mkdir -p "$(TESTS_DIR)"
+	@bank_dir=$$(mktemp -d "$(TESTS_DIR)/.retail-startup-banks.XXXXXX") || exit 1; trap 'rm -rf "$$bank_dir"' EXIT; \
+	SC2_BANK_DIR="$$bank_dir" $(SC2_TEST_BINARY) -data "$(SC2_STARTUP_DATA)" +set sc2_catalog_profile "$(SC2_STARTUP_PROFILE)" +dedicated 1 +map "$(SC2_STARTUP_MAP)" +com_frame_limit 1 +test 'sc2_retail_startup.*'
+
 .PHONY: test-sc2-campaign
 test-sc2-campaign: $(SC2_TEST_BINARY) install-share
 	@test -f "$(SC2_CAMPAIGN_DATA)/Maps/Campaign/TRaynor01.SC2Map" || { echo "SC2_CAMPAIGN_DATA is missing Maps/Campaign/TRaynor01.SC2Map: $(SC2_CAMPAIGN_DATA)" >&2; exit 2; }

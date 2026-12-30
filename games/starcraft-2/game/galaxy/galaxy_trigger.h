@@ -1,6 +1,6 @@
 /* galaxy_trigger.h — trigger natives */
 
-#define MAX_SC2_TRIGGERS  512
+#define MAX_SC2_TRIGGERS  1024 /* Resolved TStory01 registers 897 triggers; archive graph has 925 call sites. */
 typedef struct {
     int32_t id; cstring_t func; bool mapinit, enabled, wrapper_conds[2]; int32_t exec_count;
 } sc2trig_t;
@@ -73,10 +73,16 @@ static int32_t sc2_trigger_id(jass_t *j, int index) {
 static uint32_t sc2_TriggerCreate(jass_t *j) {
     cstring_t name = jass_checkstring(j, 1);
     int32_t id = 0;
-    if (name && sc2_trig_n < MAX_SC2_TRIGGERS) {
+    if (name && sc2_trig_n >= MAX_SC2_TRIGGERS) {
+        jass_rterror(j, "Galaxy trigger table full");
+        return jass_pushnullhandle(j, "trigger");
+    }
+    if (name) {
+        /* strdup before publishing the entry: the JASS VM may GC its string after return. */
+        char *func = strdup(name);
+        if (!func) { jass_rterror(j, "Galaxy trigger function allocation failed"); return jass_pushnullhandle(j, "trigger"); }
         id = sc2_trig_next_id++;
-        /* strdup: the JASS VM may GC the string after this call returns. */
-        sc2_trigs[sc2_trig_n++] = (sc2trig_t){ .id = id, .func = strdup(name), .enabled = true };
+        sc2_trigs[sc2_trig_n++] = (sc2trig_t){ .id = id, .func = func, .enabled = true };
     }
     return id ? jass_pushlighthandle(j, (handle_t)(uintptr_t)id, "trigger")
               : jass_pushnullhandle(j, "trigger");
@@ -171,7 +177,15 @@ enum {
     SC2_EV_BATTLE_EXIT, SC2_EV_BATTLE_MISSION, SC2_EV_BATTLE_SCENE, SC2_EV_LOAD_DONE,
     SC2_EV_MERC_EXIT, SC2_EV_MERC_PURCHASE, SC2_EV_MERC_SELECT,
     SC2_EV_RESEARCH_EXIT, SC2_EV_RESEARCH_PURCHASE, SC2_EV_VICTORY_EXIT,
-    SC2_EV_VICTORY_AGAIN, SC2_EV_PING
+    SC2_EV_VICTORY_AGAIN, SC2_EV_PING,
+    SC2_EV_UNIT_CHANGE_OWNER, SC2_EV_UNIT_BEHAVIOR, SC2_EV_UNIT_DAMAGE_ABSORBED,
+    SC2_EV_UNIT_HEALED, SC2_EV_UNIT_ATTACKED2, SC2_EV_UNIT_STARTED_ATTACK2,
+    SC2_EV_CAMERA_MOVE, SC2_EV_PLAYER_EFFECT, SC2_EV_TARGET_MODE, SC2_EV_MOUSE_MOVED,
+    SC2_EV_COMMAND_ERROR, SC2_EV_ALERT,
+    SC2_EV_BATTLE_SELECTION, SC2_EV_CONVERSATION_STATE, SC2_EV_CUTSCENE_BOOKMARK, SC2_EV_CUTSCENE_END,
+    SC2_EV_MOVIE_STARTED, SC2_EV_MOVIE_FINISHED, SC2_EV_MOVIE_FUNCTION,
+    SC2_EV_PLANET_LAUNCHED, SC2_EV_PLANET_SELECTED, SC2_EV_PLANET_CANCELED,
+    SC2_EV_PLANET_REPLAY, SC2_EV_PLANET_BIRTH, SC2_EV_PLANET_DEATH
 };
 
 typedef struct {
@@ -187,7 +201,7 @@ typedef struct {
 typedef struct {
     uint8_t type;
     int32_t unit, target, cargo, source, created, item, progress, powerup;
-    int32_t player, source_player, ival, ival2, ival3;
+    int32_t player, source_player, ival, ival2, ival3, owner_old, owner_new;
     int32_t region, order, abil, timer;
     int16_t mod_s, mod_c, mod_a;
     float amount, x, y, z, point_x, point_y;
@@ -303,6 +317,25 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
         if (r->ival != e->ival || ((r->flags & SC2_EF_STATE) != 0) != e->down) return false;
         return r->mod_s == e->mod_s && r->mod_c == e->mod_c && r->mod_a == e->mod_a;
     case SC2_EV_MOUSE: return r->ival == e->ival && ((r->flags & SC2_EF_STATE) != 0) == e->down;
+    case SC2_EV_UNIT_CHANGE_OWNER: return true;
+    case SC2_EV_UNIT_BEHAVIOR: case SC2_EV_UNIT_DAMAGE_ABSORBED:
+        return (!r->text[0] || !strcmp(r->text, e->text)) && (r->ival == -1 || r->ival == e->ival);
+    case SC2_EV_UNIT_HEALED:
+        return (r->ival == -1 || r->ival == e->ival) && (!r->text[0] || !strcmp(r->text, e->text));
+    case SC2_EV_UNIT_ATTACKED2: case SC2_EV_UNIT_STARTED_ATTACK2:
+        return !r->text[0] || !strcmp(r->text, e->text);
+    case SC2_EV_CAMERA_MOVE: return r->ival == -1 || r->ival == e->ival;
+    case SC2_EV_PLAYER_EFFECT: return !r->text[0] || !strcmp(r->text, e->text);
+    case SC2_EV_TARGET_MODE: return (r->other == 0 || r->other == e->abil) && (r->ival == -1 || r->ival == e->ival);
+    case SC2_EV_MOUSE_MOVED: return true;
+    case SC2_EV_COMMAND_ERROR: return r->ival == e->ival && (!r->other || r->other == e->abil);
+    case SC2_EV_ALERT: return !r->text[0] || !strcmp(r->text, e->text);
+    case SC2_EV_CONVERSATION_STATE: case SC2_EV_MOVIE_FUNCTION:
+        return !r->text[0] || !strcmp(r->text, e->text);
+    case SC2_EV_CUTSCENE_BOOKMARK:
+        return (r->ival == -1 || r->ival == e->ival) && (!r->text[0] || !strcmp(r->text, e->text));
+    case SC2_EV_CUTSCENE_END: case SC2_EV_PLANET_SELECTED:
+        return r->ival == -1 || r->ival == e->ival;
     default: return true;
     }
 }
@@ -462,14 +495,14 @@ static uint32_t sc2_TimerPause(jass_t *j) {
 }
 
 /* Game and real clocks share the server frame. AITimePause freezes only the AI clock. */
-static void sc2_ev_tick(jass_t *j) {
-    sc2_clock_ms[0] += SC2_EVENT_TICK_MS; sc2_clock_ms[1] += SC2_EVENT_TICK_MS;
-    if (!sc2_ai_paused) sc2_clock_ms[2] += SC2_EVENT_TICK_MS;
+static void sc2_ev_tick(jass_t *j, uint32_t game_ms) {
+    sc2_clock_ms[0] += game_ms; sc2_clock_ms[1] += SC2_EVENT_TICK_MS;
+    if (!sc2_ai_paused) sc2_clock_ms[2] += game_ms;
     for (int32_t i = 1; i < MAX_SC2_TIMERS; i++) {
         sc2timer_t *t = &sc2_timers[i];
         int guard = 0;
         if (!t->inuse || !t->running || t->paused || (t->kind == 2 && sc2_ai_paused)) continue;
-        t->elapsed_ms += SC2_EVENT_TICK_MS;
+        t->elapsed_ms += t->kind == 1 ? SC2_EVENT_TICK_MS : game_ms;
         while (!t->infinite && t->running && !t->paused && t->elapsed_ms >= t->duration_ms && guard < SC2_EVENT_TICK_MS) {
             sc2evresp_t e = { .type = SC2_EV_TIMER, .timer = i, .ival = t->kind };
             if (t->periodic) t->elapsed_ms -= t->duration_ms;
@@ -719,6 +752,82 @@ static uint32_t sc2_TriggerAddEventButtonPressed(jass_t *j) {
     sc2evreg_t r = sc2_ev_new(j, SC2_EV_BUTTON);
     r.player = sc2_ev_player(j, 2); sc2_ev_str(j, r.text, 3); sc2_ev_add(j, &r); return 0;
 }
+static uint32_t sc2_TriggerAddEventUnitChangeOwner(jass_t *j) { return sc2_ev_on_unit(j, SC2_EV_UNIT_CHANGE_OWNER); }
+static uint32_t sc2_TriggerAddEventUnitBehaviorChange(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_UNIT_BEHAVIOR); r.unit = sc2_href(j, 2, "unitref");
+    sc2_ev_str(j, r.text, 3); r.ival = jass_checkinteger(j, 4); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventUnitDamageAbsorbed(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_UNIT_DAMAGE_ABSORBED); r.unit = sc2_href(j, 2, "unitref");
+    sc2_ev_str(j, r.text, 3); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventUnitHealed(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_UNIT_HEALED); r.unit = sc2_href(j, 2, "unitref");
+    r.ival = jass_checkinteger(j, 3); sc2_ev_str(j, r.text, 4); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventUnitAttack2(jass_t *j, uint8_t type) {
+    sc2evreg_t r = sc2_ev_new(j, type); r.unit = sc2_href(j, 2, "unitref"); sc2_ev_str(j, r.text, 3);
+    sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventUnitAttacked2(jass_t *j) { return sc2_TriggerAddEventUnitAttack2(j, SC2_EV_UNIT_ATTACKED2); }
+static uint32_t sc2_TriggerAddEventUnitStartedAttack2(jass_t *j) { return sc2_TriggerAddEventUnitAttack2(j, SC2_EV_UNIT_STARTED_ATTACK2); }
+static uint32_t sc2_TriggerAddEventCameraMove(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_CAMERA_MOVE); r.player = sc2_ev_player(j, 2); r.ival = jass_checkinteger(j, 3);
+    sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventPlayerEffectUsed(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_PLAYER_EFFECT); r.player = sc2_ev_player(j, 2); sc2_ev_str(j, r.text, 3);
+    sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventTargetModeUpdate(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_TARGET_MODE); r.player = sc2_ev_player(j, 2); r.other = sc2_href(j, 3, "abilcmd");
+    r.ival = jass_checkinteger(j, 4); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventMouseMoved(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_MOUSE_MOVED); r.player = sc2_ev_player(j, 2); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_ev_h(jass_t *j, int32_t h, cstring_t type);
+static uint32_t sc2_ev_text_field(jass_t *j, bool ok, cstring_t text);
+static uint32_t sc2_TriggerAddEventCommandError(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_COMMAND_ERROR); r.player = sc2_ev_player(j, 2);
+    r.ival = jass_checkinteger(j, 3); r.other = sc2_href(j, 4, "abilcmd"); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventAlert(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_ALERT); r.player = sc2_ev_player(j, 2);
+    sc2_ev_str(j, r.text, 3); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_EventCommandErrorValue(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_COMMAND_ERROR ? e->ival : 0); }
+static uint32_t sc2_EventCommandErrorAbilCmd(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_h(j, e && e->type == SC2_EV_COMMAND_ERROR ? e->abil : 0, "abilcmd"); }
+static uint32_t sc2_EventAlert(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_text_field(j, e && e->type == SC2_EV_ALERT, e ? e->text : ""); }
+static uint32_t sc2_TriggerAddEventStoryPlayer(jass_t *j, uint8_t type) { return sc2_ev_on_player(j, type); }
+static uint32_t sc2_TriggerAddEventBattleReportPanelSelectionChanged(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_BATTLE_SELECTION); }
+static uint32_t sc2_TriggerAddEventMovieStarted(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_MOVIE_STARTED); }
+static uint32_t sc2_TriggerAddEventMovieFinished(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_MOVIE_FINISHED); }
+static uint32_t sc2_TriggerAddEventPlanetMissionLaunched(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_PLANET_LAUNCHED); }
+static uint32_t sc2_TriggerAddEventPlanetPanelCanceled(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_PLANET_CANCELED); }
+static uint32_t sc2_TriggerAddEventPlanetPanelReplayPressed(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_PLANET_REPLAY); }
+static uint32_t sc2_TriggerAddEventPlanetPanelBirthComplete(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_PLANET_BIRTH); }
+static uint32_t sc2_TriggerAddEventPlanetPanelDeathComplete(jass_t *j) { return sc2_TriggerAddEventStoryPlayer(j, SC2_EV_PLANET_DEATH); }
+static uint32_t sc2_TriggerAddEventConversationStateChanged(jass_t *j) {
+    sc2evreg_t r=sc2_ev_new(j,SC2_EV_CONVERSATION_STATE); sc2_ev_str(j,r.text,2); sc2_ev_add(j,&r); return 0;
+}
+static uint32_t sc2_TriggerAddEventCutsceneBookmarkFired(jass_t *j) {
+    sc2evreg_t r=sc2_ev_new(j,SC2_EV_CUTSCENE_BOOKMARK); r.ival=jass_checkinteger(j,2); sc2_ev_str(j,r.text,3); sc2_ev_add(j,&r); return 0;
+}
+static uint32_t sc2_TriggerAddEventCutsceneEndSceneFired(jass_t *j) {
+    sc2evreg_t r=sc2_ev_new(j,SC2_EV_CUTSCENE_END); r.ival=jass_checkinteger(j,2); sc2_ev_add(j,&r); return 0;
+}
+static uint32_t sc2_TriggerAddEventMovieFunction(jass_t *j) {
+    sc2evreg_t r=sc2_ev_new(j,SC2_EV_MOVIE_FUNCTION); r.player=sc2_ev_player(j,2); sc2_ev_str(j,r.text,3); sc2_ev_add(j,&r); return 0;
+}
+static uint32_t sc2_TriggerAddEventPlanetMissionSelected(jass_t *j) {
+    sc2evreg_t r=sc2_ev_new(j,SC2_EV_PLANET_SELECTED); r.player=sc2_ev_player(j,2); r.ival=jass_checkinteger(j,3); sc2_ev_add(j,&r); return 0;
+}
+static uint32_t sc2_EventConversationState(jass_t *j) { sc2evresp_t const *e=sc2_ev_now(); return sc2_ev_text_field(j,e && e->type==SC2_EV_CONVERSATION_STATE,e?e->text:""); }
+static uint32_t sc2_EventCutsceneId(jass_t *j) { sc2evresp_t const *e=sc2_ev_now(); return jass_pushinteger(j,e && (e->type==SC2_EV_CUTSCENE_BOOKMARK||e->type==SC2_EV_CUTSCENE_END)?e->ival:0); }
+static uint32_t sc2_EventCutsceneBookmark(jass_t *j) { sc2evresp_t const *e=sc2_ev_now(); return sc2_ev_text_field(j,e && e->type==SC2_EV_CUTSCENE_BOOKMARK,e?e->text:""); }
+static uint32_t sc2_EventPlanetPanelMissionSelected(jass_t *j) { sc2evresp_t const *e=sc2_ev_now(); return jass_pushinteger(j,e && e->type==SC2_EV_PLANET_SELECTED?e->ival2:0); }
+static uint32_t sc2_EventPlanetPanelDifficultySelected(jass_t *j) { sc2evresp_t const *e=sc2_ev_now(); return jass_pushinteger(j,e && e->type==SC2_EV_PLANET_SELECTED?e->ival3:0); }
 
 static uint32_t sc2_ev_h(jass_t *j, int32_t h, cstring_t type) {
     return h ? jass_pushlighthandle(j, (handle_t)(uintptr_t)h, type) : jass_pushnullhandle(j, type);
@@ -777,6 +886,23 @@ static uint32_t sc2_EventUnitAbilityStage(jass_t *j) {
     sc2evresp_t const *e = sc2_ev_now();
     return jass_pushinteger(j, e ? e->ival : 0);
 }
+static uint32_t sc2_ev_text_field(jass_t *j, bool ok, cstring_t text);
+static uint32_t sc2_EventUnitOwnerOld(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_UNIT_CHANGE_OWNER ? e->owner_old : 0); }
+static uint32_t sc2_EventUnitOwnerNew(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_UNIT_CHANGE_OWNER ? e->owner_new : 0); }
+static uint32_t sc2_EventCameraMoveReason(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_CAMERA_MOVE ? e->ival : 0); }
+static uint32_t sc2_EventPlayerEffectUsed(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_text_field(j, e && e->type == SC2_EV_PLAYER_EFFECT, e ? e->text : ""); }
+static uint32_t sc2_EventMouseMovedPosXUI(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_MOUSE_MOVED ? e->ival : 0); }
+static uint32_t sc2_EventMouseMovedPosYUI(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_MOUSE_MOVED ? e->ival2 : 0); }
+static uint32_t sc2_EventMouseMovedPosXWorld(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushnumber(j, e && e->type == SC2_EV_MOUSE_MOVED ? e->x : 0); }
+static uint32_t sc2_EventMouseMovedPosYWorld(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushnumber(j, e && e->type == SC2_EV_MOUSE_MOVED ? e->y : 0); }
+static uint32_t sc2_EventMouseMovedPosZWorld(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushnumber(j, e && e->type == SC2_EV_MOUSE_MOVED ? e->z : 0); }
+static uint32_t sc2_EventUnitGetWeapon(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_text_field(j, e && (e->type == SC2_EV_UNIT_ATTACKED2 || e->type == SC2_EV_UNIT_STARTED_ATTACK2), e ? e->text : ""); }
+static uint32_t sc2_EventUnitHealEffect(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_text_field(j, e && e->type == SC2_EV_UNIT_HEALED, e ? e->text : ""); }
+static uint32_t sc2_EventUnitHealVital(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_UNIT_HEALED ? e->ival : 0); }
+static uint32_t sc2_EventUnitHealAmount(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushnumber(j, e && e->type == SC2_EV_UNIT_HEALED ? e->amount : 0); }
+static uint32_t sc2_EventUnitDamageAbsorbed(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushnumber(j, e && e->type == SC2_EV_UNIT_DAMAGE_ABSORBED ? e->amount : 0); }
+static uint32_t sc2_EventTargetModeAbilCmd(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return sc2_ev_h(j, e && e->type == SC2_EV_TARGET_MODE ? e->abil : 0, "abilcmd"); }
+static uint32_t sc2_EventTargetModeState(jass_t *j) { sc2evresp_t const *e = sc2_ev_now(); return jass_pushinteger(j, e && e->type == SC2_EV_TARGET_MODE ? e->ival : 0); }
 static uint32_t sc2_EventUnitAttributePoints(jass_t *j) { return sc2_EventUnitAbilityStage(j); }
 static uint32_t sc2_EventUnitInventoryItemContainer(jass_t *j) { return sc2_EventUnitAbilityStage(j); }
 static uint32_t sc2_EventUnitInventoryItemSlot(jass_t *j) {
@@ -855,7 +981,7 @@ static uint32_t sc2_EventUnitDamageEffect(jass_t *j) {
 }
 static uint32_t sc2_EventUnitBehavior(jass_t *j) {
     sc2evresp_t const *e = sc2_ev_now();
-    return sc2_ev_text_field(j, e && (e->type == SC2_EV_XP || e->type == SC2_EV_LEVEL), e ? e->text : "");
+    return sc2_ev_text_field(j, e && (e->type == SC2_EV_XP || e->type == SC2_EV_LEVEL || e->type == SC2_EV_UNIT_BEHAVIOR), e ? e->text : "");
 }
 static uint32_t sc2_EventUnitProgressObjectType(jass_t *j) {
     sc2evresp_t const *e = sc2_ev_now();

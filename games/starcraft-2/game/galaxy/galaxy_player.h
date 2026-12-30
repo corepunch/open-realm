@@ -97,9 +97,9 @@ static uint32_t sc2_PlayerGroupSingle(jass_t *j) { return sc2_player_group_selec
 static uint32_t sc2_PlayerGroupAlliance(jass_t *j) { return sc2_player_group_select(j,3); }
 static uint32_t sc2_PlayerGroupLoopBegin(jass_t *j) { sc2_loop_begin(j,1,sc2_player_group(j)); return 0; }
 static uint32_t sc2_PlayerGroupLoopEnd(jass_t *j) { sc2_loop_end(j,1); return 0; }
-static uint32_t sc2_PlayerGroupLoopStep(jass_t *j) { sc2GLoop_t *l = sc2_loop_current(j,1); if (l) l->index++; return 0; }
-static uint32_t sc2_PlayerGroupLoopDone(jass_t *j) { sc2GLoop_t *l = sc2_loop_current(j,1); return jass_pushboolean(j,!l || l->index >= l->snapshot.count); }
-static uint32_t sc2_PlayerGroupLoopCurrent(jass_t *j) { sc2GLoop_t *l = sc2_loop_current(j,1); return jass_pushinteger(j,l && l->index < l->snapshot.count ? l->snapshot.items[l->index] : -1); }
+static uint32_t sc2_PlayerGroupLoopStep(jass_t *j) { sc2GLoop_t *l = sc2_loop_require(j,1); if (l) l->index++; return 0; }
+static uint32_t sc2_PlayerGroupLoopDone(jass_t *j) { sc2GLoop_t *l = sc2_loop_require(j,1); return l ? jass_pushboolean(j,l->index >= l->snapshot.count) : 0; }
+static uint32_t sc2_PlayerGroupLoopCurrent(jass_t *j) { sc2GLoop_t *l = sc2_loop_require(j,1); return l ? jass_pushinteger(j,l->index < l->snapshot.count ? l->snapshot.items[l->index] : -1) : 0; }
 
 static uint32_t sc2_PlayerAddChargeRegen(jass_t *j)      { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_PlayerAddChargeUsed(jass_t *j)       { (void)j; return jass_pushnull(j); }

@@ -303,6 +303,10 @@ sc2TechLookupStatus_t SC2_MapTechActionByCommand(cstring_t ability_id, int32_t c
                                                   sc2TechAction_t const **action);
 bool SC2_MapUnitEconomy(cstring_t unit_id, sc2TechUnitEconomy_t *out);
 bool SC2_MapUpgradeInfo(cstring_t upgrade_id, sc2UpgradeInfo_t *out);
+uint32_t SC2_MapTechUnitProducerCount(cstring_t product_id);
+sc2TechAction_t const *SC2_MapTechUnitProducerAt(cstring_t product_id,uint32_t ordinal);
+uint32_t SC2_MapTechUpgradeProducerCount(cstring_t upgrade_id);
+sc2TechAction_t const *SC2_MapTechUpgradeProducerAt(cstring_t upgrade_id,uint32_t ordinal);
 bool SC2_MapHarvestInfo(cstring_t ability_id, sc2TechHarvestInfo_t *out);
 bool SC2_MapResourceBehavior(cstring_t behavior_id, sc2TechResourceBehavior_t *out);
 sc2TechRequirement_t const *SC2_MapTechRequirement(cstring_t requirement_id,

@@ -3890,6 +3890,9 @@ bool SC2_MapUnitTypeAliasMatches(cstring_t unit_type,cstring_t alias) {
     char selected_alias[64]={0};
     return sc2_resolve_unit_select_alias(unit,selected_alias,0) && *selected_alias && !strcasecmp(selected_alias,alias);
 }
+bool SC2_MapUnitTypeExists(cstring_t unit_type) {
+    return sc2_persistent_catalog && unit_type && *unit_type && sc2_catalog_unit(sc2_persistent_catalog,unit_type)!=NULL;
+}
 
 cstring_t SC2_MapResolveUnitModel(cstring_t unit_type) {
     static sc2MapObject_t object;

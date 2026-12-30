@@ -29,7 +29,9 @@ Galaxy event callbacks follow the Warcraft III split. `gevent_s` is the registra
 | context region / timer | `region`, `timer` | `EventUnitRegion`, `EventTimer` |
 | context player | `player` | `EventPlayer` |
 
-A null `unitref` matches every unit. Player `-1` is `c_playerAny`. Nested publishes push the response and restore the outer `Event*` values and `TriggerGetCurrent` when the inner callback returns. Disabled triggers do not run. `TriggerGetExecCount` counts fires.
+A null `unitref` matches every unit. Player `-1` is `c_playerAny`. Nested publishes push the response and restore the outer `Event*` values and `TriggerGetCurrent` when the inner callback returns. Disabled triggers do not run. `TriggerGetExecCount` counts fires. Trigger handles use stable IDs in a bounded 1,024-entry table; the resolved TStory01 graph registers 897 triggers (925 call sites), and `TriggerCreate` reports table exhaustion explicitly.
+
+Registration and production are separate contracts. Typed dispatch is implemented for the event registrations used by retail startup, including unit owner, behavior, damage/heal, attack, camera, mouse, player-effect, target-mode, command-error, alert, battle-report selection, conversation-state, cutscene, movie, and planet-panel events. Host producers can publish these through `galaxy_emit_event`; only concrete producers listed below are connected. In this scope, `UnitSetOwner` publishes owner changes and `ConversationDataStateSetValue` publishes changed state IDs. Camera/input, combat detail, movie, cutscene, planet-panel, and battle-report events still need their owning engine/UI producers. A registered callback does not imply that such an event will fire.
 
 `galaxy_tick` is the scheduler. Each call advances the game and real clocks by one server frame (`FRAMETIME`, 100 ms). `AITimePause` freezes only the AI clock. Elapsed, periodic, and timer callbacks fire from that tick. Game speed does not scale the clocks yet; both game and real time step with the server frame.
 
@@ -131,13 +133,24 @@ Run the TRaynor01 lifecycle with a bounded frame count:
 make run-sc2 ARGS="-com_fast_forward +vid_hidden 1 +com_frame_limit 1500"
 ```
 
-The retail TRaynor01 regression passed 130 of 130 runtime assertions on both the first launch and a second launch using the same bank folder. Both launches recorded 218 triggers. The full run was clean under AddressSanitizer and UndefinedBehaviorSanitizer. The corresponding SwarmStory UserData check passed 33 of 33 assertions. These checks cover the reported paths only and do not establish full campaign behavior. An earlier bounded run recorded these callbacks:
+The retail TRaynor01 regression passed 138 of 138 runtime assertions on both a cold launch and a reload using the same bank folder. Both launches recorded 218 triggers. TTutorial01, TStory01, and ZLab01 reached the end of authored `InitMap` with 233, 897, and 378 registered triggers. TStory01 fits within the 1,024-trigger table, while ZLab01 coverage ends at authored `InitMap` and does not establish subsequent trigger gameplay. All four startup checks were clean under AddressSanitizer and UndefinedBehaviorSanitizer. The corresponding SwarmStory UserData check passed 33 of 33 assertions. These checks cover the reported paths only and do not establish full campaign behavior. An earlier bounded run recorded the following callback sequence:
 
 - `gt_Initialization_Func`
 - `gt_Init01Technology_Func` through `gt_Init07Help_Func`
 - `gt_IntroQ_Func`
 - intro setup, cinematic, cinematic end, and cleanup
 - `gt_StartGame_Func`
+
+The generic opt-in headless gate checks the actual VM after its selected map loads. It requires an authored `InitMap` and rejects pending VM errors or unresolved runtime functions. It also checks that the gate rejects synthetic pending-error and missing-function states. Run it against any staged map and matching catalog profile with:
+
+```sh
+make test-sc2-retail-startup \
+  SC2_STARTUP_DATA=/path/to/staged-data \
+  SC2_STARTUP_MAP=Maps/Campaign/TTutorial01.SC2Map \
+  SC2_STARTUP_PROFILE=liberty
+```
+
+`SC2_STARTUP_MAP` is relative to the data root. No retail data is copied into the repository.
 
 It must exit from `com_frame_limit` without an infinite-loop assertion or memory fault. A plain 200-frame run is only a startup
 probe: frame counts without fast-forward do not guarantee enough simulation time for dialogue waits.
@@ -151,6 +164,16 @@ the new-unit, hero-game, and story-mode tip triggers run. For a real-time trace 
 make run-sc2 ARGS="+map Maps/Campaign/TRaynor01.SC2Map +set r_vsync 1 +vid_hidden 1 +com_frame_limit 1200" 2>&1 \
 	| grep -E "SC2 camera move:|TransmissionSend:|SC2_GalaxyPlaySound:|gt_(OpeningLineQ|TipUnitNewUnitMarinesQ|TipThisisnotaherogameQ|TipStoryModeQ)_Func"
 ```
+
+## Loop, Clock, and Conversion Runtime
+
+Integer, player group, and unit group loops store their state on the executing JASS thread. Bounds for integer loops are inclusive. Nesting a loop inside another loop of the same family raises a runtime error, while different loop families can be active together. Group loops iterate a snapshot. Loop state is cleared on map reset and released with its thread. DataTable thread state shares the same owner so it does not replace loop state.
+
+`IntToDateTime` and `DateTimeToInt` use Unix epoch seconds within the signed 32 bit native range. Calendar getters currently interpret those seconds as UTC, and weekday values use Sunday as zero. Current and initial date times use the host wall clock, with the initial value captured at map startup. This does not yet reproduce StarCraft II server timezone adjustment. Negative epoch conversion and values beyond the native integer range have not been verified against retail.
+
+Galaxy fixed values use a 19 bit integer field and 12 fractional bits with a range from -524288 through values below 524288. `FixedToString` and `FixedToText` accept precision -1 for available fractional detail or 0 through 12 decimal places. They omit trailing zeroes. `FormatDuration` renders minutes and seconds, adding hours when needed.
+
+Game and AI script clocks advance with the configured game speed and global time scale. AI time can pause independently. Real timers continue at the server tick rate. These controls do not change the outer engine frame cadence. `GameSetSeed` seeds Galaxy random callbacks and respects the seed lock.
 
 ## Isolated Regressions
 
@@ -198,9 +221,9 @@ opaque handles dereferenced a missing JASS type declaration in `var_eq`.
 Skipping `InitGlobals` left `gv_p1_USER` at zero instead of its authored value 1 and left objective counters unset. The current startup
 restores map globals before trigger registration. Attempting the complete authored `InitMap` stopped at `TriggerAddEventDialogControl` in `libNtve_InitLib`. Dialog, purchase, chat, and key callbacks now store their filters. `InitLibs` stays unwired until a UI path publishes those events and the library's other missing natives are real. A no-op binding is not that contract. See [Event callbacks](#event-callbacks).
 
-The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. `galaxy_start` calls the authored `InitMap` when present. Its compatibility fallback for scripts without that entry point initializes NativeLib variables, then calls `InitGlobals` and `InitTriggers`. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. The cold TRaynor01 MapInit path registers 218 triggers and reaches `gt_Initialization_Func`. This establishes only the covered cold-start path. Static registration counts in the [coverage report](galaxy-native-coverage.md) also do not prove that a callback is produced or executed.
+The authored startup is `InitMap` → `InitLibs` → `InitGlobals` → `InitTriggers`. `galaxy_start` calls the authored `InitMap` when present. Its compatibility fallback for scripts without that entry point initializes NativeLib variables, then calls `InitGlobals` and `InitTriggers`. NativeLib owns the cinematic player group; leaving it null caused the intro cleanup to keep the client in cinematic mode, blocking ground input. The retail startup checks summarized above exercise this authored path. Static registration counts in the [coverage report](galaxy-native-coverage.md) also do not prove that a callback is produced or executed.
 
-Event registrations and event producers remain separate contracts. Host bindings retain typed filters or payload arguments for dialog-control, panel, load, ping, key, and mouse registrations. `galaxy_host.h` exposes typed host event records for panels, load completion, and ping through `galaxy_emit_event`, but the current game path has no call site for that producer API. Current game-side producers cover unit lifecycle, combat, selection, orders, player property/alliance changes, and timer/region/range sampling as listed above. Dialog-control input still has no UI producer. Dynamic dialog/control state is serialized to the HUD independently of those input events.
+Event registrations and event producers remain separate contracts. Host bindings retain typed filters or payload arguments for dialog-control, panel, load, ping, key, and mouse registrations. `galaxy_host.h` exposes typed host event records for panels, load completion, and ping through `galaxy_emit_event`, but the current game path has no call site for that producer API. Current game-side producers cover unit lifecycle, combat, selection, orders, player property/alliance changes, and timer/region/range sampling as listed above. `UnitSetOwner` and `ConversationDataStateSetValue` now have typed event producer coverage. Many other registered event families still have no producer hookup. Dialog-control input still has no UI producer. Dynamic dialog/control state is serialized to the HUD independently of those input events.
 
 Bank persistence uses local application storage, with `SC2_BANK_DIR` as an override. Files are isolated by bank name and player and carry a magic value plus format version 1. `BankLoad` parses the file into retained records; `BankSave` writes a temporary file and replaces the target. It is not Blizzard cloud/account storage. The host bounds the number of live banks to 128 and records per bank to 4,096, and rejects malformed or type-mismatched values. This supports local persistence calls, not every retail bank security or platform contract.
 
@@ -285,7 +308,7 @@ TRaynor01 run confirmed start/mid/end eye clearances of 17.27, 22.87, and 28.19 
 
 Remaining native coverage gaps:
 
-- The current retail MapInit regression registers 218 TRaynor01 triggers and reaches `gt_Initialization_Func`; this does not establish subsequent full campaign behavior.
+- The retail startup checks above cover authored `InitMap` only and do not establish subsequent full campaign behavior.
 - `CampaignMode` is a no-op stub.
 - `CinematicMode` only updates game-local state; it does not hide the gameplay layout or select `CLIENT_UI_CINEMATIC`;
 - `CinematicFade` applies its final alpha immediately and ignores both interpolation and `waitUntilDone`, so the script reaches its
@@ -298,8 +321,8 @@ Current (5.0) NativeLib and campaign scripts use C-style `for (init; cond; step)
 (`+=`, `-=`, `*=`, `/=`, `|=`, `&=`, `<<=`, `>>=`). The parser lowers `for` to the init statement followed by a `TT_LOOP`
 of `[exitwhen !cond, body, step]`, and keeps the compound operator on the assignment token so the VM resolves each array index
 once. Coverage lives in `galaxy.vm_for_*`, `galaxy.vm_compound_assignment_operators`, and
-`galaxy.vm_compound_assignment_evaluates_indices_once`. With retail data, TRaynor01 registers 218 triggers and enters
-`gt_Initialization_Func`; subsequent full campaign behavior remains unverified. The bounded integration target is
+`galaxy.vm_compound_assignment_evaluates_indices_once`. The retail startup checks above establish their reported MapInit
+coverage only; subsequent full campaign behavior remains unverified. The bounded integration target is
 `make test-sc2-campaign SC2_CAMPAIGN_DATA=/path/to/retail-data`. See
 [Galaxy native coverage](galaxy-native-coverage.md#current-retail-501798310-static-inventory).
 

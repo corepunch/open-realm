@@ -5,6 +5,24 @@
 #define SC2_TECH_PERMISSION_CAPACITY 4096
 #define SC2_TECHTREE_UPGRADE_CAPACITY 512
 #define SC2_TECHTREE_UNIT_CAPACITY 512
+enum { SC2_TECH_NAMED_CAPACITY=256, SC2_TECH_HELP_CAPACITY=256 };
+
+typedef enum {
+    SC2_TECH_NAMED_UPGRADE,
+    SC2_TECH_NAMED_BEHAVIOR,
+    SC2_TECH_NAMED_REQUIREMENT,
+} sc2TechNamedKind_t;
+typedef struct {
+    uint8_t player;
+    sc2TechNamedKind_t kind;
+    bool value;
+    char id[SC2_TECH_ID_LEN];
+} sc2TechNamedPermission_t;
+typedef struct {
+    uint8_t player;
+    bool value;
+    char id[SC2_TECH_ID_LEN];
+} sc2TechUnitHelp_t;
 
 typedef struct {
     uint8_t player;
@@ -17,9 +35,21 @@ typedef struct { uint8_t player; bool allowed; char id[SC2_TECH_ID_LEN]; } sc2Te
 static sc2TechPermission_t sc2_tech_permissions[SC2_TECH_PERMISSION_CAPACITY];
 static uint32_t sc2_tech_permission_count;
 static bool sc2_tech_restrictions[SC2_TECHTREE_MAX_PLAYERS];
+static bool sc2_tech_requirements[SC2_TECHTREE_MAX_PLAYERS];
+static bool sc2_tech_help_default[SC2_TECHTREE_MAX_PLAYERS];
+static sc2TechNamedPermission_t sc2_tech_named[SC2_TECH_NAMED_CAPACITY];
+static uint32_t sc2_tech_named_count;
+static sc2TechUnitHelp_t sc2_tech_help[SC2_TECH_HELP_CAPACITY];
+static uint32_t sc2_tech_help_count;
 static sc2TechTreeDefaultQueryFn sc2_tech_default_query;
 static sc2TechTreeUpgradeMaxQueryFn sc2_tech_upgrade_max_query;
 static sc2TechTreeUpgradeProgressQueryFn sc2_tech_upgrade_progress_query;
+static sc2TechTreeUnitProgressQueryFn sc2_tech_unit_progress_query;
+static sc2TechTreeBehaviorProgressQueryFn sc2_tech_behavior_progress_query;
+static sc2TechTreeUnitBehaviorProgressQueryFn sc2_tech_unit_behavior_progress_query;
+static sc2TechTreeActionCountQueryFn sc2_tech_action_count_query;
+static sc2TechTreeActionQueryFn sc2_tech_action_query;
+static sc2TechTreeOutputQueryFn sc2_tech_output_query;
 static struct {
     uint8_t player;
     uint16_t levels;
@@ -37,6 +67,8 @@ void SC2_TechTreeReset(void) {
     memset(sc2_tech_units,0,sizeof(sc2_tech_units));
     sc2_tech_unit_count=0;
     FOR_LOOP(i,SC2_TECHTREE_MAX_PLAYERS) sc2_tech_restrictions[i]=true;
+    FOR_LOOP(i,SC2_TECHTREE_MAX_PLAYERS) { sc2_tech_requirements[i]=true; sc2_tech_help_default[i]=true; }
+    sc2_tech_named_count=0; sc2_tech_help_count=0;
 }
 
 void SC2_TechTreeBindDefaultQuery(sc2TechTreeDefaultQueryFn query) {
@@ -48,6 +80,31 @@ void SC2_TechTreeBindUpgradeMaxQuery(sc2TechTreeUpgradeMaxQueryFn query) {
 void SC2_TechTreeBindUpgradeProgressQuery(sc2TechTreeUpgradeProgressQueryFn query) {
     sc2_tech_upgrade_progress_query=query;
 }
+void SC2_TechTreeBindUnitProgressQuery(sc2TechTreeUnitProgressQueryFn query) { sc2_tech_unit_progress_query=query; }
+uint32_t SC2_TechTreeUnitCount(uint32_t p,cstring_t id,int32_t mode) {
+    return p<SC2_TECHTREE_MAX_PLAYERS && id && sc2_tech_unit_progress_query ? sc2_tech_unit_progress_query(p,id,mode) : 0;
+}
+void SC2_TechTreeBindBehaviorProgressQuery(sc2TechTreeBehaviorProgressQueryFn query) {
+    sc2_tech_behavior_progress_query=query;
+}
+bool SC2_TechTreeBehaviorCount(uint32_t p,cstring_t id,int32_t mode,uint32_t *count) {
+    if (p>=SC2_TECHTREE_MAX_PLAYERS || !id || !sc2_tech_behavior_progress_query ||
+        mode<SC2_TECH_COUNT_QUEUED_ONLY || mode>SC2_TECH_COUNT_REVIVABLE_ONLY || !count) return false;
+    *count=sc2_tech_behavior_progress_query(p,id,mode);
+    return true;
+}
+void SC2_TechTreeBindUnitBehaviorProgressQuery(sc2TechTreeUnitBehaviorProgressQueryFn query) {
+    sc2_tech_unit_behavior_progress_query=query;
+}
+bool SC2_TechTreeUnitBehaviorCount(struct edict_s const *unit,cstring_t id,int32_t mode,uint32_t *count) {
+    return unit && id && sc2_tech_unit_behavior_progress_query &&
+        sc2_tech_unit_behavior_progress_query(unit,id,mode,count);
+}
+void SC2_TechTreeBindActionQuery(sc2TechTreeActionCountQueryFn count,sc2TechTreeActionQueryFn action) { sc2_tech_action_count_query=count; sc2_tech_action_query=action; }
+uint32_t SC2_TechTreeActionCount(cstring_t id) { return id && sc2_tech_action_count_query ? sc2_tech_action_count_query(id) : 0; }
+sc2TechAction_t const *SC2_TechTreeAction(cstring_t id,uint32_t ordinal) { return id && sc2_tech_action_query ? sc2_tech_action_query(id,ordinal) : NULL; }
+void SC2_TechTreeBindOutputQuery(sc2TechTreeOutputQueryFn output) { sc2_tech_output_query=output; }
+sc2TechOutput_t const *SC2_TechTreeActionOutput(sc2TechAction_t const *action,uint32_t ordinal) { return sc2_tech_output_query ? sc2_tech_output_query(action,ordinal) : NULL; }
 
 static bool sc2_tech_permission_args(uint32_t player,cstring_t ability,int32_t command) {
     return player<SC2_TECHTREE_MAX_PLAYERS && ability && *ability &&
@@ -101,6 +158,72 @@ bool SC2_TechTreeSetRestrictionsEnabled(uint32_t player,bool enabled) {
 
 bool SC2_TechTreeRestrictionsEnabled(uint32_t player) {
     return player<SC2_TECHTREE_MAX_PLAYERS && sc2_tech_restrictions[player];
+}
+
+static bool sc2_tech_named_set(uint32_t player,cstring_t id,sc2TechNamedKind_t kind,bool value) {
+    if (player>=SC2_TECHTREE_MAX_PLAYERS || !id || !*id || strlen(id)>=SC2_TECH_ID_LEN) return false;
+    for (uint32_t i=0;i<sc2_tech_named_count;i++) if (sc2_tech_named[i].player==player &&
+        sc2_tech_named[i].kind==kind && !strcmp(sc2_tech_named[i].id,id)) { sc2_tech_named[i].value=value; return true; }
+    if (sc2_tech_named_count>=sizeof(sc2_tech_named)/sizeof(sc2_tech_named[0])) return false;
+    uint32_t i=sc2_tech_named_count++; sc2_tech_named[i].player=(uint8_t)player;
+    sc2_tech_named[i].kind=kind; sc2_tech_named[i].value=value; strlcpy(sc2_tech_named[i].id,id,sizeof(sc2_tech_named[i].id)); return true;
+}
+static bool sc2_tech_named_get(uint32_t player,cstring_t id,sc2TechNamedKind_t kind) {
+    if (player>=SC2_TECHTREE_MAX_PLAYERS || !id || !*id) return false;
+    for (uint32_t i=0;i<sc2_tech_named_count;i++) if (sc2_tech_named[i].player==player &&
+        sc2_tech_named[i].kind==kind && !strcmp(sc2_tech_named[i].id,id)) return sc2_tech_named[i].value;
+    return true;
+}
+bool SC2_TechTreeSetUpgradeAllowed(uint32_t p,cstring_t id,bool v) {
+    return sc2_tech_named_set(p,id,SC2_TECH_NAMED_UPGRADE,v);
+}
+bool SC2_TechTreeUpgradeAllowed(uint32_t p,cstring_t id) {
+    return sc2_tech_named_get(p,id,SC2_TECH_NAMED_UPGRADE);
+}
+bool SC2_TechTreeSetBehaviorAllowed(uint32_t p,cstring_t id,bool v) {
+    return sc2_tech_named_set(p,id,SC2_TECH_NAMED_BEHAVIOR,v);
+}
+bool SC2_TechTreeBehaviorAllowed(uint32_t p,cstring_t id) {
+    return sc2_tech_named_get(p,id,SC2_TECH_NAMED_BEHAVIOR);
+}
+bool SC2_TechTreeSetRequirementsEnabled(uint32_t p,bool v) {
+    if (p>=SC2_TECHTREE_MAX_PLAYERS) return false;
+    sc2_tech_requirements[p]=v;
+    return true;
+}
+bool SC2_TechTreeRequirementsEnabled(uint32_t p) {
+    return p<SC2_TECHTREE_MAX_PLAYERS && sc2_tech_requirements[p];
+}
+bool SC2_TechTreeSetSpecificRequirementEnabled(uint32_t p,cstring_t id,bool v) {
+    return sc2_tech_named_set(p,id,SC2_TECH_NAMED_REQUIREMENT,v);
+}
+bool SC2_TechTreeSpecificRequirementEnabled(uint32_t p,cstring_t id) {
+    return sc2_tech_named_get(p,id,SC2_TECH_NAMED_REQUIREMENT);
+}
+bool SC2_TechTreeSetUnitHelpDefault(uint32_t p,bool v) {
+    if (p>=SC2_TECHTREE_MAX_PLAYERS) return false;
+    sc2_tech_help_default[p]=v;
+    return true;
+}
+bool SC2_TechTreeUnitHelpDefault(uint32_t p) {
+    return p<SC2_TECHTREE_MAX_PLAYERS && sc2_tech_help_default[p];
+}
+bool SC2_TechTreeSetUnitHelp(uint32_t p,cstring_t id,bool v) {
+    if (p>=SC2_TECHTREE_MAX_PLAYERS || !id || !*id || strlen(id)>=SC2_TECH_ID_LEN) return false;
+    for (uint32_t i=0;i<sc2_tech_help_count;i++) {
+        if (sc2_tech_help[i].player==p && !strcmp(sc2_tech_help[i].id,id)) {
+            sc2_tech_help[i].value=v;
+            return true;
+        }
+    }
+    if (sc2_tech_help_count>=sizeof(sc2_tech_help)/sizeof(sc2_tech_help[0])) return false;
+    uint32_t i=sc2_tech_help_count++; sc2_tech_help[i].player=(uint8_t)p; sc2_tech_help[i].value=v; strlcpy(sc2_tech_help[i].id,id,sizeof(sc2_tech_help[i].id)); return true;
+}
+bool SC2_TechTreeUnitHelp(uint32_t p,cstring_t id) {
+    if (p>=SC2_TECHTREE_MAX_PLAYERS || !id || !*id) return false;
+    for (uint32_t i=0;i<sc2_tech_help_count;i++)
+        if (sc2_tech_help[i].player==p && !strcmp(sc2_tech_help[i].id,id)) return sc2_tech_help[i].value;
+    return sc2_tech_help_default[p];
 }
 
 bool SC2_TechTreeSetUnitAllowed(uint32_t player,cstring_t unit_id,bool allowed) {

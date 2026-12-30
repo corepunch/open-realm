@@ -229,20 +229,7 @@ static jassModule_t gal_test_natives[] = {
     { "TriggerAddEventDialogControl", gal_stub },
     { "TriggerAddEventUnitProperty", gal_stub },
     { "TriggerEnable",               gal_stub },
-    { "UnitGroupLoopBegin",          gal_stub },
-    { "UnitGroupLoopDone",           gal_true  },   /* true = done, exits loop */
-    { "UnitGroupLoopEnd",            gal_stub },
-    { "UnitGroupLoopStep",           gal_stub },
-    { "UnitGroupLoopCurrent",        gal_stub },
     { "UnitGroupEmpty",              gal_true },
-    { "IntLoopBegin",                gal_stub },
-    { "IntLoopDone",                 gal_true  },   /* true = done, exits loop */
-    { "IntLoopEnd",                  gal_stub },
-    { "IntLoopStep",                 gal_stub },
-    { "PlayerGroupLoopBegin",        gal_stub },
-    { "PlayerGroupLoopDone",         gal_true  },   /* true = done, exits loop */
-    { "PlayerGroupLoopEnd",          gal_stub },
-    { "PlayerGroupLoopStep",         gal_stub },
     { "PlayerGroupAll",              gal_stub },
     { "PlayerGroupEmpty",            gal_stub },
     { "Color",                       gal_stub },
@@ -2690,6 +2677,7 @@ TEST(galaxy, vm_event_time_and_player) {
 }
 
 #include "test_galaxy_foundations.h"
+#include "test_galaxy_iteration.h"
 #include "test_galaxy_groups.h"
 #include "test_galaxy_values.h"
 #include "test_galaxy_datatable.h"
@@ -2697,6 +2685,8 @@ TEST(galaxy, vm_event_time_and_player) {
 #include "test_galaxy_ui.h"
 #include "test_galaxy_bank.h"
 #include "test_galaxy_startup.h"
+#include "test_galaxy_techtree.h"
+#include "test_galaxy_eventcore.h"
 
 
 #endif /* BZ_TESTS */

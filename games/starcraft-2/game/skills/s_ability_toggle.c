@@ -39,7 +39,8 @@ bool SC2_AbilityToggleCommandSupported(edict_t const *unit,cstring_t ability_id,
     if (!class_name || !strstr(class_name,"CAbilBehavior") || !SC2_MapAbilityBehavior(ability_id,&behavior) ||
         !behavior.toggle_present || !behavior.toggle || !behavior.behavior_count) return false;
     for (uint32_t i=0;i<behavior.behavior_count;i++)
-        if (!behavior.behaviors[i][0] || !SC2_MapBehaviorRuntime(behavior.behaviors[i])) return false;
+        if (!behavior.behaviors[i][0] || !SC2_MapBehaviorRuntime(behavior.behaviors[i]) ||
+            (!strcmp(command,"On") && !SC2_TechTreeBehaviorAllowed(unit->s.player,behavior.behaviors[i]))) return false;
     return true;
 }
 bool SC2_AbilityToggleCommandEnabled(edict_t const *unit,cstring_t ability_id,cstring_t command) {
