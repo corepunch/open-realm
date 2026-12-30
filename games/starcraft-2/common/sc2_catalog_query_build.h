@@ -315,6 +315,13 @@ static bool sc2_cq_parse_fields(sc2CatalogQueryStore_t *s,uint32_t entry,xmlNode
         if (c->children) flags|=SC2_CATALOG_QUERY_SCOPE;
         int32_t category=c->children ? 0 : -1;
         bool has_value=sc2_cq_xml_attr(c,"value",value,sizeof(value));
+        if (!has_value && !strcasecmp((char const *)c->name,"AssetArray") &&
+            sc2_cq_xml_attr(c,"File",value,sizeof(value))) {
+            size_t used=strlen(path);
+            int written=snprintf(path+used,sizeof(path)-used,".File");
+            if (written<0 || (size_t)written>=sizeof(path)-used) { ok=false; break; }
+            has_value=true;
+        }
         if (has_value) {
             char *end=NULL; double number=strtod(value,&end);
             if (end!=value && !*end && isfinite(number)) category=strchr(value,'.') ? 3 : 7; else category=1;

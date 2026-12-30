@@ -28,6 +28,28 @@ TEST(sc2_map, optional_tzeratul02_region_and_doodad_id_fixture) {
     SC2_MapShutdown();
 }
 
+TEST(sc2_sound_retail, asset_lengths_cover_real_asset_arrays) {
+    T_STREQ(SC2_MapCatalogProfile(), "swarmstory");
+    static cstring_t const breath_id = "UI_LowHealthWarning_BreathLoop";
+    static cstring_t const heartbeat_id = "UI_LowHealthWarning_HeartBeatLoop";
+    for (int asset = 0; asset < 5; asset++) {
+        cstring_t path = SC2_MapResolveSound(breath_id, asset);
+        T_NOT_NULL(path);
+        if (path) T_ASSERT(*path != '\0');
+        float length = SC2_MapSoundLength(breath_id, asset);
+        T_ASSERT(length > 0.0f && length < 60.0f);
+    }
+    for (int asset = 0; asset < 3; asset++) {
+        cstring_t path = SC2_MapResolveSound(heartbeat_id, asset);
+        T_NOT_NULL(path);
+        if (path) T_ASSERT(*path != '\0');
+        float length = SC2_MapSoundLength(heartbeat_id, asset);
+        T_ASSERT(length > 0.0f && length < 60.0f);
+    }
+    T_STREQ(SC2_MapResolveSound(breath_id, 5), "");
+    T_STREQ(SC2_MapResolveSound(heartbeat_id, 3), "");
+}
+
 static uint32_t sc2_userdata_test_fail(jass_t *vm) {
     jass_rterror(vm, jass_checkstring(vm, 1));
     return 0;
@@ -352,6 +374,16 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     T_ASSERT(SC2_HUD_DialogControlGetDialog(nested, &nested_dialog)); T_EQ(nested_dialog, dialog);
     T_ASSERT(SC2_HUD_DialogControlSetSize(panel, 1, 319, 43));
     T_ASSERT(SC2_HUD_DialogControlSetSize(nested, 1, 317, 41));
+    int32_t template_root = SC2_HUD_DialogControlCreateFromTemplate(dialog, 12,
+        "StandardTemplates/StandardLargePanelTemplate");
+    T_EQ(SC2_HUD_DialogControlCreateFromTemplate(dialog, 12,
+        "WrongFamily/StandardLargePanelTemplate"), 0);
+    int32_t template_panel = SC2_HUD_DialogControlCreateInPanelFromTemplate(panel, 12,
+        "StandardTemplates/StandardLargePanelTemplate");
+    int32_t template_child = 0;
+    T_ASSERT(template_root > 0); T_ASSERT(template_panel > 0);
+    T_ASSERT(SC2_HUD_DialogControlHookupInPanel(template_panel, 2, "BlackMaskImage", &template_child));
+    T_ASSERT(SC2_HUD_DialogControlGetDialog(template_child, &nested_dialog)); T_EQ(nested_dialog, dialog);
     if (!control) {
         SC2_HUD_DialogControlsReset();
         return;
@@ -496,6 +528,8 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
     T_ASSERT(SC2_HUD_DialogControlDestroy(panel));
     T_ASSERT(!SC2_HUD_DialogControlGetType(nested, &nested_type));
     T_ASSERT(!SC2_HUD_DialogControlGetType(after_rejection, &nested_type));
+    T_ASSERT(!SC2_HUD_DialogControlGetType(template_panel, &nested_type));
+    T_ASSERT(!SC2_HUD_DialogControlGetType(template_child, &nested_type));
     T_ASSERT(SC2_HUD_DialogDestroy(dialog));
     T_ASSERT(SC2_HUD_DialogDestroyAll());
     SC2_HUD_SetActivePlayer(1);
@@ -518,15 +552,12 @@ TEST(sc2_campaign, dynamic_dialog_serializes_player_state_and_destruction) {
 TEST(sc2_campaign, map_startloc_points_are_retained_as_points) {
     sc2Map_t const *map=SC2_MapCurrent(); bool found=false;
     T_NOT_NULL(map); if(!map) return;
-    fprintf(stderr,"MapInfo bytes: "); for(uint32_t i=0;i<361;i++)fprintf(stderr,"%02x",map->MapInfo.data[i]); fprintf(stderr,"\\n");
     for(uint32_t i=0;i<map->num_objects;i++) {
         sc2MapObject_t const *object=&map->objects[i];
         if(object->type==SC2_OBJECT_POINT && !strcasecmp(object->type_name,"StartLoc")) { found=true; break; }
     }
     T_ASSERT(found);
 }
-
-
 TEST(sc2_campaign_bank, delete_uses_retail_save_index_metadata) {
     cstring_t first=SC2_MapCampaignEntryForSaveIndex(0);
     cstring_t last=SC2_MapCampaignEntryForSaveIndex(5);

@@ -54,6 +54,7 @@ static float test_control_value[256];
 static float test_dialog_alpha[256];
 static int32_t test_dialog_x[256], test_dialog_y[256];
 static int32_t test_control_type[256], test_control_parent[256];
+static char test_control_name[256][64];
 static float test_control_fixed[256][32][3];
 static bool test_dialog_visible[256][32], test_control_visible[256][32];
 static bool test_control_enabled[256][32];
@@ -63,13 +64,16 @@ bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
     (void)player; (void)offset_x; (void)offset_y; return control > 1000 && anchor >= 0 && anchor <= 8;
 }
 bool SC2_HUD_DialogControlSetPositionRelative(int32_t c,uint32_t p,int32_t a,int32_t r,int32_t ra,int32_t x,int32_t y) { (void)x;(void)y;return p<32&&a>=0&&a<=8&&r>=0&&ra>=0&&ra<=8&&c>1000&&c<=1000+test_dialog_control_next; }
-void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; memset(test_dialog_w,0,sizeof(test_dialog_w));memset(test_dialog_h,0,sizeof(test_dialog_h));memset(test_control_w,0,sizeof(test_control_w));memset(test_control_h,0,sizeof(test_control_h));memset(test_control_dialog,0,sizeof(test_control_dialog));memset(test_control_type,0,sizeof(test_control_type));memset(test_control_parent,0,sizeof(test_control_parent));memset(test_control_value,0,sizeof(test_control_value));memset(test_dialog_alpha,0,sizeof(test_dialog_alpha));memset(test_control_fixed,0,sizeof(test_control_fixed));memset(test_dialog_visible,0,sizeof(test_dialog_visible));memset(test_control_visible,0,sizeof(test_control_visible));memset(test_control_enabled,1,sizeof(test_control_enabled)); }
+void SC2_HUD_DialogControlsReset(void) { test_dialog_next = test_dialog_control_next = 0; memset(test_dialog_w,0,sizeof(test_dialog_w));memset(test_dialog_h,0,sizeof(test_dialog_h));memset(test_control_w,0,sizeof(test_control_w));memset(test_control_h,0,sizeof(test_control_h));memset(test_control_dialog,0,sizeof(test_control_dialog));memset(test_control_type,0,sizeof(test_control_type));memset(test_control_parent,0,sizeof(test_control_parent));memset(test_control_name,0,sizeof(test_control_name));memset(test_control_value,0,sizeof(test_control_value));memset(test_dialog_alpha,0,sizeof(test_dialog_alpha));memset(test_control_fixed,0,sizeof(test_control_fixed));memset(test_dialog_visible,0,sizeof(test_dialog_visible));memset(test_control_visible,0,sizeof(test_control_visible));memset(test_control_enabled,1,sizeof(test_control_enabled)); }
 int32_t SC2_HUD_DialogCreate(int32_t w, int32_t h, int32_t a, int32_t x, int32_t y, bool modal) {
     (void)a; (void)x; (void)y; (void)modal;int32_t id=++test_dialog_next;if(id<256){test_dialog_w[id]=w;test_dialog_h[id]=h;}return id;
 }
 int32_t SC2_HUD_DialogLastCreated(void) { return test_dialog_next; }
 int32_t SC2_HUD_DialogControlCreate(int32_t d, int32_t t) { if(d<=0||d>test_dialog_next||test_dialog_control_next>=255)return 0;int32_t id=1000+(++test_dialog_control_next);test_control_dialog[test_dialog_control_next]=d;test_control_type[test_dialog_control_next]=t;return id; }
 int32_t SC2_HUD_DialogControlCreateInPanel(int32_t panel, int32_t t) { if(panel<1001||panel>1255)return 0;int32_t i=panel-1000;if(i>test_dialog_control_next||test_control_type[i]!=12)return 0;int32_t child=SC2_HUD_DialogControlCreate(test_control_dialog[i],t);if(child>1000)test_control_parent[child-1000]=panel;return child; }
+int32_t SC2_HUD_DialogControlCreateFromTemplate(int32_t d, int32_t t, cstring_t path) { if(!path||!strchr(path,'/')||t!=12)return 0;int32_t root=SC2_HUD_DialogControlCreate(d,t);if(root<=1000)return 0;cstring_t name=strrchr(path,'/')+1;strlcpy(test_control_name[root-1000],name,sizeof(test_control_name[0]));int32_t child=SC2_HUD_DialogControlCreateInPanel(root,1);if(child>1000)strlcpy(test_control_name[child-1000],"Label",sizeof(test_control_name[0]));return root; }
+int32_t SC2_HUD_DialogControlCreateInPanelFromTemplate(int32_t panel, int32_t t, cstring_t path) { if(!path||!strchr(path,'/')||t!=12)return 0;int32_t root=SC2_HUD_DialogControlCreateInPanel(panel,t);if(root<=1000)return 0;cstring_t name=strrchr(path,'/')+1;strlcpy(test_control_name[root-1000],name,sizeof(test_control_name[0]));int32_t child=SC2_HUD_DialogControlCreateInPanel(root,1);if(child>1000)strlcpy(test_control_name[child-1000],"Label",sizeof(test_control_name[0]));return root; }
+bool SC2_HUD_DialogControlHookupInPanel(int32_t panel, int32_t type, cstring_t path, int32_t *control) { int32_t i=panel-1000;if(i<=0||i>test_dialog_control_next||test_control_type[i]!=12||!path||strchr(path,'/'))return false;for(int32_t n=1;n<=test_dialog_control_next;n++)if(test_control_parent[n]==panel&&test_control_type[n]==type&&!strcasecmp(test_control_name[n],path)){if(control)*control=1000+n;return true;}return false; }
 bool SC2_HUD_DialogDestroy(int32_t d) { return d > 0 && d <= test_dialog_next; }
 bool SC2_HUD_DialogDestroyAll(void) { return true; }
 bool SC2_HUD_DialogSetTitle(int32_t d,cstring_t title) { return d>0&&d<=test_dialog_next&&title; }
@@ -1488,6 +1492,10 @@ TEST(galaxy, vm_dialog_native_family) {
         "if (c == 0 || DialogControlLastCreated() != c) { TestFail(\"control identity\"); }"
         "int panel = DialogControlCreate(d, 12); int nested = DialogControlCreateInPanel(panel, 1);"
         "if (nested == 0 || DialogControlGetDialog(nested) != d) { TestFail(\"panel child identity\"); }"
+        "int from_template = DialogControlCreateFromTemplate(d, 12, \"Test/PanelTemplate\");"
+        "int nested_template = DialogControlCreateInPanelFromTemplate(panel, 12, \"Test/PanelTemplate\");"
+        "int hooked_label = DialogControlHookup(nested_template, 1, \"Label\");"
+        "if (from_template == 0 || nested_template == 0 || hooked_label == 0) { TestFail(\"authored template controls\"); }"
         "DialogControlSetSize(c, PlayerGroupAll(), 120, 24);"
         "DialogControlSetPosition(c, PlayerGroupAll(), 4, 0, 0);"
         "DialogControlSetPositionRelative(c, PlayerGroupAll(), 0, peer, 8, 2, 3);"
@@ -2727,6 +2735,7 @@ cstring_t SC2_HUD_Localized(cstring_t key) {
 }
 #include "test_galaxy_text.h"
 #include "test_galaxy_ui_frames.h"
+#include "test_galaxy_sound.h"
 
 
 #endif /* BZ_TESTS */

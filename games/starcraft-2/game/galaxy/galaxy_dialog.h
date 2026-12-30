@@ -117,6 +117,28 @@ static uint32_t sc2_DialogControlCreateInPanel(jass_t *j) {
     if(!id){jass_rterror(j,"DialogControlCreateInPanel: unsupported control type or invalid panel");return 0;}
     return jass_pushinteger(j,id);
 }
+static uint32_t sc2_DialogControlCreateFromTemplate(jass_t *j) {
+    int32_t dialog=jass_checkinteger(j,1),type=jass_checkinteger(j,2);
+    cstring_t path=jass_checkstring(j,3);
+    int32_t id=SC2_HUD_DialogControlCreateFromTemplate(dialog,type,path);
+    if(!id){jass_rterror(j,"DialogControlCreateFromTemplate: unsupported template, type, dialog, or capacity");return 0;}
+    return jass_pushinteger(j,id);
+}
+static uint32_t sc2_DialogControlCreateInPanelFromTemplate(jass_t *j) {
+    int32_t panel=jass_checkinteger(j,1),type=jass_checkinteger(j,2);
+    cstring_t path=jass_checkstring(j,3);
+    int32_t id=SC2_HUD_DialogControlCreateInPanelFromTemplate(panel,type,path);
+    if(!id){jass_rterror(j,"DialogControlCreateInPanelFromTemplate: unsupported template, type, panel, or capacity");return 0;}
+    return jass_pushinteger(j,id);
+}
+static uint32_t sc2_DialogControlHookup(jass_t *j) {
+    int32_t panel=jass_checkinteger(j,1),type=jass_checkinteger(j,2);
+    cstring_t path=jass_checkstring(j,3);int32_t control=0;
+    if(!SC2_HUD_DialogControlHookupInPanel(panel,type,path,&control)) {
+        jass_rterror(j,"DialogControlHookup: unsupported panel, type, or child path");return 0;
+    }
+    return jass_pushinteger(j,control);
+}
 static uint32_t sc2_DialogControlAddItem(jass_t *j) {
     int32_t control=jass_checkinteger(j,1);sc2GGroup_t *players=sc2_player_group_arg(j,2);cstring_t text=jass_checkstring(j,3);
     if(!players){jass_rterror(j,"DialogControlAddItem: invalid playergroup");return 0;}

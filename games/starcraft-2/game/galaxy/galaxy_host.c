@@ -288,6 +288,7 @@ void galaxy_reset(void) {
     memset(&sc2_mapinit_status, 0, sizeof(sc2_mapinit_status));
     sc2_mapinit_dispatching = false;
     sc2_text_tags_reset();
+    sc2_sounds_reset();
     galaxy_datetime_reset();
     sc2_conversation_values_clear();
     sc2_banks_reset();
@@ -800,6 +801,9 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "DialogSetImageVisible",               sc2_DialogSetImageVisible },
     { "DialogControlCreate",                 sc2_DialogControlCreate },
     { "DialogControlCreateInPanel",           sc2_DialogControlCreateInPanel },
+    { "DialogControlCreateFromTemplate",      sc2_DialogControlCreateFromTemplate },
+    { "DialogControlCreateInPanelFromTemplate", sc2_DialogControlCreateInPanelFromTemplate },
+    { "DialogControlHookup",                  sc2_DialogControlHookup },
     { "DialogControlAddItem",                sc2_DialogControlAddItem },
     { "DialogControlRemoveItem",             sc2_DialogControlRemoveItem },
     { "DialogControlRemoveAllItems",         sc2_DialogControlRemoveAllItems },
@@ -1106,6 +1110,8 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "SoundLink",                           sc2_SoundLink },
     { "SoundLinkAsset",                      sc2_SoundLinkAsset },
     { "SoundLinkId",                         sc2_SoundLinkId },
+    { "SoundLengthQuery",                    sc2_SoundLengthQuery },
+    { "SoundLengthQueryWait",                sc2_SoundLengthQueryWait },
     { "SoundLengthSync",                     sc2_SoundLengthSync },
     { "SoundPlay",                           sc2_SoundPlay },
     { "SoundPlayAtPoint",                    sc2_SoundPlayAtPoint },

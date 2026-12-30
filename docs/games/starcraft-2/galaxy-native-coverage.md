@@ -1,6 +1,6 @@
 # Galaxy Native Coverage and Implementation Priorities
 
-Current static coverage is from retail build 5.0.17.98310. The frozen report is `build/reports/sc2-retail-98310/galaxy-followup/wave4-coverage.json`. Across 115 maps it finds 1,331 unique reachable native declarations. 755 have host registrations, including 84 heuristic placeholder candidates. 576 have no host binding. Across all retail Galaxy files, 2,639 distinct native names are declared. 1,124 are registered and 1,515 are unregistered. No includes remain unresolved. Registration does not prove correct ABI or behavior. See [Galaxy scripting](galaxy-scripting.md) for runtime evidence and [presentation state](galaxy-presentation.md) for UI behavior.
+Current static coverage is from retail build 5.0.17.98310. The frozen report is `build/reports/sc2-retail-98310/galaxy-followup/wave5-coverage.json`. Across 115 maps it finds 1,331 unique reachable native declarations. 760 have host registrations, including 83 heuristic placeholder candidates. 571 have no host binding. Across all retail Galaxy files, 2,639 distinct native names are declared. 1,129 are registered and 1,510 are unregistered. No includes remain unresolved. Registration does not prove correct ABI or behavior. See [Galaxy scripting](galaxy-scripting.md) for runtime evidence and [presentation state](galaxy-presentation.md) for UI behavior.
 
 The unit selection, cargo and order queries, AI option, team color, plane, ability, weapon, behavior, cooldown, and charge natives are registered and retain their current documented behavior; see [Unit state](galaxy-scripting.md#unit-state). `GameCheatsEnabled`, `TextExpressionSetToken`/`TextExpressionAssemble`, `PlayerGroupNextPlayer`, and `UnitEventSetNullVariableInvalid` are also registered.
 
@@ -10,12 +10,12 @@ A read-only audit resolves profile libraries recursively from CASC and analyzes 
 
 | Profile | Maps | Reachable native names | Registered | Candidate | Unregistered |
 |---|---:|---:|---:|---:|---:|---:|
-| Liberty | 41 | 953 | 572 | 81 | 381 |
-| Swarm | 38 | 899 | 582 | 67 | 317 |
-| Void | 26 | 974 | 625 | 69 | 349 |
-| Nova | 10 | 858 | 562 | 59 | 296 |
+| Liberty | 41 | 953 | 575 | 80 | 378 |
+| Swarm | 38 | 899 | 587 | 67 | 312 |
+| Void | 26 | 974 | 630 | 69 | 344 |
+| Nova | 10 | 858 | 567 | 59 | 291 |
 
-Profile rows overlap, so their totals do not add to the all-map union. The host table contains 1,135 entries, including game-specific names that are not retail declarations. The retail-source union has 1124 registered names, 111 of which match the candidate heuristic; 1515 declarations have no host registration. The `game_data_all_natives_direct` count is zero because that file does not directly declare natives.
+Profile rows overlap, so their totals do not add to the all-map union. The host table contains 1,140 entries, including game-specific names that are not retail declarations. The retail-source union has 1,129 registered names, 109 of which match the candidate heuristic; 1,510 declarations have no host registration. The `game_data_all_natives_direct` count is zero because that file does not directly declare natives.
 
 Galaxy record declarations use typed, sparse instances; member and array selectors resolve to the same cells for assignment and live unit references. Invalid members, missing indices, and indices outside declared bounds are rejected. The existing JASS snapshot format does not encode typed record fields, so snapshots containing records fail explicitly. Scripted region visibility is consumed by `VisIsVisibleForPlayer`: mask and fog toggles, player-scoped revealers, expiring or permanent area reveals, explored areas, and region updates are implemented. Cliff-checked visibility requires active authored map cliff-level data. This does not provide unit sight simulation, renderer-wide fog replication, or a client visibility texture.
 
@@ -25,8 +25,8 @@ The family table and grouped name lists in the following coverage section are ge
 
 ```sh
 python3 -B tools/sc2_galaxy_map_audit.py \
-  --summary-from-json build/reports/sc2-retail-98310/galaxy-followup/wave4-coverage.json \
-  --summary-output build/reports/sc2-retail-98310/galaxy-followup/wave4-family-summary.md
+  --summary-from-json build/reports/sc2-retail-98310/galaxy-followup/wave5-coverage.json \
+  --summary-output build/reports/sc2-retail-98310/galaxy-followup/wave5-family-summary.md
 ```
 
 The JSON also groups retail declarations into inferred API families, including unit properties and states, height selectors, game clock, weather/environment, DataTable and flag/mask operations. Selector declarations cannot establish the original engine's memory layout, and weather declarations do not establish weather implementations. These lexical groupings do not prove runtime semantics. Conflicting retail prototypes and duplicate host declarations are errors; repeated prototypes differing only in parameter names or whitespace are accepted.
@@ -110,7 +110,7 @@ state plus its producer/consumer; add focused fixture regressions; rerun the aff
 
 ## Current Reachable Native Coverage
 
-The static union covers 115 maps and 1331 unique reachable declarations. 755 have host registrations, including 84 heuristic candidates. 576 have no host binding. Across all retail Galaxy sources there are 2639 unique declarations; 1124 names are registered and 1515 are unregistered. Registration does not establish signature or behavioral support.
+The static union covers 115 maps and 1331 unique reachable declarations. 760 have host registrations, including 83 heuristic candidates. 571 have no host binding. Across all retail Galaxy sources there are 2639 unique declarations; 1129 names are registered and 1510 are unregistered. Registration does not establish signature or behavioral support.
 
 | Family | Reachable | Registered | Candidate | Unregistered |
 |---|---:|---:|---:|---:|
@@ -138,7 +138,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 | Cutscene | 10 | 0 | 0 | 10 |
 | Data | 24 | 24 | 0 | 0 |
 | Date | 2 | 2 | 0 | 0 |
-| Dialog | 65 | 45 | 0 | 20 |
+| Dialog | 65 | 48 | 0 | 17 |
 | Difficulty | 3 | 2 | 2 | 1 |
 | Doodad | 1 | 1 | 0 | 0 |
 | Environment | 1 | 0 | 0 | 1 |
@@ -174,7 +174,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 | Restart | 1 | 0 | 0 | 1 |
 | Round | 1 | 1 | 0 | 0 |
 | Set | 1 | 0 | 0 | 1 |
-| Sound | 24 | 7 | 4 | 17 |
+| Sound | 24 | 9 | 3 | 15 |
 | Soundtrack | 7 | 3 | 3 | 4 |
 | Story | 3 | 1 | 0 | 2 |
 | String | 13 | 12 | 0 | 1 |
@@ -199,7 +199,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 ### Reachable names with no host binding
 
 <details markdown="1">
-<summary>576 names, grouped by API family</summary>
+<summary>571 names, grouped by API family</summary>
 
 - **AI:** `AIAddBully`, `AIAddHealer`, `AIAttackWaveAddEscortType`, `AIAttackWaveAddEscortUnit`, `AIAttackWaveAddUnits`, `AIAttackWaveAddWaypoint`, `AIAttackWaveCancel`, `AIAttackWaveClearWaypoints`, `AIAttackWaveSend`, `AIAttackWaveSetGatherEarlyNoReplace`, `AIAttackWaveSetGatherPoint`, `AIAttackWaveSetTargetEscort`, `AIAttackWaveSetTargetEscortNL`, `AIAttackWaveSetTargetPatrol`, `AIAttackWaveSetTargetPlayer`, `AIAttackWaveSetTargetPoint`, `AIAttackWaveSetTargetRegion`, `AIAttackWaveSetTargetUnit`, `AIAttackWaveSetTargetUnitGroup`, `AIAttackWaveSetTargetUnitPoint`, `AIAttackWaveUseGroup`, `AIAttackWaveUseUnit`, `AIBestTargetPoint`, `AICast`, `AIClearAllBullies`, `AICombatDiffFlagCatSortBuildingsPrio`, `AICombatDiffFlagCatSpecialHighPrio`, `AICombatDiffFlagCatSplashHighPrio`, `AICombatDiffFlagCatTimedLowPrio`, `AICombatDiffFlagCatWorkersNormalPrio`, `AICombatDiffFlagTieBreakBonusDamage`, `AICombatDiffFlagTieBreakDetector`, `AICombatDiffFlagTieBreakHealers`, `AICombatDiffFlagTieBreakInjured`, `AICombatDiffFlagTieBreakLowHP`, `AICombatDiffFlagTieBreakRange`, `AIControlWantsToMove`, `AIDeclareTown`, `AIDefenseThreat`, `AIGetAllEscortsGroup`, `AIGetCurPeonCount`, `AIGetFlag`, `AIGetGatherLocation`, `AIGetMaxPeonCount`, `AIGetNextUnusedTownSlot`, `AIGetUnitsInWavesWithTarget`, `AIGivingUp`, `AIGoodGame`, `AIHarvestRate`, `AIInitCampaignHarvest`, `AIInitCampaignTowns`, `AIIsCampaign`, `AIIsNotUsableInWaves`, `AIIsScriptControlled`, `AILastAttack`, `AILastAttacker`, `AINearestTownBullyRebuild`, `AINearestTownLimitWaveGather`, `AIRandomSpawnPoint`, `AIRemoveGroupFromAnyWaves`, `AIRemoveGroupFromAnyWavesAndSetHome`, `AIRemoveUnitFromAnyWaves`, `AIRemoveUnitFromAnyWavesAndSetHome`, `AIReqAddSpecialMaker`, `AIReqCountAsBuiltObject`, `AIResetBullyRebuildCountsInRegion`, `AISetAPM`, `AISetBullyAttackWavePercent`, `AISetBullyRebuildDelay`, `AISetDefenseRadii`, `AISetDifficulty`, `AISetGroupNotUsableInWaves`, `AISetGroupScriptControlled`, `AISetGroupSuicide`, `AISetMainTown`, `AISetMaxBestAttackersLimit`, `AISetNumScouts`, `AISetSpawnerTargettingDelay`, `AISetUnitForceMover`, `AISetUnitScriptControlled`, `AISetUnitSuicide`, `AIStart`, `AITechCountFixupEither`, `AITechCountFixupInOrder`, `AITechCountFixupSingle`, `AIToggleBulliesInRegion`, `AITransportDisableAutoPickup`, `AITransportIgnore`, `AITransportSetPanic`, `AITransportSetReturn`, `AIUnitGetWave`, `AIWaveDelete`, `AIWaveEvalRatio`, `AIWaveGet`, `AIWaveGetTimeInCombat`, `AIWaveGetTimeSinceCombat`, `AIWaveGetUnits`, `AIWaveState`, `AIWaveTargetPoint`, `AIWaveUnitCount`
 - **Achievement:** `AchievementTermQuantityAdd`
@@ -216,7 +216,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 - **Conversation:** `ConversationDataActiveCamera`, `ConversationDataActiveSound`, `ConversationDataCanRun`, `ConversationDataGetSound`, `ConversationDataGetSpeaker`, `ConversationDataPreloadLines`, `ConversationDataRegisterCamera`, `ConversationDataRegisterPortrait`, `ConversationDataRegisterUnit`, `ConversationDataRun`, `ConversationDataSimulateRun`, `ConversationDataStop`, `ConversationDataWasSkipped`
 - **Creep:** `CreepIsPresent`, `CreepModify`, `CreepSetSpeed`
 - **Cutscene:** `CutsceneCreateNew`, `CutsceneGetTriggerControl`, `CutsceneGoToBookmark`, `CutsceneLastCreated`, `CutscenePause`, `CutscenePlay`, `CutscenePlayCutsceneRangeOverTime`, `CutsceneSetGlobalFilter`, `CutsceneSetTime`, `CutsceneStop`
-- **Dialog:** `DialogClearSubtitlePositionOverride`, `DialogClearSubtitlePositionOverrideControl`, `DialogControlCreateFromTemplate`, `DialogControlCreateInPanelFromTemplate`, `DialogControlHookup`, `DialogControlHookupUnitStatus`, `DialogControlInvokeAsString`, `DialogControlInvokeAsText`, `DialogControlSendAnimationEvent`, `DialogControlSetAnimationState`, `DialogControlSetAnimationTime`, `DialogControlSetFullDialog`, `DialogControlSetPropertyAsUnit`, `DialogControlSetPropertyAsUnitGroup`, `DialogSetFullscreen`, `DialogSetPositionRelativeToUnit`, `DialogSetPositionRelativeToUnitWithAnchor`, `DialogSetRenderPriority`, `DialogSetSubtitlePositionOverride`, `DialogSetSubtitlePositionOverrideControl`
+- **Dialog:** `DialogClearSubtitlePositionOverride`, `DialogClearSubtitlePositionOverrideControl`, `DialogControlHookupUnitStatus`, `DialogControlInvokeAsString`, `DialogControlInvokeAsText`, `DialogControlSendAnimationEvent`, `DialogControlSetAnimationState`, `DialogControlSetAnimationTime`, `DialogControlSetFullDialog`, `DialogControlSetPropertyAsUnit`, `DialogControlSetPropertyAsUnitGroup`, `DialogSetFullscreen`, `DialogSetPositionRelativeToUnit`, `DialogSetPositionRelativeToUnitWithAnchor`, `DialogSetRenderPriority`, `DialogSetSubtitlePositionOverride`, `DialogSetSubtitlePositionOverrideControl`
 - **Difficulty:** `DifficultyAPM`
 - **Environment:** `EnvironmentShow`
 - **Event:** `EventGameUser`, `EventPlayerEffectUsedPoint`, `EventPlayerEffectUsedUnit`, `EventPlayerEffectUsedUnitOwner`, `EventPlayerWave`, `EventUnitHealLaunchPlayer`, `EventUnitHealLaunchUnit`, `EventUnitProperty`, `EventUnitPropertyChangeFixed`, `EventUnitRangeUnit`
@@ -243,7 +243,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 - **Research:** `ResearchCategoryCreate`, `ResearchCategoryLastCreated`, `ResearchCategorySetCurrentLevel`, `ResearchCategorySetLastLevel`, `ResearchCategorySetNameText`, `ResearchItemCreate`, `ResearchItemGetSelected`, `ResearchItemLastCreated`, `ResearchItemPurchase`, `ResearchItemSetConfirmationText`, `ResearchItemSetDescriptionText`, `ResearchItemSetIconFilePath`, `ResearchItemSetMovieFilePath`, `ResearchItemSetNameText`, `ResearchItemSetState`, `ResearchItemSetTooltipText`, `ResearchTierCreate`, `ResearchTierLastCreated`, `ResearchTierSetMaxPurchasesAllowed`, `ResearchTierSetRequiredLevel`
 - **Restart:** `RestartGame`
 - **Set:** `SetNextMissionDifficulty`
-- **Sound:** `SoundChannelDSPInsert`, `SoundChannelDSPRemove`, `SoundChannelMute`, `SoundChannelPause`, `SoundChannelStop`, `SoundLastPlayed`, `SoundLengthQuery`, `SoundLengthQueryWait`, `SoundPlayAtPointForPlayer`, `SoundPlayForPlayer`, `SoundPlayOnUnitForPlayer`, `SoundPortraitModel`, `SoundSetReverb`, `SoundSetReverbForPlayers`, `SoundSetVolume`, `SoundStopAllModelSounds`, `SoundStopAllTriggerSounds`
+- **Sound:** `SoundChannelDSPInsert`, `SoundChannelDSPRemove`, `SoundChannelMute`, `SoundChannelPause`, `SoundChannelStop`, `SoundLastPlayed`, `SoundPlayAtPointForPlayer`, `SoundPlayForPlayer`, `SoundPlayOnUnitForPlayer`, `SoundPortraitModel`, `SoundSetReverb`, `SoundSetReverbForPlayers`, `SoundSetVolume`, `SoundStopAllModelSounds`, `SoundStopAllTriggerSounds`
 - **Soundtrack:** `SoundtrackSetContinuous`, `SoundtrackStop`, `SoundtrackStopCurrent`, `SoundtrackWait`
 - **Story:** `StoryCreatePlanetPanel`, `StorySetChange`
 - **String:** `StringToAbilCmd`
@@ -266,7 +266,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 ### Reachable registered heuristic candidates
 
 <details markdown="1">
-<summary>84 names, grouped by API family</summary>
+<summary>83 names, grouped by API family</summary>
 
 - **AI:** `AIDisableAllScouting`
 - **Achievement:** `AchievementAward`, `AchievementPanelSetCategory`, `AchievementPanelSetVisible`, `AchievementTermQuantitySet`
@@ -281,7 +281,7 @@ The static union covers 115 maps and 1331 unique reachable declarations. 755 hav
 - **Ping:** `PingCreate`, `PingDestroy`, `PingLastCreated`, `PingSetScale`, `PingSetTooltip`
 - **Player:** `PlayerAddCooldown`, `PlayerCreateEffectPoint`, `PlayerCreateEffectUnit`, `PlayerPauseAllCharges`, `PlayerPauseAllCooldowns`, `PlayerScoreValueEnable`, `PlayerScoreValueEnableAll`, `PlayerScoreValueGetAsInt`
 - **Preload:** `PreloadAsset`, `PreloadImage`, `PreloadModel`, `PreloadMovie`, `PreloadObject`, `PreloadScene`, `PreloadSound`
-- **Sound:** `SoundChannelSetVolume`, `SoundLinkId`, `SoundPlaySceneFile`, `SoundStop`
+- **Sound:** `SoundChannelSetVolume`, `SoundPlaySceneFile`, `SoundStop`
 - **Soundtrack:** `SoundtrackDefault`, `SoundtrackPause`, `SoundtrackPlay`
 - **Transmission:** `TransmissionClear`, `TransmissionClearAll`, `TransmissionLastSent`, `TransmissionSetOption`, `TransmissionSource`, `TransmissionSourceFromModel`, `TransmissionSourceFromUnit`
 - **UI:** `UIAlertPoint`, `UIAlertUnit`, `UIFlyerHelperClearOverride`, `UIFlyerHelperOverride`, `UISetCursorVisible`, `UISetGameMenuItemVisible`, `UISetMode`, `UISetRestartLoadingScreen`
