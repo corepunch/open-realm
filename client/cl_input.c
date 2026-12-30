@@ -31,6 +31,7 @@ static void CL_UpdateHover(float x, float y);
 static void CL_ZoomSteps(float steps, bool block_over_ui);
 static void CL_InputKeyEvent(keyCode_t key, uint32_t mods, bool down, uint32_t time);
 static void CL_GamepadDispatchPointer(uint32_t type, uint8_t button, int x, int y);
+static void CL_GamepadCenterCursor(void);
 static bool CL_GamepadStartAttackChord(void);
 
 
@@ -59,6 +60,7 @@ typedef struct {
 #endif
     bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
          y_repeat_build_waiting, y_repeat_build_held,
+         radial_target_center_pending,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
          start_a_chord, start_a_submitted, start_x_chord, paint, paint_additive, paint_remove,
          status_panel_mode, build_queue_mode, left_stick_camera;
@@ -70,6 +72,7 @@ typedef struct {
     uint32_t dpad_pressed[4];
     uint32_t a_pressed, start_a_pressed, y_pressed, last_a_released, last_b_released, last_rb_released;
     uint32_t lb_pressed;
+    uint32_t radial_target_center_started;
     uint32_t status_stick_next_ms;
     int status_stick_direction;
     float lx, ly, rx, ry, zoom_accumulator;
@@ -99,6 +102,16 @@ static bool CL_GamepadModal(void) {
 
 static bool CL_GamepadPointTargetActive(void) {
     return (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT) != 0;
+}
+
+static void CL_GamepadFinishRadialTargetCenter(uint32_t now) {
+    if (!gamepad.radial_target_center_pending) return;
+    if (CL_GamepadPointTargetActive()) {
+        CL_GamepadCenterCursor();
+        gamepad.radial_target_center_pending = false;
+    } else if ((uint32_t)(now - gamepad.radial_target_center_started) > 2000) {
+        gamepad.radial_target_center_pending = false;
+    }
 }
 
 static bool CL_GamepadRepeatBuildRadial(bool held) {
@@ -198,6 +211,8 @@ static void CL_GamepadReset(void) {
     gamepad.a = gamepad.b = gamepad.x = gamepad.y = gamepad.paint = false;
     gamepad.y_repeat_spell = gamepad.lb_used = false;
     gamepad.y_repeat_build_waiting = gamepad.y_repeat_build_held = false;
+    gamepad.radial_target_center_pending = false;
+    gamepad.radial_target_center_started = 0;
     gamepad.x_radial = false;
     gamepad.x_attack_chord = false;
     gamepad.y_radial_hold = false;
@@ -729,6 +744,12 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
          * the radial owns input, so make sure the next A click starts from a
          * valid gameplay cursor position instead of the initial (0, 0). */
         if (CL_GamepadPointTargetActive()) CL_GamepadCenterCursor();
+        else {
+            /* The server's cursor-target stats arrive after the command
+             * response. Recenter once that state reaches the next snapshot. */
+            gamepad.radial_target_center_pending = true;
+            gamepad.radial_target_center_started = time;
+        }
         gamepad.last_a_released = 0;
         return;
     }
@@ -1407,6 +1428,7 @@ static void CL_GamepadFrame(float dt) {
             gamepad.dpad_group_assigned[d] = true;
         }
     }
+    CL_GamepadFinishRadialTargetCenter(SDL_GetTicks());
     if (gamepad.y_repeat_build_waiting) {
         uint32_t const now = SDL_GetTicks();
         if (CL_GamepadPointTargetActive() ||
@@ -4178,6 +4200,54 @@ TEST(client_input, gamepad_a_point_target_bypasses_same_type_double_tap) {
     gamepad_a_release_pending = old_release_pending;
     gamepad_a_cancel_release = old_cancel_release;
     if (old_radial_active) SCR_GamepadRadialOpen();
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.viewDef = old_view;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = old_cursor_flags;
+    cls.state = old_state;
+    cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
+}
+
+TEST(client_input, gamepad_radial_target_recenters_after_server_cursor_update) {
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    viewDef_t old_view = cl.viewDef;
+    uint32_t old_cursor_flags = cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS];
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+
+    T_EQ(SDL_InitSubSystem(SDL_INIT_EVENTS), 0);
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    cls.state = ca_active;
+    cls.key_dest = key_game;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = 0;
+    cl.viewDef.viewport = (rect_t){ .w = 1.0f, .h = 1.0f };
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceEntity = CL_TestNoEntityAtCursor;
+    mouse.origin = (vec2_t){ 10, 20 };
+    gamepad = (__typeof__(gamepad)){
+        .radial_target_center_pending = true,
+        .radial_target_center_started = 100,
+    };
+
+    CL_GamepadFinishRadialTargetCenter(150);
+    T_ASSERT(gamepad.radial_target_center_pending);
+    T_FEQ(mouse.origin.x, 10, 0.001f);
+    T_FEQ(mouse.origin.y, 20, 0.001f);
+
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+    CL_GamepadFinishRadialTargetCenter(160);
+    T_ASSERT(!gamepad.radial_target_center_pending);
+    T_FEQ(mouse.origin.x, 512, 0.001f);
+    T_FEQ(mouse.origin.y, 384, 0.001f);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    gamepad = old_gamepad;
     input = old_input;
     mouse = old_mouse;
     re = old_re;

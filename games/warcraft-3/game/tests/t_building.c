@@ -8282,6 +8282,32 @@ TEST(wc3_building, repeat_build_opens_build_menu_without_an_existing_build_order
     free_slk_rows(rows);
 }
 
+TEST(wc3_building, repeat_build_opens_first_selected_builder_menu_without_history) {
+    static char const profile_slk[] =
+        "ID;PWXL;N;EBB;Y2;X2\n"
+        "C;Y1;X1;K\"id\"\nC;Y1;X2;K\"Builds\"\n"
+        "C;Y2;X1;K\"hpea\"\nC;Y2;X2;K\"hbar\"\nE\n";
+    slkTestData_t *rows, *old_rows;
+    edict_t *clent;
+    cstring_t repeat[] = { "repeatlastspell" };
+
+    building_begin_barracks_placement(&clent);
+    rows = parse_slk_string(profile_slk);
+    old_rows = G_SetProfileRows(rows);
+    T_ASSERT(G_CancelBuildPlacement(clent));
+    clent->client->repeat_action = CLIENT_REPEAT_ACTION_NONE;
+    clent->client->last_building_code = 0;
+    T_ASSERT(G_UnitHasBuildMenu(G_GetMainSelectedUnit(clent->client)));
+
+    G_ClientCommand(clent, 1, repeat);
+
+    T_EQ(clent->client->menu.cmdbutton, build_menu_selectlocation);
+    T_NULL(clent->client->menu.on_location_selected);
+    T_EQ(clent->client->menu.build_project, 0);
+    G_SetProfileRows(old_rows);
+    free_slk_rows(rows);
+}
+
 TEST(wc3_building, repeat_build_queues_after_existing_build_order_for_same_selection) {
     static char const profile_slk[] =
         "ID;PWXL;N;EBB;Y2;X2\n"
