@@ -58,6 +58,7 @@ typedef struct {
     int16_t web_axes[BZ_WEB_GAMEPAD_AXES];
 #endif
     bool a, b, x, x_radial, x_attack_chord, y, y_radial_hold, y_radial_closed, y_repeat_spell,
+         y_repeat_build_waiting, y_repeat_build_held,
          rt, rt_used, lt, lt_used, lb, lb_used, rb, rb_used, start, start_used, back,
          start_a_chord, start_a_submitted, start_x_chord, paint, paint_additive, paint_remove,
          status_panel_mode, build_queue_mode, left_stick_camera;
@@ -98,6 +99,20 @@ static bool CL_GamepadModal(void) {
 
 static bool CL_GamepadPointTargetActive(void) {
     return (cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] & CURSOR_INPUT_LOCATION_POINT) != 0;
+}
+
+static bool CL_GamepadRepeatBuildRadial(bool held) {
+    if (!SCR_GamepadRadialHasOrderedItems()) return false;
+    if (!SCR_GamepadRadialActive()) SCR_GamepadRadialOpen();
+    if (held) {
+        SCR_GamepadRadialSetAxis(gamepad.lx, gamepad.ly);
+        gamepad.left_stick_neutral_required = gamepad.lx != 0.0f || gamepad.ly != 0.0f;
+        SCR_GamepadRadialRelease();
+    }
+    gamepad.y_radial_hold = false;
+    gamepad.y_radial_closed = false;
+    gamepad.y_repeat_build_waiting = false;
+    return true;
 }
 
 /* Controller buttons are ordinary keys (JOYA.., AUX1..), bound in config.cfg
@@ -182,6 +197,7 @@ static void CL_GamepadReset(void) {
     CL_GamepadCancelARelease();
     gamepad.a = gamepad.b = gamepad.x = gamepad.y = gamepad.paint = false;
     gamepad.y_repeat_spell = gamepad.lb_used = false;
+    gamepad.y_repeat_build_waiting = gamepad.y_repeat_build_held = false;
     gamepad.x_radial = false;
     gamepad.x_attack_chord = false;
     gamepad.y_radial_hold = false;
@@ -987,6 +1003,8 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
                 if (gamepad.lb && !gamepad.start) {
                     gamepad.y_repeat_spell = true;
                     gamepad.y_radial_hold = true;
+                    gamepad.y_repeat_build_waiting = true;
+                    gamepad.y_repeat_build_held = false;
                     gamepad.lb_used = true;
                     SCR_GamepadRadialCancel();
                     CL_GamepadExecuteAction("cl_gamepad_repeat_cast_action", false);
@@ -1000,7 +1018,13 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
             } else {
                 if (gamepad.y_repeat_spell) {
                     gamepad.y_repeat_spell = false;
-                    gamepad.y_radial_hold = false;
+                    bool const held = Cvar_Integer("cl_gamepad_radial_hold_confirm", 1) &&
+                        ts - gamepad.y_pressed >= CL_GAMEPAD_RADIAL_HOLD_MS;
+                    gamepad.y_repeat_build_held = held;
+                    if (!CL_GamepadRepeatBuildRadial(held)) {
+                        gamepad.y_repeat_build_waiting = true;
+                        gamepad.y_radial_hold = false;
+                    }
                     break;
                 }
                 if (gamepad.y_radial_closed) {
@@ -1062,6 +1086,8 @@ static void CL_GamepadRole(int button, bool down, uint32_t ts) {
                 else if (gamepad.y) {
                     gamepad.y_repeat_spell = true;
                     gamepad.y_radial_hold = true;
+                    gamepad.y_repeat_build_waiting = true;
+                    gamepad.y_repeat_build_held = false;
                     gamepad.lb_used = true;
                     SCR_GamepadRadialCancel();
                     CL_GamepadExecuteAction("cl_gamepad_repeat_cast_action", false);
@@ -1379,6 +1405,18 @@ static void CL_GamepadFrame(float dt) {
             snprintf(command, sizeof(command), "group assign %d", d + 1);
             Cmd_ExecuteString(command);
             gamepad.dpad_group_assigned[d] = true;
+        }
+    }
+    if (gamepad.y_repeat_build_waiting) {
+        uint32_t const now = SDL_GetTicks();
+        if (CL_GamepadPointTargetActive() ||
+            (!gamepad.y && (uint32_t)(now - gamepad.y_pressed) > 2000)) {
+            gamepad.y_repeat_build_waiting = false;
+        } else if (SCR_GamepadRadialHasOrderedItems()) {
+            bool const held = gamepad.y_repeat_build_held ||
+                (gamepad.y && Cvar_Integer("cl_gamepad_radial_hold_confirm", 1) &&
+                 now - gamepad.y_pressed >= CL_GAMEPAD_RADIAL_HOLD_MS);
+            if (!gamepad.y || held) CL_GamepadRepeatBuildRadial(!gamepad.y && held);
         }
     }
     if (Cvar_Integer("cl_gamepad_radial_hold_confirm", 1) && gamepad.y && !gamepad.y_radial_hold &&
