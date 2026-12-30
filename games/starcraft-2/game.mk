@@ -345,4 +345,6 @@ $(RENDERER_SC2_LIB): renderer/r_game.h
 
 $(GAME_SC2_TEST_LIB): $(RENDERER_SC2_LIB)
 
+# Galaxy runs the SC2 host and catalog readers against the shared JASS runtime.
+$(eval $(call test_schema,test-galaxy,$(SHARED_LIB) $(JASS_LIB),$(SC2_TEST_CFLAGS) -I$(WC3_DIR) -I$(WC3_DIR)/game -I$(WC3_DIR)/game/api -DBZ_TESTS,$(BIN_DIR)/test_galaxy$(EXE_EXT),tests/test_runner.c tests/test_galaxy.c $(SC2_DIR)/game/galaxy/galaxy_host.c $(SC2_DIR)/game/galaxy/galaxy_ui_state.c $(SC2_DIR)/game/galaxy/galaxy_techtree_state.c $(SC2_DIR)/common/sc2_map.c common/mpq.c,-lshared -ljass -lm -lz,))
 $(BIN_DIR)/test_galaxy$(EXE_EXT): $(SC2_GAME_HEADERS) $(SC2_COMMON_HEADERS) $(wildcard tests/test_galaxy_*.h)

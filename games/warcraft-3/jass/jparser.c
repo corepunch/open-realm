@@ -132,7 +132,8 @@ void JASS_FreeTokens(token_t *tokens) {
         JASS_FreeTokens(tokens->body);
         JASS_FreeTokens(tokens->args);
         JASS_FreeTokens(tokens->condition);
-        JASS_FreeTokens(tokens->elseblock);
+        if (tokens->type == TT_IF) JASS_FreeTokens(tokens->elseblock);
+        else JASS_FreeTokens(tokens->selector);
         JASS_FreeTokens(tokens->index);
         free(tokens->primary);
         free(tokens->secondary);
@@ -244,6 +245,18 @@ static void parse_array_indices(wordExtractor_t *p, token_t *token) {
     }
 }
 
+static token_t *parse_member_selectors(wordExtractor_t *p) {
+    token_t *first = NULL, **next = &first;
+    while (eat_token(p, ".")) {
+        token_t *field = alloc_token(TT_MEMBER);
+        field->primary = read_identifier(p);
+        if (!field->primary) { JASS_FreeTokens(field); break; }
+        if (!strcmp(peek_token(p), "[")) parse_array_indices(p, field);
+        *next = field; next = &field->next;
+    }
+    return first;
+}
+
 wordExtractor_t(read_single_identifier) {
     cstring_t tok = peek_token(p);
     token_t *left = NULL;
@@ -283,6 +296,7 @@ wordExtractor_t(read_single_identifier) {
             }
         }
         if (!strcmp(peek_token(p), "[")) { left->type = TT_ARRAYACCESS; parse_array_indices(p, left); }
+        left->selector = parse_member_selectors(p);
     } else {
         return NULL;
     }
@@ -398,6 +412,17 @@ wordExtractor_t(statement_local) {
         token->init = parse_logical_expression(p);
     }
     return token;
+}
+
+/* Galaxy array bounds are parsed as expressions even though sparse runtime
+ * arrays do not use the declared size to allocate storage. */
+static token_t *galaxy_parse_array_dimension(wordExtractor_t *p) {
+    return parse_logical_expression(p); /* caller consumed '['; this consumes ']' */
+}
+static uint8_t galaxy_skip_array_dimensions(wordExtractor_t *p) {
+    uint8_t count = 0;
+    while (eat_token(p, "[")) { JASS_FreeTokens(galaxy_parse_array_dimension(p)); if (count < UINT8_MAX) count++; }
+    return count;
 }
 
 wordExtractor_t(statement_if) {
@@ -684,11 +709,8 @@ wordExtractor_t(galaxy_parse_local) {
     token->primary   = strdup(galaxy_normalize_type(parse_token(p)));
     if (eat_token(p, "[")) {
         token->flags |= TF_ARRAY;
-        token->index  = alloc_token(TT_INTEGER);
-        token->index->primary = strdup(parse_token(p));  /* first dimension size */
-        eat_token(p, "]");
-        /* Skip additional dimensions (2D, 3D, …) — flattened in JASS VM. */
-        while (eat_token(p, "[")) { parse_token(p); eat_token(p, "]"); }
+        token->index = galaxy_parse_array_dimension(p);
+        token->array_dims = 1 + galaxy_skip_array_dimensions(p);
     }
     token->secondary = read_identifier(p);
     if (eat_token(p, "=")) {
@@ -725,6 +747,7 @@ static token_t *galaxy_parse_expression_stmt(wordExtractor_t *p) {
     /* Preserve every array index before the assignment operator. */
     token_t indices = { 0 };
     parse_array_indices(p, &indices);
+    token_t *selector = parse_member_selectors(p);
 
     token_t *result = NULL;
     cstring_t compound = NULL;
@@ -733,12 +756,14 @@ static token_t *galaxy_parse_expression_stmt(wordExtractor_t *p) {
         token->secondary = name;   /* transfer ownership */
         token->index     = indices.index;
         token->body      = indices.body;
+        token->selector  = selector;
         token->init      = parse_logical_expression(p);
         /* The VM resolves the destination once before applying the operator. */
         token->primary = compound ? strdup(compound) : NULL;
         eat_token(p, ";");
         result = token;
     } else if (eat_token(p, "(")) {
+        JASS_FreeTokens(indices.index); JASS_FreeTokens(indices.body); JASS_FreeTokens(selector);
         token_t *token  = alloc_token(TT_CALL);
         token->primary = name;   /* transfer ownership */
         if (!eat_token(p, ")")) {
@@ -747,6 +772,7 @@ static token_t *galaxy_parse_expression_stmt(wordExtractor_t *p) {
         eat_token(p, ";");
         result = token;
     } else {
+        JASS_FreeTokens(indices.index); JASS_FreeTokens(indices.body); JASS_FreeTokens(selector);
         eat_token(p, ";");
         token_t *token  = alloc_token(TT_IDENTIFIER);
         token->primary = name;   /* transfer ownership */
@@ -852,10 +878,11 @@ wordExtractor_t(galaxy_parse_global) {
     token->primary = strdup(galaxy_normalize_type(parse_token(p)));
     if (eat_token(p, "[")) {
         token->flags |= TF_ARRAY;
-        token->index  = alloc_token(TT_INTEGER);
-        token->index->primary = strdup(parse_token(p));
-        eat_token(p, "]");
-        while (eat_token(p, "[")) { parse_token(p); eat_token(p, "]"); }  /* N-D: skip extra */
+        /* Galaxy array bounds are ordinary constant expressions, for example
+         * unit[c_unitCount + 1] name. Consume the full expression so the
+         * following identifier remains the declared global name. */
+        token->index = galaxy_parse_array_dimension(p);
+        token->array_dims = 1 + galaxy_skip_array_dimensions(p);
     }
     token->secondary = read_identifier(p);
     if (!token->secondary) {
@@ -872,6 +899,27 @@ wordExtractor_t(galaxy_parse_global) {
         eat_token(p, ";");
     }
     return token;
+}
+
+wordExtractor_t(galaxy_parse_struct) {
+    token_t *type = alloc_token(TT_TYPEDEF);
+    type->primary = read_identifier(p);
+    if (!type->primary || !eat_token(p, "{")) { JASS_FreeTokens(type); return NULL; }
+    while (*peek_token(p) && strcmp(peek_token(p), "}")) {
+        token_t *field = alloc_token(TT_VARDECL);
+        field->primary = strdup(galaxy_normalize_type(parse_token(p)));
+        if (eat_token(p, "[")) {
+            field->flags |= TF_ARRAY;
+            field->index = galaxy_parse_array_dimension(p);
+            field->array_dims = 1 + galaxy_skip_array_dimensions(p);
+        }
+        field->secondary = read_identifier(p);
+        if (!field->secondary) { JASS_FreeTokens(field); break; }
+        eat_token(p, ";");
+        PUSH_BACK(token_t, field, type->body);
+    }
+    eat_token(p, "}");
+    return type;
 }
 
 /* `native rettype name(args);` */
@@ -904,6 +952,9 @@ token_t *GALAXY_ParseTokens(wordExtractor_t *p) {
             if (!strcmp(tok, "native")) {
                 parse_token(p);
                 token = galaxy_parse_native(p);
+            } else if (!strcmp(tok, "struct")) {
+                parse_token(p);
+                token = galaxy_parse_struct(p);
             } else if (!strcmp(tok, "const")) {
                 token = galaxy_parse_global(p);
             } else if (is_identifier(tok)) {

@@ -14,6 +14,8 @@ static inline float SC2_LerpDegrees(float a, float b, float k) {
 }
 
 #define SC2_MAX_MAP_OBJECTS 4096 // objects; accommodates object-heavy campaign maps such as TRaynor01
+#define SC2_MAX_MAP_REGIONS 4096
+#define SC2_MAX_REGION_SHAPES 16384
 #define SC2_CELL_SIZE          1.0f
 #define SC2_BROAD_HEIGHT_RADIUS  8.0f // world units; half-width of the air/camera terrain filter footprint
 #define SC2_MAX_TERRAIN_TEXTURES 16
@@ -87,6 +89,9 @@ typedef struct {
     float           unit_properties[24]; /* resolved CUnit defaults, parents and map overrides */
     sc2MapCamera_t  camera;
 } sc2MapObject_t;
+
+typedef struct { uint32_t id, first_shape, shape_count; char name[96]; } sc2MapRegion_t;
+typedef struct { float x1, y1, x2, y2; uint8_t kind; bool positive; } sc2MapRegionShape_t; /* kind 1 rect, 2 circle, 3 diamond */
 
 static inline float sc2_unit_world_height(float terrain, float height, bool flying) {
     return terrain + (flying ? height : 0.0f);
@@ -255,6 +260,9 @@ typedef struct {
     float          cell_size;
     uint32_t          num_objects;
     sc2MapObject_t objects[SC2_MAX_MAP_OBJECTS];
+    uint32_t          num_regions, num_region_shapes;
+    sc2MapRegion_t    regions[SC2_MAX_MAP_REGIONS];
+    sc2MapRegionShape_t region_shapes[SC2_MAX_REGION_SHAPES];
     sc2MapTerrain_t t3Terrain;
     sc2MapTextureMasks_t *t3TextureMasks;
     uint32_t          t3TextureMasksSize;
@@ -394,6 +402,29 @@ cstring_t        SC2_MapResolveUnitModel(cstring_t unit_type);
 bool          SC2_MapResolveUnit(cstring_t unit_type, sc2MapObject_t *object);
 bool          SC2_MapUnitTypeAliasMatches(cstring_t unit_type, cstring_t alias);
 bool          SC2_MapUnitTypeExists(cstring_t unit_type);
+sc2MapRegion_t const *SC2_MapRegionById(uint32_t id);
+sc2MapRegion_t const *SC2_MapRegionByName(cstring_t name);
+sc2MapObject_t const *SC2_MapDoodadById(uint32_t id);
+uint32_t SC2_MapCatalogEntryCount(int32_t catalog);
+cstring_t SC2_MapCatalogEntryGet(int32_t catalog,uint32_t index);
+bool SC2_MapCatalogEntryValid(int32_t catalog,cstring_t entry);
+bool SC2_MapCatalogEntryDefault(int32_t catalog,cstring_t entry);
+cstring_t SC2_MapCatalogEntryParent(int32_t catalog,cstring_t entry);
+cstring_t SC2_MapCatalogEntryScope(int32_t catalog,cstring_t entry);
+uint32_t SC2_MapCatalogFieldCount(cstring_t scope);
+cstring_t SC2_MapCatalogFieldGet(cstring_t scope,uint32_t index);
+bool SC2_MapCatalogFieldExists(cstring_t scope,cstring_t field);
+bool SC2_MapCatalogFieldIsArray(cstring_t scope,cstring_t field);
+bool SC2_MapCatalogFieldIsScope(cstring_t scope,cstring_t field);
+cstring_t SC2_MapCatalogFieldType(cstring_t scope,cstring_t field);
+int32_t SC2_MapCatalogFieldTypeCategory(cstring_t scope,cstring_t field);
+uint32_t SC2_MapCatalogFieldValueCount(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);
+cstring_t SC2_MapCatalogFieldValue(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);
+cstring_t SC2_MapCatalogFieldValueDefault(int32_t catalog,cstring_t entry,cstring_t path);
+int32_t SC2_MapCatalogFieldValueAsInt(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);
+bool SC2_MapCatalogFieldValueSet(int32_t catalog,cstring_t entry,cstring_t path,int32_t player,cstring_t value);
+bool SC2_MapCatalogLinkReplace(int32_t player,int32_t catalog,cstring_t old_link,cstring_t new_link);
+cstring_t SC2_MapCatalogLinkReplacement(int32_t player,int32_t catalog,cstring_t link);
 #ifdef BZ_TESTS
 bool          SC2_TestModelDataDefaultSkipsPI(cstring_t xml);
 bool          SC2_TestResolveModelDataPath(cstring_t xml, cstring_t model_id, string_t output, uint32_t output_size);

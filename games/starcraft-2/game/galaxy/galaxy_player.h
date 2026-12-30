@@ -2,7 +2,14 @@
 sc2PlayerState_t sc2_players[32];
 static int sc2_player_index(jass_t *j, int arg) {
     int32_t p = jass_checkinteger(j, arg);
-    if (p < 0 || p >= 32) { jass_rterror(j, "Player index outside [0,31]"); return 0; }
+    if (p < 0 || p >= SC2_GALAXY_HOST_PLAYERS) { jass_rterror(j, "Player index outside [0,31]"); return 0; }
+    return (int)p;
+}
+static int sc2_player_concrete_index(jass_t *j, int arg) {
+    int32_t p=jass_checkinteger(j,arg);
+    int limit=sc2_player_limit(j);
+    if (jass_rterror_pending(j)) return 0;
+    if (p<0 || p>=limit) { jass_rterror(j,"Concrete player index outside declared c_maxPlayers"); return 0; }
     return (int)p;
 }
 static int sc2_checked_index(jass_t *j, int arg, int count) {
@@ -59,8 +66,8 @@ static uint32_t sc2_player_group_result(jass_t *j, sc2GGroup_t const *source) {
 static uint32_t sc2_PlayerGroupEmpty(jass_t *j) { return sc2_player_group_result(j,NULL); }
 static uint32_t sc2_PlayerGroupCopy(jass_t *j) { return sc2_player_group_result(j,sc2_player_group(j)); }
 static uint32_t sc2_PlayerGroupClear(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); if (g) g->count = 0; return 0; }
-static uint32_t sc2_PlayerGroupAdd(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_index(j,2); if (g) sc2_group_append(j,g,p); return 0; }
-static uint32_t sc2_PlayerGroupRemove(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_index(j,2); if (g) sc2_group_remove(g,p); return 0; }
+static uint32_t sc2_PlayerGroupAdd(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_concrete_index(j,2); if (jass_rterror_pending(j)) return 0; if (g) sc2_group_append(j,g,p); return 0; }
+static uint32_t sc2_PlayerGroupRemove(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_concrete_index(j,2); if (jass_rterror_pending(j)) return 0; if (g) sc2_group_remove(g,p); return 0; }
 static uint32_t sc2_PlayerGroupCount(jass_t *j) { sc2GGroup_t *g = sc2_player_group(j); return jass_pushinteger(j,g ? g->count : 0); }
 static uint32_t sc2_PlayerGroupPlayer(jass_t *j) {
     sc2GGroup_t *g = sc2_player_group(j); int32_t n = jass_checkinteger(j,2)-1;
@@ -75,15 +82,19 @@ static uint32_t sc2_PlayerGroupNextPlayer(jass_t *j) {
     return jass_pushinteger(j,next);
 }
 static uint32_t sc2_PlayerGroupHasPlayer(jass_t *j) {
-    sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_index(j,2);
+    sc2GGroup_t *g = sc2_player_group(j); int p = sc2_player_concrete_index(j,2);
+    if (jass_rterror_pending(j)) return jass_pushboolean(j,false);
     if (g) for (int i = 0; i < g->count; i++) if (g->items[i] == p) return jass_pushboolean(j,true);
     return jass_pushboolean(j,false);
 }
 static uint32_t sc2_player_group_select(jass_t *j, int mode) {
+    int limit=sc2_player_limit(j);
+    if (jass_rterror_pending(j)) return jass_pushnullhandle(j,"playergroup");
     int32_t h = sc2_group_new(j,sc2_player_groups,&sc2_player_group_n,NULL);
     int type = mode == 3 ? sc2_checked_index(j,1,3) : 2;
-    int p = mode == 2 ? sc2_player_index(j,1) : mode == 3 ? sc2_player_index(j,2) : -1;
-    for (int i = 0; i < 32; i++) {
+    int p = mode == 2 ? sc2_player_concrete_index(j,1) : mode == 3 ? sc2_player_concrete_index(j,2) : -1;
+    if (jass_rterror_pending(j)) return jass_pushnullhandle(j,"playergroup");
+    for (int i = 0; i < limit; i++) {
         bool ally = p >= 0 && (p == i || (sc2_players[p].alliances[i] & 1));
         if ((mode == 1 && !sc2_players[i].active) || (mode == 2 && p != i)) continue;
         if (mode == 3 && ((type == 0 && !ally) || (type == 1 && ally))) continue;

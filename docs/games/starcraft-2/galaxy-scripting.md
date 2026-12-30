@@ -13,6 +13,8 @@ The SC2 game module owns Galaxy lifecycle through `games/starcraft-2/game/galaxy
 
 Trigger functions use the Galaxy signature `bool function(bool testConds, bool runActions)`. The host compiles a no-argument wrapper before starting a coroutine. Dynamically compiled wrappers belong to the root VM. `TriggerExecute(..., waitDone=true)` pushes that wrapper onto the active coroutine; a child `Wait` therefore preserves the child frame and resumes the parent only after the child returns. Calling the wrapper through the synchronous expression evaluator loses the yielded child frame and advances the parent to the next trigger prematurely.
 
+Trigger wrappers are cached per trigger handle, so same-named callbacks attached to different triggers retain independent evaluation counts. `TriggerEvaluate` runs conditions without actions; `TriggerGetFunction`, `TriggerFind`, and `TriggerGetEvalCount` query the matching trigger record. Active counts include live asynchronous executions, including executions suspended at a wait. `TriggerStop` stops executions for its trigger. `TriggerWaitForTrigger` can wait for an active execution to finish. Queue ownership is scoped to the calling coroutine: nested `TriggerQueueEnter` calls are allowed, competing callers wait in FIFO order, pause blocks acquisition, and clear can discard waiters while retaining, detaching, or stopping only the active owner. Coroutine tags and cleanup keep these controls tied to the host trigger execution as it yields and resumes.
+
 ## Event Callbacks
 
 `TriggerAddEventGeneric` registers a synchronous named callback. Before `TriggerSendEvent(name)`, store payload values in the local DataTable under keys returned by `TriggerEventParamName(name, parameter)`; the receiver reads those same keys from its local table and `EventGenericName()` returns the dispatched name. The callback sees an isolated snapshot for its duration, so nested sends restore the outer event payload and edits made by a receiver do not overwrite the sender's local table.
@@ -29,7 +31,11 @@ Galaxy event callbacks follow the Warcraft III split. `gevent_s` is the registra
 | context region / timer | `region`, `timer` | `EventUnitRegion`, `EventTimer` |
 | context player | `player` | `EventPlayer` |
 
-A null `unitref` matches every unit. Player `-1` is `c_playerAny`. Nested publishes push the response and restore the outer `Event*` values and `TriggerGetCurrent` when the inner callback returns. Disabled triggers do not run. `TriggerGetExecCount` counts fires. Trigger handles use stable IDs in a bounded 1,024-entry table; the resolved TStory01 graph registers 897 triggers (925 call sites), and `TriggerCreate` reports table exhaustion explicitly.
+A null `unitref` matches every unit. Retail declares `c_playerAny` as 16 when `c_maxPlayers` is 16; event filters normalize that sentinel to internal wildcard `-1`. Nested publishes push the response and restore the outer `Event*` values and `TriggerGetCurrent` when the inner callback returns. Disabled triggers do not run. `TriggerGetExecCount` counts fires. Trigger handles use stable IDs in a bounded 1,024-entry table; the resolved TStory01 graph registers 897 triggers (925 call sites), and `TriggerCreate` reports table exhaustion explicitly.
+
+`UnitRefFromVariable` retains a reference to a declared global unit variable, or to an indexed global unit-array element. It resolves the variable's current value when converted by `UnitRefToUnit` and when an event filter is matched, so later assignment changes the referenced unit without recreating the reference. Galaxy global and local array bounds accept full constant expressions such as `unit[c_unitCount + 1]`; the runtime uses sparse arrays and does not allocate from the bound. A null variable reference matches any unit by default. `UnitEventSetNullVariableInvalid(true)` makes null-valued variable references match no unit; an explicit null `unitref` from `UnitRefFromUnit(null)` remains the any-unit wildcard.
+
+Galaxy record declarations are typed runtime records. Member selectors and indexed record fields resolve through the same instance and sparse-array cells for reads, writes, and unit references; out-of-range indices and undeclared members are errors. Record-bearing JASS VM snapshots are rejected until the snapshot format can preserve their typed fields.
 
 Registration and production are separate contracts. Typed dispatch is implemented for the event registrations used by retail startup, including unit owner, behavior, damage/heal, attack, camera, mouse, player-effect, target-mode, command-error, alert, battle-report selection, conversation-state, cutscene, movie, and planet-panel events. Host producers can publish these through `galaxy_emit_event`; only concrete producers listed below are connected. In this scope, `UnitSetOwner` publishes owner changes and `ConversationDataStateSetValue` publishes changed state IDs. Camera/input, combat detail, movie, cutscene, planet-panel, and battle-report events still need their owning engine/UI producers. A registered callback does not imply that such an event will fire.
 
@@ -51,7 +57,7 @@ These producers fill a response and run matching callbacks:
 
 Damage and attacked events publish from the combat path; death and revival publish from unit lifecycle calls. Selection events publish synchronously when Galaxy or player input changes a unit's selection bit, and only on a real transition. Experience, inventory, ability, progress, chat, dialog, purchase, and key/mouse callbacks still only store filters; those event producers remain missing. `InitLibs` stays off for those missing producers. A `Wait` inside an event callback does not keep `Event*` data after the yield: the response stack is not copied into the shared coroutine.
 
-`RegionFromId` still returns null. `TriggerAddEventUnitRegion` and `TriggerAddEventUnitRangePoint` log that gap and return without a script error. Earlier failures in these calls, `ConversationDataStateGetValue`, and writable `UnitSetState` indexes aborted MapInit before trigger registration completed; those startup blockers are resolved, and the current regression reaches `gt_Initialization_Func`. A null `abilcmd` is the any-order filter (`gt_UnitMovementCheck` passes `null` as its third registration). The VM stores that literal as a null handle, so order construction and event registration read it as command 0 instead of requiring an integer. `RegionGetCenter` on that unresolved region returns a null point. Unstored conversation state reads as 0. `UnitSetState` stores every writable `c_unitState*` index (including targetable 18 and tooltipable 20); read-only indexes still raise a script error. `TimerPause` on a null timer returns without a script error. `InitLibs` never creates `libNtve_gv__GameTimer`, and cinematic mode pauses that slot. Event dispatch calls the trigger with `testConds=true`, so `gt_IntroCargoUnload` can reject cargo that is not in `gv_introUnitCargoStart`.
+`RegionFromId` resolves map-authored region shapes; `TriggerAddEventUnitRegion` and `TriggerAddEventUnitRangePoint` continue to ignore null region/point filters without a script error. Earlier failures in these calls, `ConversationDataStateGetValue`, and writable `UnitSetState` indexes aborted MapInit before trigger registration completed; those startup blockers are resolved, and the current regression reaches `gt_Initialization_Func`. A null `abilcmd` is the any-order filter (`gt_UnitMovementCheck` passes `null` as its third registration). The VM stores that literal as a null handle, so order construction and event registration read it as command 0 instead of requiring an integer. `RegionGetCenter` on a null region returns a null point. Unstored conversation state reads as 0. `UnitSetState` stores every writable `c_unitState*` index (including targetable 18 and tooltipable 20); read-only indexes still raise a script error. `TimerPause` on a null timer returns without a script error. `InitLibs` never creates `libNtve_gv__GameTimer`, and cinematic mode pauses that slot. Event dispatch calls the trigger with `testConds=true`, so `gt_IntroCargoUnload` can reject cargo that is not in `gv_introUnitCargoStart`.
 
 Console chrome is not a Galaxy animation. `SC2_HUD_BuildFrameForWrite` names the `Birth` sequence and `R_SetEntityAnimFrame` samples its last frame. Resource icons and the minimap are separate layout frames. `UISetFrameVisible` is still a no-op, so the map script does not hide those models.
 
@@ -120,6 +126,14 @@ This index removed the confirmed TRaynor01 startup bottleneck: an instrumented 2
 	sampled values followed the depression down to `-0.08`, so do not substitute it for the broad-height query.
 
 ## Diagnostic Workflow
+
+Run the check against a staged retail map with `+test 'sc2_retail_mapinit.*'`; it fires MapInit only if startup has not already done so:
+
+```sh
+build/bin/opensc2-tests -data "$SC2_STARTUP_DATA" \
+  +set sc2_catalog_profile "$SC2_STARTUP_PROFILE" +dedicated 1 \
+  +map "$SC2_STARTUP_MAP" +com_frame_limit 1 +test 'sc2_retail_mapinit.*'
+```
 
 Run the isolated VM/native suite:
 
@@ -379,3 +393,16 @@ representation. Repeated `(ability, command index)` requests share immutable
 identities, preventing library command tables from exhausting the handle pool.
 Regression coverage includes storing a command in a script variable before using
 it, nullable any-order filters, and 2,000 repeated identity requests.
+### Map-authored regions and doodads
+
+Galaxy `RegionFromId` and `RegionFromName` resolve map-owned rectangle, circle, and diamond shapes, including negative shapes. `RegionEntireMap` and `RegionPlayableMap` use map bounds unless `RegionPlayableMapSet` selects another region. `RegionRandomPoint` returns a sampled point inside the region or `(0,0)` when a bounded search cannot find one. Repeated authored region lookups return the same handle for the current map lifetime.
+
+`DoodadFromId` returns a stable map-owned handle for an authored doodad placement ID; absent IDs return null. An opt-in retail fixture checks `TZeratul02` with `SC2_RETAIL_TZERATUL02_MAP` and the `sc2_map.optional_tzeratul02_region_and_doodad_id_fixture` test filter.
+
+### Catalog queries and UserData
+
+Catalog query data is owned by the active map and loaded lazily by catalog kind. Galaxy entry, scope, field, reference, and value callbacks resolve against the active catalog profile and map layer; inherited entries keep parent values, and player overrides stay scoped to the requested player. `CatalogLinkReplace` stores a per-player, per-catalog ID mapping for lookup paths that apply it. `CatalogReference*` parses `Catalog,Entry,FieldPath` references and uses the same value access and modify behavior as `CatalogFieldValue*`.
+
+Profiles are selected with `sc2_catalog_profile`: `liberty` is the default, with `swarm`, `void`, `swarmstory`, `voidstory`, and `novastory` available for their matching campaign/mod layers. `novastory` includes the Swarm and Void campaign parents, VoidStory and NovaStoryAssets, and the MissionPacks CampaignCommon and NovaCampaign roots. Named profiles reject unavailable roots. Catalog kinds are loaded on demand, so a query does not retain every XML document or eagerly build unrelated catalog records.
+
+An unknown entry, field path, selector, or out-of-range value index yields the native's empty/zero result; it is not treated as an authored numeric zero. A valid declared UserData field with an omitted sparse value returns the declared type's zero value, including an empty User reference. Empty optional references return an empty component; malformed nonempty `Type;Instance` references and invalid UserData fields/types/indices retain runtime errors. Inherited string values substitute every `##id##` with the requested entry ID. The test target covers nested sparse ability costs, inheritance and overrides, typed UserData defaults/references, ID substitution, link replacement isolation, and class ID globals. Run it with `make -j2 BIN_DIR=build/w744-cat/bin LIB_DIR=build/w744-cat/lib TESTS_DIR=build/w744-cat/tests SHARE_INSTALL=build/w744-cat/share test-galaxy`.

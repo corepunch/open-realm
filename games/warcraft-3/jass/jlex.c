@@ -45,7 +45,8 @@ cstring_t parse_token(wordExtractor_t *p) {
         word[stringLength] = '\0';
         p->buffer = closingQuote + 1;
         return word;
-    } else if (*p->buffer && strchr(p->delimiters, *p->buffer)) {
+    } else if (*p->buffer && strchr(p->delimiters, *p->buffer) &&
+               !(*p->buffer == '.' && isdigit((unsigned char)p->buffer[1]))) {
         word[0] = *(p->buffer++);
         word[1] = '\0';
         if ((*p->buffer == '=' && strchr("=<>!", word[0])) ||

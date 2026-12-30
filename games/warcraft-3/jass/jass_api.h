@@ -114,8 +114,12 @@ cstring_t jass_missingname(jass_t *j, uint32_t index);
 int32_t   jass_checkinteger(jass_t *j, int index);
 float  jass_checknumber(jass_t *j, int index);
 bool   jass_checkboolean(jass_t *j, int index);
+void jass_pop(jass_t *j, uint32_t count);
 cstring_t jass_checkstring(jass_t *j, int index);
 handle_t jass_checkhandle(jass_t *j, int index, cstring_t type);
+bool jass_globalinteger(jass_t *j, cstring_t name, int32_t *value);
+handle_t jass_globalref(jass_t *j, cstring_t name, cstring_t type);
+handle_t jass_globalhandlefromref(jass_t *j, handle_t reference, cstring_t type);
 /* Mark a VM-owned, correctly typed handle unusable across all aliases. */
 /* Hashtable entries borrow host-managed handles, but must participate in
  * the VM reference count for owned handles such as temporary locations. */
@@ -134,7 +138,15 @@ uint32_t  jass_pushstringlen(jass_t *j, cstring_t value, uint32_t len);
 uint32_t  jass_pushlighthandle(jass_t *j, handle_t value, cstring_t type);
 jasscoroutine_t *jass_startcoroutinebyname(jass_t *j, cstring_t name);
 jasscoroutine_t *jass_startcoroutinebynameforplayer(jass_t *j, cstring_t name, struct playerState_s *player);
+void jass_coroutinetag(jasscoroutine_t *co, uint32_t tag);
+uint32_t jass_countcoroutinetag(jass_t *j, uint32_t tag);
+void jass_stopcoroutinetag(jass_t *j, uint32_t tag);
+handle_t jass_threadidentity(jass_t *j);
+bool jass_threadactive(jass_t *j, handle_t thread);
+void jass_stopthread(jass_t *j, handle_t thread);
+bool jass_isrunning(jass_t *j);
 bool   jass_callcoroutinebyname(jass_t *j, cstring_t name);
+bool   jass_callcoroutinebynamewithtag(jass_t *j, cstring_t name, uint32_t tag);
 void   jass_sleep(jass_t *j, uint32_t msec);
 void   jass_waituntil(jass_t *j, bool (*predicate)(jass_t *, void *), void *data, void (*destroy)(void *));
 void   jass_settimercontext(handle_t timer);

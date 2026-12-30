@@ -1,6 +1,30 @@
 /* Optional real retail campaign startup and MapInit coverage. */
 #include "shared/test.h"
 
+TEST(sc2_map, optional_tzeratul02_region_and_doodad_id_fixture) {
+    cstring_t path = getenv("SC2_RETAIL_TZERATUL02_MAP");
+    if (!path || !*path) return;
+    T_ASSERT(SC2_MapLoad(path));
+    sc2MapRegion_t const *region = SC2_MapRegionById(83);
+    sc2MapObject_t const *doodad = SC2_MapDoodadById(83);
+    T_NOT_NULL(region);
+    T_NOT_NULL(doodad);
+    if (doodad) T_STREQ(doodad->name, "TerrainObjectZhakulLibraryLargeDoodad");
+    sc2Map_t const *map = SC2_MapCurrent();
+    uint32_t circles=0, rects=0, diamonds=0, negatives=0;
+    for (uint32_t i=0;i<map->num_region_shapes;i++) {
+        circles += map->region_shapes[i].kind == 2;
+        rects += map->region_shapes[i].kind == 1;
+        diamonds += map->region_shapes[i].kind == 3;
+        negatives += !map->region_shapes[i].positive;
+    }
+    T_ASSERT(map->num_regions == 92 && circles == 310 && rects == 2 && diamonds == 0 && negatives == 0);
+    SC2_InitGalaxyHost();
+    T_ASSERT(sc2_galaxy_doodad_from_id && sc2_galaxy_doodad_from_id(83) == doodad);
+    T_NULL(sc2_galaxy_doodad_from_id ? sc2_galaxy_doodad_from_id(99999) : NULL);
+    SC2_MapShutdown();
+}
+
 static uint32_t sc2_userdata_test_fail(jass_t *vm) {
     jass_rterror(vm, jass_checkstring(vm, 1));
     return 0;

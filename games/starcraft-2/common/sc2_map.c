@@ -34,6 +34,7 @@
 #define SC2_DIRECTIONAL_LIGHT_XML_FIELD(name, field, type) { name, offsetof(sc2DirectionalLight_t, field), type, 0 }
 
 #include "sc2_userdata.h"
+#include "sc2_catalog_query_build.h"
 
 typedef struct {
     handle_t archive;
@@ -293,6 +294,10 @@ typedef struct {
     sc2Conversation_t *conv;
     sc2ConversationGroup_t *conv_groups;
     sc2UserDataCatalog_t userdata;
+    sc2CatalogQueryStore_t *catalog_queries[109]; /* allocated per queried catalog kind */
+    sc2CatalogLinkReplacement_t *catalog_replacements;
+    uint32_t catalog_replacements_count,catalog_replacements_capacity;
+    char catalog_query_map_path[MAX_PATHLEN];
     uint32_t models_count;
     uint32_t actors_count;
     uint32_t units_count;
@@ -384,14 +389,26 @@ static cstring_t const sc2_void_catalog_roots[] = {
 static cstring_t const sc2_swarmstory_catalog_roots[] = {
     "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
     "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Mods/Swarm.SC2Mod/Base.SC2Data",
-    "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Campaigns/SwarmStory.SC2Campaign/Base.SC2Data", NULL,
+    "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Campaigns/Swarm.SC2Campaign/Base.SC2Data",
+    "Campaigns/SwarmStory.SC2Campaign/Base.SC2Data", NULL,
 };
 static cstring_t const sc2_voidstory_catalog_roots[] = {
     "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
     "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Mods/Swarm.SC2Mod/Base.SC2Data",
     "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Mods/Void.SC2Mod/Base.SC2Data",
     "Mods/VoidMulti.SC2Mod/Base.SC2Data", "Mods/BalanceMulti.SC2Mod/Base.SC2Data",
+    "Campaigns/Swarm.SC2Campaign/Base.SC2Data", "Campaigns/Void.SC2Campaign/Base.SC2Data",
     "Campaigns/VoidStory.SC2Campaign/Base.SC2Data", NULL,
+};
+static cstring_t const sc2_novastory_catalog_roots[] = {
+    "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
+    "Mods/LibertyMulti.SC2Mod/Base.SC2Data", "Mods/Swarm.SC2Mod/Base.SC2Data",
+    "Mods/SwarmMulti.SC2Mod/Base.SC2Data", "Mods/Void.SC2Mod/Base.SC2Data",
+    "Mods/VoidMulti.SC2Mod/Base.SC2Data", "Mods/BalanceMulti.SC2Mod/Base.SC2Data",
+    "Campaigns/Swarm.SC2Campaign/Base.SC2Data", "Campaigns/Void.SC2Campaign/Base.SC2Data",
+    "Campaigns/VoidStory.SC2Campaign/Base.SC2Data", "Mods/NovaStoryAssets.SC2Mod/Base.SC2Data",
+    "Mods/MissionPacks/CampaignCommon.SC2Mod/Base.SC2Data",
+    "Mods/MissionPacks/NovaCampaign.SC2Mod/Base.SC2Data", NULL,
 };
 static cstring_t const sc2_catalog_source_names[] = {
     "Mods/Core.SC2Mod/Base.SC2Data", "Mods/Liberty.SC2Mod/Base.SC2Data",
@@ -401,28 +418,33 @@ static cstring_t const sc2_catalog_source_names[] = {
     "Mods/Void.SC2Mod/Base.SC2Data", "Mods/VoidMulti.SC2Mod/Base.SC2Data",
     "Mods/BalanceMulti.SC2Mod/Base.SC2Data", "Campaigns/VoidStory.SC2Campaign/Base.SC2Data",
     "Map", "Unknown",
+    "Campaigns/Swarm.SC2Campaign/Base.SC2Data", "Campaigns/Void.SC2Campaign/Base.SC2Data",
+    "Mods/NovaStoryAssets.SC2Mod/Base.SC2Data", "Mods/MissionPacks/CampaignCommon.SC2Mod/Base.SC2Data",
+    "Mods/MissionPacks/NovaCampaign.SC2Mod/Base.SC2Data",
 };
 enum { SC2_SOURCE_ROOT_MAP=12, SC2_SOURCE_ROOT_UNKNOWN=13 };
 static xmlDoc *sc2_read_catalog_xml(cstring_t root,cstring_t filename);
 static cstring_t const *sc2_active_catalog_roots=sc2_liberty_catalog_roots;
 static char sc2_active_catalog_profile[16]="liberty";
 static bool sc2_active_catalog_roots_available;
+static bool sc2_catalog_root_available(cstring_t root) {
+    static cstring_t const probes[]={"GameData.xml","GameData\\GameData.xml","GameData\\WeaponData.xml",
+        "GameData\\AbilData.xml","GameData\\ObjectiveData.xml","GameData\\UnitData.xml",NULL};
+    for (uint32_t i=0;probes[i];++i) { xmlDoc *doc=sc2_read_catalog_xml(root,probes[i]); if (doc) { xmlFreeDoc(doc); return true; } }
+    return false;
+}
 static bool sc2_select_catalog_profile(void) {
     cstring_t requested=sc2_host.cvar_string ? sc2_host.cvar_string("sc2_catalog_profile","liberty") : "liberty";
     if (!requested || !*requested) requested="liberty";
-    if (strcmp(requested,"liberty") && strcmp(requested,"swarm") && strcmp(requested,"void") && strcmp(requested,"swarmstory") && strcmp(requested,"voidstory")) {
+    if (strcmp(requested,"liberty") && strcmp(requested,"swarm") && strcmp(requested,"void") && strcmp(requested,"swarmstory") && strcmp(requested,"voidstory") && strcmp(requested,"novastory")) {
         fprintf(stderr,"SC2 catalog profile '%s' unknown; map load rejected\n",requested);
         return false;
     }
-    cstring_t const *candidate=!strcmp(requested,"swarmstory") ? sc2_swarmstory_catalog_roots : !strcmp(requested,"voidstory") ? sc2_voidstory_catalog_roots : !strcmp(requested,"swarm") ? sc2_swarm_catalog_roots : !strcmp(requested,"void") ? sc2_void_catalog_roots : sc2_liberty_catalog_roots;
-    uint32_t first_extra=(!strcmp(requested,"swarm")||!strcmp(requested,"void")||!strcmp(requested,"swarmstory")||!strcmp(requested,"voidstory")) ? 3 : UINT32_MAX;
-    xmlDoc *core_probe=sc2_read_catalog_xml(candidate[0],"GameData\\WeaponData.xml");
-    sc2_active_catalog_roots_available=core_probe!=NULL;
-    xmlFreeDoc(core_probe);
+    cstring_t const *candidate=!strcmp(requested,"swarmstory") ? sc2_swarmstory_catalog_roots : !strcmp(requested,"novastory") ? sc2_novastory_catalog_roots : !strcmp(requested,"voidstory") ? sc2_voidstory_catalog_roots : !strcmp(requested,"swarm") ? sc2_swarm_catalog_roots : !strcmp(requested,"void") ? sc2_void_catalog_roots : sc2_liberty_catalog_roots;
+    uint32_t first_extra=(!strcmp(requested,"swarm")||!strcmp(requested,"void")||!strcmp(requested,"swarmstory")||!strcmp(requested,"voidstory")||!strcmp(requested,"novastory")) ? 3 : UINT32_MAX;
+    sc2_active_catalog_roots_available=sc2_catalog_root_available(candidate[0]);
     if (first_extra!=UINT32_MAX) for (uint32_t i=first_extra;candidate[i];i++) {
-        xmlDoc *doc=sc2_read_catalog_xml(candidate[i],"GameData\\WeaponData.xml");
-        if (!doc) { fprintf(stderr,"SC2 catalog profile '%s': missing data root '%s'\n",requested,candidate[i]); return false; }
-        xmlFreeDoc(doc);
+        if (!sc2_catalog_root_available(candidate[i])) { fprintf(stderr,"SC2 catalog profile '%s': missing data root '%s'\n",requested,candidate[i]); return false; }
     }
     snprintf(sc2_active_catalog_profile,sizeof(sc2_active_catalog_profile),"%s",requested);
     sc2_active_catalog_roots=candidate;
@@ -521,6 +543,7 @@ static void sc2_free_catalog(sc2Catalog_t *catalog) {
         catalog->card_views=next;
     }
     free(catalog->resource_behaviors);
+    free(catalog->catalog_replacements);
     free(catalog->combat_effects);
     free(catalog->harvest_abilities);
     free(catalog->requirements);
@@ -541,6 +564,7 @@ static void sc2_free_catalog(sc2Catalog_t *catalog) {
     free(catalog->tech_actions);
     free(catalog->tech_outputs);
     free(catalog->action_requirements);
+    for (uint32_t i=0;i<SC2_ARRAY_LEN(catalog->catalog_queries);++i) if (catalog->catalog_queries[i]) { sc2_cq_store_destroy(catalog->catalog_queries[i]); free(catalog->catalog_queries[i]); }
     sc2_userdata_free(&catalog->userdata);
     while (catalog->conv) {
         sc2Conversation_t *next = catalog->conv->next;
@@ -837,6 +861,13 @@ static bool sc2_catalog_include_path(cstring_t in, string_t out, uint32_t out_si
 
 static xmlDoc *sc2_read_layer_catalog_xml(sc2MapSource_t *source, cstring_t root_name, cstring_t filename) {
     return source ? sc2_read_map_catalog_xml(source, filename) : sc2_read_catalog_xml(root_name, filename);
+}
+
+typedef struct { sc2MapSource_t *map_source; } sc2CatalogQueryReadContext_t;
+static xmlDoc *sc2_catalog_query_read_doc(void *context,cstring_t root,cstring_t path) {
+    sc2CatalogQueryReadContext_t *read=(sc2CatalogQueryReadContext_t *)context;
+    bool map_root=root && !strcmp(root,"Map");
+    return sc2_read_layer_catalog_xml(map_root && read ? read->map_source : NULL,map_root ? NULL : root,path);
 }
 
 static bool sc2_xml_attr(xmlNode *node, cstring_t attr_name, string_t buffer, uint32_t size) {
@@ -1588,6 +1619,52 @@ static void sc2_parse_objects(sc2MapSource_t *source) {
     if (!doc) doc = sc2_read_xml(source, "Objects.xml");
     if (!doc) return;
     sc2_parse_object_node(xmlDocGetRootElement(doc));
+    xmlFreeDoc(doc);
+}
+
+static bool sc2_region_values(cstring_t text,float *out,uint32_t count) {
+    if(!text||!out||!count)return false;
+    for(uint32_t i=0;i<count;i++) { char *end; out[i]=strtof(text,&end); if(end==text||!isfinite(out[i]))return false; while(isspace((unsigned char)*end))end++; if(i+1<count){if(*end!=',')return false;text=end+1;}else {while(isspace((unsigned char)*end))end++;return *end=='\0';} }
+    return false;
+}
+static void sc2_parse_regions(sc2MapSource_t *source) {
+    xmlDoc *doc = sc2_read_xml(source, "Regions");
+    if (!doc) doc = sc2_read_xml(source, "Regions.xml");
+    if (!doc) return;
+    for (xmlNode *n = xmlDocGetRootElement(doc)->children; n; n = n->next) {
+        char id[32], name[96];
+        if (n->type != XML_ELEMENT_NODE || !sc2_streqi((char const *)n->name,"region") ||
+            !sc2_xml_attr(n,"id",id,sizeof(id))) continue;
+        if (sc2_map.num_regions == SC2_MAX_MAP_REGIONS) { fprintf(stderr,"SC2 map: region capacity exhausted\n"); break; }
+        sc2MapRegion_t *r=&sc2_map.regions[sc2_map.num_regions++];
+        r->id=(uint32_t)strtoul(id,NULL,10); r->first_shape=sc2_map.num_region_shapes;
+        for (xmlNode *c=n->children;c;c=c->next) {
+            if (c->type != XML_ELEMENT_NODE) continue;
+            if (sc2_streqi((char const *)c->name,"name") && sc2_xml_attr(c,"value",name,sizeof(name))) snprintf(r->name,sizeof(r->name),"%s",name);
+            if (!sc2_streqi((char const *)c->name,"shape")) continue;
+            char type[24]="rect"; sc2_xml_attr(c,"type",type,sizeof(type));
+            bool positive=true;
+            for(xmlNode *m=c->children;m;m=m->next) if(m->type==XML_ELEMENT_NODE&&sc2_streqi((char const *)m->name,"negative")) positive=false;
+            float cx=0,cy=0,a=0,b=0; bool center=false,have_a=false,have_b=false,quad=false;
+            for (xmlNode *v=c->children;v;v=v->next) {
+                char value[128];
+                if(v->type!=XML_ELEMENT_NODE||!sc2_xml_attr(v,"value",value,sizeof(value))) continue;
+                float vals[4];
+                if(sc2_streqi((char const *)v->name,"center")&&sc2_region_values(value,vals,2)){cx=vals[0];cy=vals[1];center=true;}
+                else if(sc2_streqi((char const *)v->name,"width")&&sc2_region_values(value,vals,1)){a=vals[0];have_a=true;}
+                else if(sc2_streqi((char const *)v->name,"height")&&sc2_region_values(value,vals,1)){b=vals[0];have_b=true;}
+                else if(sc2_streqi((char const *)v->name,"radius")&&sc2_region_values(value,vals,1)){a=vals[0];have_a=true;}
+                else if(sc2_streqi((char const *)v->name,"quad")&&sc2_region_values(value,vals,4)){cx=vals[0];cy=vals[1];a=vals[2];b=vals[3];quad=true;}
+            }
+            if (sc2_map.num_region_shapes == SC2_MAX_REGION_SHAPES) { fprintf(stderr,"SC2 map: shape capacity exhausted at region id=%u\n",r->id); continue; }
+            sc2MapRegionShape_t *s=&sc2_map.region_shapes[sc2_map.num_region_shapes]; memset(s,0,sizeof(*s)); s->positive=positive;
+            if(sc2_streqi(type,"circle")&&center&&have_a&&a>=0) { s->kind=2;s->x1=cx;s->y1=cy;s->x2=a; }
+            else if(sc2_streqi(type,"diamond")&&center&&have_a&&have_b&&a>0&&b>0) { s->kind=3;s->x1=cx;s->y1=cy;s->x2=a*0.5f;s->y2=b*0.5f; }
+            else if(sc2_streqi(type,"rect")&&quad) { s->kind=1;s->x1=MIN(cx,a);s->y1=MIN(cy,b);s->x2=MAX(cx,a);s->y2=MAX(cy,b); }
+            else { fprintf(stderr,"SC2 map: malformed region shape id=%u type=%s\n",r->id,type);continue; }
+            sc2_map.num_region_shapes++; r->shape_count++;
+        }
+    }
     xmlFreeDoc(doc);
 }
 
@@ -3226,13 +3303,9 @@ static void sc2_parse_catalog_layer(sc2Catalog_t *catalog,
                                     cstring_t root_name) {
     uint8_t root_index=root_name ? SC2_SOURCE_ROOT_UNKNOWN : SC2_SOURCE_ROOT_MAP;
     if (root_name && *root_name) {
-        FOR_LOOP(i,SC2_SOURCE_ROOT_MAP) if (!strcmp(sc2_catalog_source_names[i],root_name)) { root_index=(uint8_t)i; break; }
+        FOR_LOOP(i,SC2_ARRAY_LEN(sc2_catalog_source_names)) if (i!=SC2_SOURCE_ROOT_MAP && !strcmp(sc2_catalog_source_names[i],root_name)) { root_index=(uint8_t)i; break; }
     }
     catalog->current_source_root_index=root_index;
-    xmlDoc *userdata=sc2_read_layer_catalog_xml(source,root_name,"GameData\\UserData.xml");
-    if (!sc2_parse_userdata_doc(&catalog->userdata, userdata))
-        fprintf(stderr, "SC2 UserData: one or more catalog fields could not be loaded\n");
-    if(userdata) xmlFreeDoc(userdata);
     xmlDoc *manifest = sc2_read_layer_catalog_xml(source, root_name, "GameData.xml");
 
     if (manifest) {
@@ -4527,6 +4600,136 @@ cstring_t SC2_MapCatalogRoot(uint32_t index) {
     for (uint32_t i=0;roots[i];i++) if (i==index) return roots[i];
     return NULL;
 }
+
+static cstring_t sc2_catalog_query_prefix(int32_t catalog) {
+    switch (catalog) {
+        case 0: return "Abil"; case 3: return "Actor"; case 14: return "Behavior";
+        case 17: return "Button"; case 32: return "Effect"; case 36: return "Footprint";
+        case 20: return "Character"; case 45: return "Item"; case 51: return "Location";
+        case 53: return "Map"; case 54: return "Model";
+        case 56: return "Mover"; case 57: return "Objective"; case 65: return "Requirement";
+        case 66: return "RequirementNode"; case 74: return "Sound"; case 91: return "Tile";
+        case 94: return "Unit"; case 95: return "Upgrade"; case 97: return "Validator";
+        case 103: return "Weapon"; default: return NULL;
+    }
+}
+static cstring_t const sc2_catalog_query_fallback_files[]={
+    "GameData\\GameData.xml","GameData\\AbilData.xml","GameData\\HeroAbilData.xml",
+    "GameData\\ActorData.xml","GameData\\BehaviorData.xml","GameData\\ButtonData.xml",
+    "GameData\\EffectData.xml","GameData\\FootprintData.xml","GameData\\ItemData.xml",
+    "GameData\\CharacterData.xml","GameData\\LocationData.xml","GameData\\MapData.xml","GameData\\ModelData.xml","GameData\\MoverData.xml",
+    "GameData\\ObjectiveData.xml","GameData\\RequirementData.xml","GameData\\RequirementNodeData.xml",
+    "GameData\\SoundData.xml","GameData\\TileData.xml","GameData\\UnitData.xml",
+    "GameData\\UpgradeData.xml","GameData\\ValidatorData.xml","GameData\\WeaponData.xml",NULL
+};
+static sc2CatalogQueryStore_t *sc2_catalog_query_store(int32_t catalog) {
+    if (!sc2_persistent_catalog || catalog<0 || catalog>=109 || !sc2_catalog_query_prefix(catalog)) return NULL;
+    sc2CatalogQueryStore_t *store=sc2_persistent_catalog->catalog_queries[catalog];
+    if (store) return store;
+    store=(sc2CatalogQueryStore_t *)calloc(1,sizeof(*store));
+    if (!store || !sc2_cq_store_init(store)) { free(store); return NULL; }
+    sc2MapSource_t map_source;
+    bool source_opened=sc2_source_open(&map_source,sc2_persistent_catalog->catalog_query_map_path);
+    sc2CatalogQueryReadContext_t context={source_opened ? &map_source : NULL};
+    cstring_t loose_root[]={"",NULL}; cstring_t map_root[]={"Map",NULL};
+    cstring_t const *roots=sc2_active_catalog_roots_available ? sc2_catalog_roots() : loose_root;
+    bool ok=source_opened && sc2_catalog_query_load_kind(store,catalog,sc2_catalog_query_prefix(catalog),roots,
+                                         sc2_catalog_query_fallback_files,&context,sc2_catalog_query_read_doc);
+    if (ok) ok=sc2_catalog_query_load_kind(store,catalog,sc2_catalog_query_prefix(catalog),map_root,
+                                            sc2_catalog_query_fallback_files,&context,sc2_catalog_query_read_doc);
+    if (source_opened) sc2_source_close(&map_source);
+    if (!ok) { fprintf(stderr,"SC2 catalog query: failed to load catalog %d\n",catalog); sc2_cq_store_destroy(store); free(store); return NULL; }
+    sc2_persistent_catalog->catalog_queries[catalog]=store;
+    return store;
+}
+uint32_t SC2_MapCatalogEntryCount(int32_t catalog) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_entry_count(&s->query,catalog) : 0;
+}
+cstring_t SC2_MapCatalogEntryGet(int32_t catalog,uint32_t index) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_entry_get(&s->query,catalog,index) : "";
+}
+bool SC2_MapCatalogEntryValid(int32_t catalog,cstring_t entry) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s && sc2_catalog_query_entry_valid(&s->query,catalog,entry);
+}
+bool SC2_MapCatalogEntryDefault(int32_t catalog,cstring_t entry) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s && sc2_catalog_query_entry_default(&s->query,catalog,entry);
+}
+cstring_t SC2_MapCatalogEntryParent(int32_t catalog,cstring_t entry) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_entry_parent(&s->query,catalog,entry) : "";
+}
+cstring_t SC2_MapCatalogEntryScope(int32_t catalog,cstring_t entry) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_entry_scope(&s->query,catalog,entry) : "";
+}
+static int32_t sc2_catalog_query_id_for_scope(cstring_t scope) {
+    if (!scope || scope[0]!='C') return -1;
+    int32_t selected=-1; size_t best=0;
+    for (int32_t i=0;i<109;++i) { cstring_t prefix=sc2_catalog_query_prefix(i); if (!prefix) continue; size_t n=strlen(prefix); if (n>best && !strncasecmp(scope+1,prefix,n)) { best=n; selected=i; } }
+    return selected;
+}
+uint32_t SC2_MapCatalogFieldCount(cstring_t scope) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s ? sc2_catalog_query_field_count(&s->query,scope) : 0;
+}
+cstring_t SC2_MapCatalogFieldGet(cstring_t scope,uint32_t index) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s ? sc2_catalog_query_field_get(&s->query,scope,index) : "";
+}
+bool SC2_MapCatalogFieldExists(cstring_t scope,cstring_t field) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s && sc2_catalog_query_field_exists(&s->query,scope,field);
+}
+bool SC2_MapCatalogFieldIsArray(cstring_t scope,cstring_t field) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s && sc2_catalog_query_field_is_array(&s->query,scope,field);
+}
+bool SC2_MapCatalogFieldIsScope(cstring_t scope,cstring_t field) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s && sc2_catalog_query_field_is_scope(&s->query,scope,field);
+}
+cstring_t SC2_MapCatalogFieldType(cstring_t scope,cstring_t field) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s ? sc2_catalog_query_field_type(&s->query,scope,field) : "";
+}
+int32_t SC2_MapCatalogFieldTypeCategory(cstring_t scope,cstring_t field) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(sc2_catalog_query_id_for_scope(scope)); return s ? sc2_catalog_query_field_type_category(&s->query,scope,field) : -1;
+}
+uint32_t SC2_MapCatalogFieldValueCount(int32_t catalog,cstring_t entry,cstring_t path,int32_t player) {
+    entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_field_value_count(&s->query,catalog,entry,path,player) : 0;
+}
+cstring_t SC2_MapCatalogFieldValue(int32_t catalog,cstring_t entry,cstring_t path,int32_t player) {
+    entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_cq_substitute_id(s,sc2_catalog_query_field_value(&s->query,catalog,entry,path,player),entry) : "";
+}
+cstring_t SC2_MapCatalogFieldValueDefault(int32_t catalog,cstring_t entry,cstring_t path) {
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_cq_substitute_id(s,sc2_catalog_query_field_value_default(&s->query,catalog,entry,path),entry) : "";
+}
+int32_t SC2_MapCatalogFieldValueAsInt(int32_t catalog,cstring_t entry,cstring_t path,int32_t player) {
+    entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); int32_t result=0;
+    if (s) (void)sc2_catalog_query_field_value_as_int(&s->query,catalog,entry,path,player,&result);
+    return result;
+}
+bool SC2_MapCatalogFieldValueSet(int32_t catalog,cstring_t entry,cstring_t path,int32_t player,cstring_t value) {
+    entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
+    sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); if (!s || !value) return false;
+    uint32_t text=sc2_cq_intern(s,value); if (!text) return false;
+    if (!sc2_cq_grow((void **)&s->query.overrides,&s->query.override_capacity,s->query.override_count+1,sizeof(*s->query.overrides))) return false;
+    return sc2_catalog_query_field_value_set(&s->query,catalog,entry,path,player,s->query.strings[text]);
+}
+bool SC2_MapCatalogLinkReplace(int32_t player,int32_t catalog,cstring_t old_link,cstring_t new_link) {
+    if (!sc2_persistent_catalog || !old_link || !new_link) return false;
+    sc2CatalogLinkReplacement_t *items=sc2_persistent_catalog->catalog_replacements;
+    if (!*new_link || (sc2_persistent_catalog->catalog_replacements_count<sc2_persistent_catalog->catalog_replacements_capacity &&
+        sc2_catalog_link_replacement_get(items,sc2_persistent_catalog->catalog_replacements_count,player,catalog,old_link)!=old_link))
+        return sc2_catalog_link_replacement_update(items,&sc2_persistent_catalog->catalog_replacements_count,
+            sc2_persistent_catalog->catalog_replacements_capacity,player,catalog,old_link,new_link);
+    if (!sc2_cq_grow((void **)&sc2_persistent_catalog->catalog_replacements,
+        &sc2_persistent_catalog->catalog_replacements_capacity,
+        sc2_persistent_catalog->catalog_replacements_count+1,sizeof(*items))) return false;
+    return sc2_catalog_link_replacement_update(sc2_persistent_catalog->catalog_replacements,
+        &sc2_persistent_catalog->catalog_replacements_count,sc2_persistent_catalog->catalog_replacements_capacity,
+        player,catalog,old_link,new_link);
+}
+cstring_t SC2_MapCatalogLinkReplacement(int32_t player,int32_t catalog,cstring_t link) {
+    if (!sc2_persistent_catalog || !link) return link ? link : "";
+    return sc2_catalog_link_replacement_get(sc2_persistent_catalog->catalog_replacements,
+        sc2_persistent_catalog->catalog_replacements_count,player,catalog,link);
+}
 static sc2UserType_t *sc2_userdata_find(cstring_t type) {
     return sc2_persistent_catalog
         ? sc2_userdata_type(&sc2_persistent_catalog->userdata, type, false)
@@ -4595,6 +4798,7 @@ bool SC2_MapUserDataGet(cstring_t type, cstring_t instance, cstring_t field,
         value = sc2_userdata_get_value(entry, "[Default]", field, index, false);
         text = value ? (value->override_value ? value->override_value : value->authored_value) : NULL;
     }
+    if (!text) text = sc2_userdata_typed_default(entry->fields[field_index].type_name);
     if (!text || strlen(text) >= out_size) return false;
     memcpy(out, text, strlen(text) + 1);
     return true;
@@ -5123,7 +5327,9 @@ bool SC2_MapLoad(cstring_t mapFilename) {
     sc2_parse_texture_masks(&source);
     sc2_parse_hard_tiles(&source);
     sc2_parse_objects(&source);
+    sc2_parse_regions(&source);
     sc2_resolve_catalogs(&source);
+    if (sc2_persistent_catalog && mapFilename) snprintf(sc2_persistent_catalog->catalog_query_map_path,sizeof(sc2_persistent_catalog->catalog_query_map_path),"%s",mapFilename);
     sc2_resolve_resource_behavior_types();
     sc2_source_close(&source);
     sc2_map.origin.x = 0.0f;
@@ -5140,6 +5346,18 @@ void SC2_MapShutdown(void) {
 
 sc2Map_t *SC2_MapCurrent(void) {
     return &sc2_map;
+}
+
+sc2MapRegion_t const *SC2_MapRegionById(uint32_t id) {
+    FOR_LOOP(i, sc2_map.num_regions) if (sc2_map.regions[i].id == id) return &sc2_map.regions[i];
+    return NULL;
+}
+sc2MapRegion_t const *SC2_MapRegionByName(cstring_t name) {
+    if(!name)return NULL; FOR_LOOP(i,sc2_map.num_regions) if(!strcasecmp(sc2_map.regions[i].name,name)) return &sc2_map.regions[i]; return NULL;
+}
+sc2MapObject_t const *SC2_MapDoodadById(uint32_t id) {
+    FOR_LOOP(i, sc2_map.num_objects) if (sc2_map.objects[i].type == SC2_OBJECT_DOODAD && sc2_map.objects[i].id == id) return &sc2_map.objects[i];
+    return NULL;
 }
 
 float SC2_MapHeightAtPoint(float x, float y) {

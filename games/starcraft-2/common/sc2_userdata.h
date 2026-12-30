@@ -25,6 +25,37 @@ static sc2UserDataTypeName_t const sc2_userdata_type_names[] = {
     { "Upgrade", SC2_USERDATA_UPGRADE }, { "User", SC2_USERDATA_USER },
 };
 
+/* Galaxy UserData returns the declared type's zero value for a sparse slot. */
+static cstring_t sc2_userdata_typed_default(cstring_t type_name) {
+    if (!type_name) return NULL;
+    if (!strcasecmp(type_name, "User")) return "|";
+    if (!strcasecmp(type_name, "AbilCmd")) return "|0";
+    if (!strcasecmp(type_name, "Int") || !strcasecmp(type_name, "Fixed") ||
+        !strcasecmp(type_name, "Color") || !strcasecmp(type_name, "Compare")) return "0";
+    if (!strcasecmp(type_name, "Actor") || !strcasecmp(type_name, "GameLink") ||
+        !strcasecmp(type_name, "Image") || !strcasecmp(type_name, "Model") ||
+        !strcasecmp(type_name, "Movie") || !strcasecmp(type_name, "Sound") ||
+        !strcasecmp(type_name, "String") || !strcasecmp(type_name, "Text") ||
+        !strcasecmp(type_name, "Unit") || !strcasecmp(type_name, "Upgrade")) return "";
+    return NULL;
+}
+static bool sc2_userdata_reference_type(cstring_t reference,string_t out,size_t capacity) {
+    if (!out || !capacity) return false;
+    out[0]='\0';
+    if (!reference || !*reference) return true;
+    cstring_t separator=strchr(reference,';');
+    if (!separator || separator==reference || (size_t)(separator-reference)>=capacity) return false;
+    memcpy(out,reference,(size_t)(separator-reference)); out[separator-reference]='\0'; return true;
+}
+static bool sc2_userdata_reference_instance(cstring_t reference,string_t out,size_t capacity) {
+    if (!out || !capacity) return false;
+    out[0]='\0';
+    if (!reference || !*reference) return true;
+    cstring_t separator=strchr(reference,';');
+    if (!separator || !separator[1] || strlen(separator+1)>=capacity) return false;
+    snprintf(out,capacity,"%s",separator+1); return true;
+}
+
 typedef struct {
     char id[80];
     char type_name[24];
