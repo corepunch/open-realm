@@ -8448,6 +8448,31 @@ TEST(wc3_spell, banish_uses_classic_rank_costs_and_unit_durations) {
     free_slk_rows(rows);
 }
 
+/* Repeat history keeps the most recent spell independently for each unit type. */
+TEST(wc3_spell, repeat_cast_memory_is_keyed_by_unit_type) {
+    gameClient_t *client;
+    uint32_t spell_code;
+    uint32_t const footman = MAKEFOURCC('h','f','o','o');
+    uint32_t const priest = MAKEFOURCC('h','p','r','i');
+    uint32_t const holy_light = MAKEFOURCC('A','H','h','b');
+    uint32_t const heal = MAKEFOURCC('A','H','a','d');
+
+    setup_test_world();
+    client = &game.clients[0];
+    G_RecordClientRepeatSpell(client, footman, holy_light);
+    G_RecordClientRepeatSpell(client, priest, heal);
+    G_RecordClientRepeatSpell(client, footman, heal);
+
+    T_ASSERT(G_GetClientRepeatSpell(client, footman, &spell_code));
+    T_EQ(spell_code, heal);
+    T_ASSERT(G_GetClientRepeatSpell(client, priest, &spell_code));
+    T_EQ(spell_code, heal);
+    T_ASSERT(!G_GetClientRepeatSpell(client, MAKEFOURCC('h','p','e','a'), &spell_code));
+    T_EQ(spell_code, 0);
+    G_ClearClientRepeatSpells(client);
+    T_ASSERT(!G_GetClientRepeatSpell(client, footman, &spell_code));
+}
+
 /* A command-card cast bypasses G_IssueUnitTargetOrder; it must still retire a Stop guard point. */
 TEST(wc3_spell, command_card_cast_clears_stop_guard) {
     const char slk[] =

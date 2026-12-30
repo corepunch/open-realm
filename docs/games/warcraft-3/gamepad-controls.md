@@ -80,7 +80,7 @@ The option does **not** modify the OS/SDL button mapping database.
 | LB, tap while a selected building has a training queue | Enter build-queue cursor mode; D-pad or left stick moves between cancellable queue entries by direction, including down from the raised first entry |
 | A in build-queue cursor mode | Cancel the focused training queue entry and exit the mode |
 | B or LB in build-queue cursor mode | Exit the mode and recenter the cursor |
-| LB + Y | Reopen the last successfully cast ability from the focused selected subgroup |
+| LB + Y | Repeat the cast for the focused unit type; for builds, open the Build menu or queue the previous building for the same unchanged selection with an active build order |
 | Right stick up/down | Zoom in/out within existing Warcraft player camera limits |
 | Right-stick click | Reset camera to the game-selected default zoom |
 | A, tap | Normal left-click selection / HUD click; accept the focused radial command when it is open |
@@ -170,10 +170,14 @@ Holding LB instead keeps its fast camera-pan modifier active.
 Vertical navigation crosses between the status-panel grid and Hero shortcuts:
 up from the grid's top row moves to the last Hero icon, and up from the top Hero
 icon moves to the grid's bottom row. Down performs the reverse transitions.
-Press LB+Y to reopen the player's last successfully cast ability from the
-currently focused selected unit, when it has that ability. This keeps the
-complete selection intact for the normal targeting path. If nothing is selected,
-the original caster is selected as a fallback.
+Press LB+Y to reopen the last successfully cast ability for the currently
+focused selected unit's type, when that unit has the ability. Each unit type
+keeps its own last cast, and the complete selection stays intact for the normal
+targeting path. If nothing is selected, the most recent caster is selected as
+a fallback. For builds, LB+Y opens the current builder's Build menu when the
+unit or selection changed. With the same unchanged selection and an existing
+build order, it opens placement for the previous building and queues the next
+placement after that order.
 
 **Current limitation:** The supplied OpenRealm baseline defines a `ChatDialog`
 FDF binding but does not expose a working gameplay `chat` game command or chat

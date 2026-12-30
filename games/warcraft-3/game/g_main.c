@@ -2330,6 +2330,11 @@ void G_SetClientConnected(edict_t *player, bool connected) {
     if (!connected) {
         clientCameraPreference_t *preference = G_CameraPreference(player->client);
         if (preference) preference->touch = (touchCamera_t){0};
+        G_ClearClientRepeatSpells(player->client);
+        player->client->last_build_builder = 0;
+        player->client->last_build_builder_spawn_time = 0;
+        player->client->last_build_selection_count = 0;
+        player->client->repeat_build_order_queued = false;
         player->client->quest_dialog_open = false;
         player->client->modal_flags = 0;
         G_ClearUnitShortcutVitals(player->client);
@@ -2453,8 +2458,14 @@ static void G_ClientBegin(edict_t *edict) {
     client->last_spell_caster = 0;
     client->last_spell_caster_spawn_time = 0;
     client->last_spell_code = 0;
+    G_ClearClientRepeatSpells(client);
     client->repeat_action = CLIENT_REPEAT_ACTION_NONE;
     client->last_building_code = 0;
+    client->last_build_builder = 0;
+    client->last_build_builder_spawn_time = 0;
+    client->last_build_selection_count = 0;
+    memset(client->last_build_selection, 0, sizeof(client->last_build_selection));
+    client->repeat_build_order_queued = false;
     UI_WriteUnitShortcutLayer(edict);
     G_SendUnitShortcutVitals(edict, true);
 
