@@ -1492,6 +1492,12 @@ CLIENTCOMMAND(RepeatLastSpell) {
         }
         return;
     }
+    if (client->repeat_action == CLIENT_REPEAT_ACTION_NONE) {
+        main = G_GetMainSelectedUnit(client);
+        if (main && G_UnitCanSpendResources(client, main) && G_UnitHasBuildMenu(main))
+            CMD_Button(clent, 2, build_argv);
+        return;
+    }
     if (client->repeat_action != CLIENT_REPEAT_ACTION_SPELL) return;
 
     main = G_GetMainSelectedUnit(client);
