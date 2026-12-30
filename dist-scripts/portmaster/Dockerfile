@@ -6,6 +6,7 @@ FROM ubuntu:22.04 AS builder
 ARG TARGETARCH
 # Set to 0 to omit the FFmpeg runtime libraries from the PortMaster package.
 ARG BUNDLE_FFMPEG_LIBS=1
+ARG PORTMASTER_EOS=0
 ARG FFMPEG_PREFIX=/opt/ffmpeg-classic
 ARG FFMPEG_BUILD_JOBS=2
 ENV DEBIAN_FRONTEND=noninteractive
@@ -13,6 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # This PortMaster package currently targets aarch64 only.
 RUN test "${TARGETARCH}" = "arm64"
 RUN case "${BUNDLE_FFMPEG_LIBS}" in 0|1) ;; *) echo "BUNDLE_FFMPEG_LIBS must be 0 or 1" >&2; exit 1 ;; esac
+RUN case "${PORTMASTER_EOS}" in 0|1) ;; *) echo "PORTMASTER_EOS must be 0 or 1" >&2; exit 1 ;; esac
 
 # OpenRealm WC3 native GLES3 build dependencies + packaging tools.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -98,12 +100,21 @@ COPY . .
 # - no desktop OpenGL wrapper
 # - no WoW build
 # - no MSAA
-RUN make clean && \
+RUN set -eux; \
+    EOS_ARGS="EOS=${PORTMASTER_EOS}"; \
+    if [ "${PORTMASTER_EOS}" = "1" ]; then \
+        test -s /src/.portmaster-eos-context/SDK/Include/eos_sdk.h; \
+        test -s /src/.portmaster-eos-context/SDK/Bin/libEOSSDK-LinuxArm64-Shipping.so; \
+        test -s /src/.portmaster-eos-context/eos.cfg; \
+        EOS_ARGS="${EOS_ARGS} EOS_SDK_ROOT=/src/.portmaster-eos-context/SDK EOS_CONFIG_FILE=/src/.portmaster-eos-context/eos.cfg"; \
+    fi; \
+    make clean && \
     make \
       BUILD=release \
       GL_BACKEND=gles3 \
       MSAA=0 \
       FFMPEG=1 \
+      ${EOS_ARGS} \
       openwarcraft3 \
       build/bin/isoextract \
       build/bin/wc3setup
@@ -188,6 +199,12 @@ RUN set -eux; \
             "${PKG_DIR}/licenses/LICENSE-ffmpeg-lgpl-2.1.txt"; \
     fi; \
     \
+    if [ "${PORTMASTER_EOS}" = "1" ]; then \
+        mkdir -p "${PKG_DIR}/licenses/EOS"; \
+        cp /src/.portmaster-eos-context/ThirdPartySoftwareNotice.txt \
+            "${PKG_DIR}/licenses/EOS/ThirdPartySoftwareNotice.txt"; \
+    fi; \
+    \
     # OpenRealm's built-in configuration/resources.
     # The executable normally resolves these relative to itself.
     if [ -d /src/build/share ]; then \
@@ -210,3 +227,7 @@ RUN set -eux; \
     \
     # Verify archive integrity.
     unzip -t /src/release/openrealmwc3.zip
+
+# Keep private SDK headers and client configuration out of the final build image.
+FROM ubuntu:22.04 AS artifact
+COPY --from=builder /src/release/openrealmwc3.zip /src/release/openrealmwc3.zip

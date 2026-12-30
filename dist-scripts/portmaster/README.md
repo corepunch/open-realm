@@ -95,6 +95,28 @@ arm64` instead.
 The build uses Ubuntu 22.04, SDL2, GLES3, and bundled FFmpeg libraries. The
 original Warcraft III game data is not included.
 
+Internet play is an optional build feature and is disabled by default. To
+prepare the pinned EOS C SDK `1.19.2.1-CL58105819` for Linux ARM64 and a
+private `eos.cfg`, set the five `OPENREALM_EOS_*` product credential variables
+in a trusted shell and run:
+
+```sh
+python3 dist-scripts/eos/prepare_release.py \
+  --platform LinuxArm64 \
+  --archive /path/to/the/official/EOS-SDK.zip \
+  --output data/eos-portmaster
+PORTMASTER_EOS_SDK_ROOT=data/eos-portmaster/SDK \
+PORTMASTER_EOS_CONFIG_FILE=data/eos-portmaster/eos.cfg \
+PORTMASTER_EOS=1 dist-scripts/portmaster/build.sh
+```
+
+The default SDK paths are `data/eos/SDK` and `data/eos/eos.cfg`; the example
+uses a separate output directory and overrides them.
+The SDK must include `Bin/libEOSSDK-LinuxArm64-Shipping.so` and
+`ThirdPartyNotices/ThirdPartySoftwareNotice.txt`. The enabled package contains
+the EOS runtime and player configuration, so keep the configuration private
+and distribute the package only under the EOS Developer Agreement terms.
+
 ## About
 
 - **Game:** Warcraft III: Reign of Chaos and The Frozen Throne

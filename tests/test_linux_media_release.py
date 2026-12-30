@@ -122,6 +122,21 @@ class LinuxMediaReleaseTests(unittest.TestCase):
         launcher = (ROOT / "dist-scripts/portmaster/openrealmwc3.sh").read_text()
         self.assertIn('"$GAMEDIR/libs.${DEVICE_ARCH}:$GAMEDIR/ffmpeg.${DEVICE_ARCH}:$LD_LIBRARY_PATH"', launcher)
 
+    def test_portmaster_eos_build_is_opt_in_and_packages_only_runtime(self):
+        build = (ROOT / "dist-scripts/portmaster/build.sh").read_text()
+        dockerfile = (ROOT / "dist-scripts/portmaster/Dockerfile").read_text()
+        self.assertIn('PORTMASTER_EOS="${PORTMASTER_EOS:-0}"', build)
+        self.assertIn('--build-arg "PORTMASTER_EOS=${PORTMASTER_EOS}"', build)
+        self.assertIn('libEOSSDK-LinuxArm64-Shipping.so', build)
+        self.assertIn('ARG PORTMASTER_EOS=0', dockerfile)
+        self.assertIn('EOS_ARGS="EOS=${PORTMASTER_EOS}"', dockerfile)
+        self.assertIn('EOS_CONFIG_FILE=/src/.portmaster-eos-context/eos.cfg', dockerfile)
+        self.assertIn('ThirdPartySoftwareNotice.txt', dockerfile)
+        self.assertIn('COPY --from=builder /src/release/openrealmwc3.zip', dockerfile)
+
+        eos_release = (ROOT / "dist-scripts/eos/prepare_release.py").read_text()
+        self.assertIn('"LinuxArm64": "libEOSSDK-LinuxArm64-Shipping.so"', eos_release)
+
     def test_portmaster_import_stages_loose_movie_payloads(self):
         patchscript = (ROOT / "dist-scripts/portmaster/patchscript.sh").read_text()
         self.assertIn('extract-dir "$iso" Movies "$source/movies"', patchscript)

@@ -22,6 +22,7 @@ SDK_RELEASE_SHA256 = "7fdb37c88c9dbb0dc321306cd1475e94f542d623259f7099dc85ebd6f2
 NOTICE = "ThirdPartyNotices/ThirdPartySoftwareNotice.txt"
 RUNTIMES = {
     "Linux": "libEOSSDK-Linux-Shipping.so",
+    "LinuxArm64": "libEOSSDK-LinuxArm64-Shipping.so",
     "macOS": "libEOSSDK-Mac-Shipping.dylib",
     "Windows": "EOSSDK-Win64-Shipping.dll",
 }
