@@ -993,7 +993,16 @@ typedef enum {
      * then visibility mask, position, attached entity, height offset, text, RGBA,
      * font, lifetime/fade ms, UI velocity, and permanent flag. */
     TE_TEXT_TAG,
+    /* Version-26 extension: generation-scoped style snapshot for a keyed text tag. */
+    TE_TEXT_TAG_STYLE,
 } tempEvent_t;
+
+enum {
+    TE_TEXT_TAG_STYLE_ACTIVE = 1u << 0,
+    TE_TEXT_TAG_STYLE_SHADOW = 1u << 1,
+    TE_TEXT_TAG_STYLE_BACKGROUND = 1u << 2,
+    TE_TEXT_TAG_STYLE_TILED = 1u << 3,
+};
 
 typedef enum {
     TERRAIN_DEFORM_CRATER,

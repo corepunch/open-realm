@@ -14,6 +14,7 @@
 #define SC2_HUD_H
 
 #include "../g_sc2_local.h"
+#include "text_tag_style.h"
 #include "games/starcraft-2/menu/menu_layout.h"
 
 /* Build sc2BaseFrame_t → uiFrame_t and queue via gi.Write(PF_UIFRAME).
@@ -77,6 +78,16 @@ void SC2_HUD_LoadStrings(void);
 void SC2_HUD_FreeStrings(void);
 cstring_t SC2_HUD_Localized(cstring_t key);
 void SC2_HUD_Update(edict_t *client);
+bool SC2_HUD_DisplayMessage(uint32_t player, int32_t area, cstring_t text);
+void SC2_HUD_ClearMessages(uint32_t player, int32_t area);
+void SC2_HUD_WriteMessages(edict_t *client);
+bool SC2_HUD_EmitTextTag(int32_t id, uint32_t generation, bool remove, uint32_t visible_clients,
+                         vec3_t origin, int32_t attached_entity, float height_offset,
+                         cstring_t text, uint32_t rgba, int32_t font_size,
+                         uint32_t lifetime_ms, uint32_t fade_start_ms,
+                         float velocity_x, float velocity_y, bool permanent);
+bool SC2_HUD_EmitTextTagStyle(int32_t id, uint32_t generation,
+                              sc2TextTagStyleData_t const *style);
 void SC2_HUD_PrepareMinimap(edict_t const *client, sc2BaseFrame_t *root);
 void SC2_HUD_PrepareUnitPanel(edict_t const *unit, uint32_t selected_count);
 void SC2_HUD_ReserveTree(sc2BaseFrame_t const *frames, uint32_t count, sc2BaseFrame_t const *root);
@@ -94,19 +105,34 @@ void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uin
 void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count);
 int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor, int32_t x, int32_t y, bool modal);
 int32_t SC2_HUD_DialogControlCreate(int32_t dialog, int32_t type);
+int32_t SC2_HUD_DialogControlCreateInPanel(int32_t panel, int32_t type);
 bool SC2_HUD_DialogDestroy(int32_t dialog);
 bool SC2_HUD_DialogControlDestroy(int32_t control);
+bool SC2_HUD_DialogControlDestroyAll(int32_t dialog);
+bool SC2_HUD_DialogControlGetType(int32_t control, int32_t *type);
 bool SC2_HUD_DialogSetVisible(int32_t dialog, uint32_t player, bool visible);
 bool SC2_HUD_DialogSetImage(int32_t dialog, cstring_t image);
 bool SC2_HUD_DialogSetImageVisible(int32_t dialog, bool visible);
 bool SC2_HUD_DialogControlSetVisible(int32_t control, uint32_t player, bool visible);
 bool SC2_HUD_DialogControlSetSize(int32_t control, uint32_t player, int32_t width, int32_t height);
+bool SC2_HUD_DialogControlAddItem(int32_t control, uint32_t player, cstring_t text);
+bool SC2_HUD_DialogControlRemoveItem(int32_t control, uint32_t player, int32_t index);
+bool SC2_HUD_DialogControlRemoveAllItems(int32_t control, uint32_t player);
+bool SC2_HUD_DialogControlSelectItem(int32_t control, uint32_t player, int32_t index);
+bool SC2_HUD_DialogControlClearSelectedItem(int32_t control, uint32_t player);
+bool SC2_HUD_DialogControlGetItemState(int32_t control, uint32_t player, int32_t *count, int32_t *selected);
 bool SC2_HUD_DialogControlSetWidth(int32_t control, uint32_t player, int32_t width);
 bool SC2_HUD_DialogControlSetHeight(int32_t control, uint32_t player, int32_t height);
 bool SC2_HUD_DialogControlSetText(int32_t control, uint32_t player, cstring_t text);
 bool SC2_HUD_DialogControlSetTooltip(int32_t control, uint32_t player, cstring_t text);
+bool SC2_HUD_DialogControlGetText(int32_t control, uint32_t player, bool tooltip, cstring_t *text);
 bool SC2_HUD_DialogControlSetImage(int32_t control, uint32_t player, cstring_t image);
+bool SC2_HUD_DialogControlGetString(int32_t control, uint32_t player, int32_t property, cstring_t *value);
 bool SC2_HUD_DialogControlSetColor(int32_t control, uint32_t player, uint32_t rgba);
+bool SC2_HUD_DialogControlGetColor(int32_t control, uint32_t player, uint32_t *rgba);
+bool SC2_HUD_SetChallengeMode(uint32_t player, bool enabled);
+bool SC2_HUD_SetChallengeScoreText(uint32_t player, cstring_t challenge, cstring_t text);
+void SC2_HUD_WriteChallengeUI(edict_t *ent, sc2BaseFrame_t const *frames, uint32_t count);
 bool SC2_HUD_DialogSetPosition(int32_t dialog, int32_t anchor, int32_t x, int32_t y);
 bool SC2_HUD_DialogSetPositionRelative(int32_t dialog, int32_t anchor, int32_t relative, int32_t relative_anchor, int32_t x, int32_t y);
 bool SC2_HUD_DialogSetSize(int32_t dialog, int32_t width, int32_t height);

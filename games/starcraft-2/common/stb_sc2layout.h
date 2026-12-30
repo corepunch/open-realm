@@ -194,7 +194,7 @@ typedef struct sc2BaseFrame_s {
     uint32_t stat;
     cstring_t onclick, tooltip;
     uint8_t hotkey;
-    uiLabel_t label;
+    union { uiLabel_t label; uiListBox_t const *listbox; };
     color32_t text_color;
     struct {
         uint32_t bg;
@@ -295,6 +295,9 @@ void         SC2_LayoutInit(void);
 void         SC2_LayoutShutdown(void);
 bool         SC2_LayoutParseFile(cstring_t filename);
 bool         SC2_LayoutFlatten(cstring_t root_name);
+/* Append a standalone authored root without rebuilding the active GameUI tree. */
+bool         SC2_LayoutAppendRoot(cstring_t root_name);
+bool         SC2_LayoutAppendTemplateChildren(cstring_t template_path, uint32_t parent_index);
 bool         SC2_LayoutBuildMainMenu(void);
 bool         SC2_LayoutBuildGameUI(void);
 sc2BaseFrame_t *SC2_LayoutGetFrames(uint32_t *count);
@@ -1536,6 +1539,40 @@ bool SC2_LayoutFlatten(cstring_t root_name) {
     fprintf(stderr, "SC2_Layout: built %d frames from %d templates, %d constants\n",
             sc2_layout.num_frames, sc2_layout.num_templates, sc2_layout.num_constants);
     return true;
+}
+
+bool SC2_LayoutAppendRoot(cstring_t root_name) {
+    sc2Frame_t *root = SC2_FindTemplate(root_name);
+    if (!root || root->parent || sc2_layout.num_frames >= SC2_MAX_FRAMES) return false;
+    SC2_FlattenFrame(root, -1);
+    SC2_ResolveNamedRelatives();
+    return !sc2_frame_limit_reported;
+}
+
+bool SC2_LayoutAppendTemplateChildren(cstring_t template_path, uint32_t parent_index) {
+    if (!template_path || parent_index >= (uint32_t)sc2_layout.num_frames) return false;
+    uint32_t const before = (uint32_t)sc2_layout.num_frames;
+    bool matched = false;
+    for (int32_t p = 0; p < sc2_layout.num_templates; p++) {
+        sc2Frame_t *patch = sc2_layout.templates[p];
+        if (!patch->name[0] || strcasecmp(patch->name, template_path)) continue;
+        matched = true;
+        for (int32_t child = 0; child < patch->num_children; child++) {
+            sc2Frame_t *definition = patch->children[child];
+            bool exists = false;
+            for (uint32_t i = 0; i < (uint32_t)sc2_layout.num_frames; i++)
+                if (sc2_layout.frames[i].parent_index == parent_index && sc2_layout.frames[i].name[0] &&
+                    definition->name[0] && !strcasecmp(sc2_layout.frames[i].name, definition->name)) {
+                    exists = true;
+                    break;
+                }
+            if (!exists) SC2_FlattenFrame(definition, (int)parent_index);
+        }
+    }
+    if (!matched) return false;
+    if ((uint32_t)sc2_layout.num_frames == before) return true;
+    SC2_ResolveNamedRelatives();
+    return !sc2_frame_limit_reported;
 }
 
 sc2BaseFrame_t *SC2_LayoutGetFrames(uint32_t *count) {

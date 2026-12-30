@@ -60,6 +60,7 @@ void SC2_HUD_WriteConsolePanel(edict_t *ent) {
     if (info) SC2_HUD_WriteFrameWithChildren(frames, count, info);
     if (command) SC2_HUD_WriteFrameWithChildren(frames, count, command);
     SC2_HUD_WriteDialogControls(ent, frames, count);
+    SC2_HUD_WriteChallengeUI(ent, frames, count);
 
     SC2_HUD_WriteEnd(ent);
     SC2_HUD_SetActivePlayer(UINT32_MAX);

@@ -35,6 +35,16 @@ typedef struct {
 
 typedef struct {
     bool active;
+    uint8_t flags, align_h, align_v, text_align_h, text_align_v;
+    uint16_t background_image, edge_image[4];
+    color32_t background_color, edge_color;
+    float max_width, max_height, border_x, border_y, offset_x, offset_y;
+    float gravity, background_transparency, edge_transparency;
+    int16_t edge_x[4], edge_y[4];
+} textTagStyle_t;
+
+typedef struct {
+    bool active;
     vec3_t origin;
     uint32_t model;       /* configstring model index */
     uint32_t starttime;
@@ -64,6 +74,7 @@ typedef struct {
     uint32_t attached_entity;
     float height_offset;
     bool is_texttag, permanent, ui_velocity;
+    textTagStyle_t style;
 } floatingText_t;
 
 struct {
@@ -267,13 +278,19 @@ void CL_ParseTEnt(sizeBuf_t *msg) {
                 if (id < 0) break;
                 text = CL_FindTextTag((uint32_t)id);
                 if (operation == 0) {
-                    if (text && text->texttag_generation == generation) text->active = false;
+                    if (text && text->texttag_generation == generation) {
+                        text->active = false;
+                        memset(&text->style, 0, sizeof(text->style));
+                    }
                     break;
                 }
                 if (operation != 1) break;
                 if (!text) text = CL_AllocFloatingText();
-                else if (text->texttag_generation == generation) starttime = text->starttime;
+                if (text && text->texttag_generation == generation) starttime = text->starttime;
+                textTagStyle_t old_style = text && text->texttag_generation == generation
+                    ? text->style : (textTagStyle_t){ 0 };
                 memset(text, 0, sizeof(*text));
+                text->style = old_style;
                 text->texttag_id = (uint32_t)id;
                 text->texttag_generation = generation;
                 text->is_texttag = true;
@@ -299,6 +316,68 @@ void CL_ParseTEnt(sizeBuf_t *msg) {
                 text->ui_velocity = true;
                 text->starttime = starttime;
                 text->active = text->text[0] && text->font != 0;
+            }
+            break;
+        case TE_TEXT_TAG_STYLE:
+            {
+                /* Fixed snapshot payload: reject truncation before consuming
+                 * fields so no half-applied style can reach the renderer. */
+                if (msg->readcount > msg->cursize || msg->cursize - msg->readcount < 81) {
+                    msg->readcount = msg->cursize;
+                    break;
+                }
+                int32_t id = MSG_ReadShort(msg);
+                uint32_t generation = (uint32_t)MSG_ReadLong(msg);
+                textTagStyle_t style = { 0 };
+                int32_t bg, image, edge_x, edge_y;
+                uint32_t bg_color, edge_color;
+                style.flags = (uint8_t)MSG_ReadByte(msg);
+                style.align_h = (uint8_t)MSG_ReadByte(msg);
+                style.align_v = (uint8_t)MSG_ReadByte(msg);
+                style.text_align_h = (uint8_t)MSG_ReadByte(msg);
+                style.text_align_v = (uint8_t)MSG_ReadByte(msg);
+                style.max_width = MSG_ReadFloat(msg);
+                style.max_height = MSG_ReadFloat(msg);
+                bg_color = (uint32_t)MSG_ReadLong(msg);
+                edge_color = (uint32_t)MSG_ReadLong(msg);
+                bg = MSG_ReadShort(msg);
+                style.border_x = MSG_ReadFloat(msg);
+                style.border_y = MSG_ReadFloat(msg);
+                style.offset_x = MSG_ReadFloat(msg);
+                style.offset_y = MSG_ReadFloat(msg);
+                style.gravity = MSG_ReadFloat(msg);
+                style.background_transparency = MSG_ReadFloat(msg);
+                style.edge_transparency = MSG_ReadFloat(msg);
+                for (int32_t i = 0; i < 4; i++) {
+                    image = MSG_ReadShort(msg); edge_x = MSG_ReadShort(msg); edge_y = MSG_ReadShort(msg);
+                    style.edge_image[i] = (uint16_t)image;
+                    style.edge_x[i] = (int16_t)edge_x; style.edge_y[i] = (int16_t)edge_y;
+                }
+                style.background_image = (uint16_t)bg;
+                style.background_color = MAKE(color32_t, bg_color & 255u, (bg_color >> 8) & 255u,
+                    (bg_color >> 16) & 255u, (bg_color >> 24) & 255u);
+                style.edge_color = MAKE(color32_t, edge_color & 255u, (edge_color >> 8) & 255u,
+                    (edge_color >> 16) & 255u, (edge_color >> 24) & 255u);
+                if (id < 0 || (style.flags & ~(TE_TEXT_TAG_STYLE_ACTIVE | TE_TEXT_TAG_STYLE_SHADOW |
+                    TE_TEXT_TAG_STYLE_BACKGROUND | TE_TEXT_TAG_STYLE_TILED)) || style.align_h > 2 ||
+                    style.align_v > 2 || style.text_align_h > 2 || style.text_align_v > 2 ||
+                    !isfinite(style.max_width) || !isfinite(style.max_height) ||
+                    !isfinite(style.border_x) || !isfinite(style.border_y) ||
+                    !isfinite(style.offset_x) || !isfinite(style.offset_y) || !isfinite(style.gravity) ||
+                    !isfinite(style.background_transparency) || !isfinite(style.edge_transparency) ||
+                    style.max_width < 0 || style.max_height < 0 || style.max_width > 4096 || style.max_height > 4096 ||
+                    style.border_x < 0 || style.border_y < 0 || style.border_x > 512 || style.border_y > 512 ||
+                    fabsf(style.offset_x) > 2048 || fabsf(style.offset_y) > 2048 || fabsf(style.gravity) > 100000 ||
+                    style.background_transparency < 0 || style.background_transparency > 100 ||
+                    style.edge_transparency < 0 || style.edge_transparency > 100 ||
+                    style.background_image >= MAX_IMAGES) break;
+                bool images_ok = true;
+                FOR_LOOP(i, 4) images_ok &= style.edge_image[i] < MAX_IMAGES;
+                if (!images_ok) break;
+                floatingText_t *text = CL_FindTextTag((uint32_t)id);
+                if (!text || !text->active || text->texttag_generation != generation) break;
+                style.active = (style.flags & TE_TEXT_TAG_STYLE_ACTIVE) != 0;
+                text->style = style;
             }
             break;
         case TE_TERRAIN_DEFORM:
@@ -529,6 +608,21 @@ static void CL_FitTextTagColumns(float *scales, float pixel_x, float pixel_y) {
     FOR_LOOP(i, count) scales[tags[i].slot] = tags[tags[i].group].scale;
 }
 
+static uiFontJustificationH_t CL_TextTagHAlign(uint8_t align) {
+    static uiFontJustificationH_t const values[] = { FONT_JUSTIFYLEFT, FONT_JUSTIFYCENTER, FONT_JUSTIFYRIGHT };
+    return values[MIN(align, 2)];
+}
+static uiFontJustificationV_t CL_TextTagVAlign(uint8_t align) {
+    static uiFontJustificationV_t const values[] = { FONT_JUSTIFYTOP, FONT_JUSTIFYMIDDLE, FONT_JUSTIFYBOTTOM };
+    return values[MIN(align, 2)];
+}
+static void CL_DrawTextTagImage(uint16_t image, rect_t const *screen, color32_t color, uint8_t flags) {
+    if (!image || image >= MAX_IMAGES || !cl.pics[image] || !re.DrawImageEx) return;
+    re.DrawImageEx(&MAKE(drawImage_t, .texture = cl.pics[image], .shader = SHADER_UI,
+        .alphamode = BLEND_MODE_BLEND, .screen = *screen, .uv = MAKE(rect_t, 0, 0, 1, 1),
+        .color = color, .flags = flags));
+}
+
 /* Draw generic world labels after the 3D frame so they remain presentation
  * overlays while still projecting from a stable world-space spawn point. */
 void CL_DrawTEnts(void) {
@@ -545,6 +639,7 @@ void CL_DrawTEnts(void) {
     FOR_LOOP(i, MAX_FLOATING_TEXTS) {
         floatingText_t *text = &tents.texts[i];
         vec2_t screen;
+        vec3_t origin;
         uint32_t age;
         float seconds, alpha = 1.0f;
         color32_t color, shadow;
@@ -558,12 +653,14 @@ void CL_DrawTEnts(void) {
         }
         if (text->is_texttag && (cl.playerstate.number >= 32 ||
             !(text->visible_clients & (1u << cl.playerstate.number)))) continue;
-        if (text->is_texttag && text->attached_entity < MAX_CLIENT_ENTITIES &&
-            cl.ents[text->attached_entity].current.model) {
-            text->origin = cl.ents[text->attached_entity].current.origin;
-            text->origin.z += text->height_offset;
+        origin = text->origin;
+        if (text->is_texttag) {
+            if (text->attached_entity < MAX_CLIENT_ENTITIES &&
+                cl.ents[text->attached_entity].current.model)
+                origin = cl.ents[text->attached_entity].current.origin;
+            origin.z += text->height_offset;
         }
-        if (!text->font || !cl.fonts[text->font] || !SCR_ProjectWorldPoint(&text->origin, &screen))
+        if (!text->font || !cl.fonts[text->font] || !SCR_ProjectWorldPoint(&origin, &screen))
             continue;
 
         if (age >= text->fade_start && text->lifetime > text->fade_start) {
@@ -578,6 +675,9 @@ void CL_DrawTEnts(void) {
             screen.x += text->velocity_x * seconds * pixel_x;
             screen.y -= text->velocity_y * seconds * pixel_y;
         }
+        textTagStyle_t const *style = &text->style;
+        bool const styled = text->is_texttag && style->active;
+        if (styled) screen.y -= 0.5f * style->gravity * seconds * seconds * pixel_y;
         color = text->color;
         color.a = (uint8_t)(color.a * MAX(0.0f, MIN(1.0f, alpha)));
         shadow = MAKE(color32_t, 0, 0, 0, color.a);
@@ -585,27 +685,64 @@ void CL_DrawTEnts(void) {
         /* A keyed tag grows upward from its lower-left world anchor. Let
          * the renderer align the full text block, including hard breaks;
          * one-shot labels keep their top-left origin. */
-        uiFontJustificationV_t const valign = text->is_texttag ? FONT_JUSTIFYBOTTOM : FONT_JUSTIFYTOP;
-        float const top = text->is_texttag ? screen.y - UI_BASE_HEIGHT : screen.y;
+        float width = styled && style->max_width > 0 ? style->max_width : SCR_UICanvasWidth();
+        float height = styled && style->max_height > 0 ? style->max_height : UI_BASE_HEIGHT;
         float const tag_scale = tag_scales[i] > 0.0f ? tag_scales[i] : 1.0f;
-        uint8_t const fit_flags = tag_scale < 1.0f ? DRAW_TEXT_SCALE_GLYPHS : 0;
+        float left = screen.x, top = screen.y;
+        uiFontJustificationH_t halign = FONT_JUSTIFYLEFT;
+        uiFontJustificationV_t valign = text->is_texttag ? FONT_JUSTIFYBOTTOM : FONT_JUSTIFYTOP;
+        if (styled) {
+            if (style->align_h == 1) left -= width * 0.5f;
+            else if (style->align_h == 2) left -= width;
+            if (style->align_v == 1) top -= height * 0.5f;
+            else if (style->align_v == 2) top -= height;
+            halign = CL_TextTagHAlign(style->text_align_h);
+            valign = CL_TextTagVAlign(style->text_align_v);
+        } else if (text->is_texttag) top -= height;
+        rect = MAKE(rect_t, left, top, width, height);
+        uint8_t fit_flags = tag_scale < 1.0f ? DRAW_TEXT_SCALE_GLYPHS : 0;
+        if (styled && (style->max_width > 0 || style->max_height > 0)) fit_flags |= DRAW_CLIP;
+        if (styled && (style->flags & TE_TEXT_TAG_STYLE_BACKGROUND)) {
+            color32_t bg = style->background_color;
+            bg.a = (uint8_t)(bg.a * (1.0f - style->background_transparency / 100.0f));
+            rect_t bg_rect = MAKE(rect_t, left + style->offset_x - style->border_x,
+                top + style->offset_y - style->border_y,
+                width + 2.0f * style->border_x, height + 2.0f * style->border_y);
+            if (style->background_image)
+                CL_DrawTextTagImage(style->background_image, &bg_rect, bg,
+                    (style->flags & TE_TEXT_TAG_STYLE_TILED) ? DRAW_TILE : 0);
+            else if (re.DrawFill) re.DrawFill(&bg_rect, bg);
+        }
+        if (styled) FOR_LOOP(edge, 4) {
+            if (!style->edge_image[edge]) continue;
+            color32_t ec = style->edge_color;
+            ec.a = (uint8_t)(ec.a * (1.0f - style->edge_transparency / 100.0f));
+            float bx = MAX(1.0f, style->border_x), by = MAX(1.0f, style->border_y);
+            rect_t edge_rect = MAKE(rect_t, left, top, width, height);
+            if (edge == 0) { edge_rect.y -= by; edge_rect.h = by; }
+            else if (edge == 1) { edge_rect.x += width; edge_rect.w = bx; }
+            else if (edge == 2) { edge_rect.y += height; edge_rect.h = by; }
+            else { edge_rect.x -= bx; edge_rect.w = bx; }
+            edge_rect.x += style->edge_x[edge]; edge_rect.y += style->edge_y[edge];
+            CL_DrawTextTagImage(style->edge_image[edge], &edge_rect, ec, 0);
+        }
         float const shadow_x = text->is_texttag && text->permanent &&
             text->attached_entity == UINT32_MAX && !text->velocity_x && !text->velocity_y
             ? static_shadow : TEXT_TAG_SHADOW_X;
-        rect = MAKE(rect_t, screen.x + shadow_x * pixel_x, top + 1.0f * pixel_y,
-                    SCR_UICanvasWidth(), UI_BASE_HEIGHT);
+        if (!styled || (style->flags & TE_TEXT_TAG_STYLE_SHADOW)) {
+            rect.x += shadow_x * pixel_x; rect.y += 1.0f * pixel_y;
+            re.DrawText(&MAKE(drawText_t,
+                .font = cl.fonts[text->font], .text = text->text, .rect = rect,
+                .color = shadow, .textWidth = width,
+                .lineHeight = tag_scale, .flags = fit_flags | DRAW_TEXT_FIXED_COLOR,
+                .halign = halign, .valign = valign, .clip = rect));
+        }
+        rect = MAKE(rect_t, left, top, width, height);
         re.DrawText(&MAKE(drawText_t,
             .font = cl.fonts[text->font], .text = text->text, .rect = rect,
-            .color = shadow, .textWidth = SCR_UICanvasWidth(),
-            .lineHeight = tag_scale, .flags = fit_flags | DRAW_TEXT_FIXED_COLOR,
-            .halign = FONT_JUSTIFYLEFT, .valign = valign));
-        rect.x = screen.x;
-        rect.y = top;
-        re.DrawText(&MAKE(drawText_t,
-            .font = cl.fonts[text->font], .text = text->text, .rect = rect,
-            .color = color, .textWidth = SCR_UICanvasWidth(),
+            .color = color, .textWidth = width,
             .lineHeight = tag_scale, .flags = fit_flags,
-            .halign = FONT_JUSTIFYLEFT, .valign = valign));
+            .halign = halign, .valign = valign, .clip = rect));
     }
 }
 
@@ -644,12 +781,26 @@ static void test_stop_all_deforms(void) { test_deform_stop_alls++; }
 
 static drawText_t test_tag_draws[4];
 static uint32_t test_tag_draw_count;
+static uint32_t test_tag_image_draw_count;
 
 static size2_t test_tag_window(void) { return MAKE(size2_t, 1200, 900); }
 
 static void test_tag_capture(drawText_t const *draw) {
     if (test_tag_draw_count < 4) test_tag_draws[test_tag_draw_count] = *draw;
     test_tag_draw_count++;
+}
+static void test_tag_image_capture(drawImage_t const *draw) {
+    if (draw && draw->texture) test_tag_image_draw_count++;
+}
+static void test_write_text_tag_style(sizeBuf_t *sb, int32_t id, uint32_t generation,
+                                      uint8_t flags, float max_width, int32_t image) {
+    MSG_WriteByte(sb, TE_TEXT_TAG_STYLE); MSG_WriteShort(sb, id); MSG_WriteLong(sb, (int32_t)generation);
+    MSG_WriteByte(sb, flags);
+    MSG_WriteByte(sb, 0); MSG_WriteByte(sb, 0); MSG_WriteByte(sb, 0); MSG_WriteByte(sb, 0);
+    MSG_WriteFloat(sb, max_width); MSG_WriteFloat(sb, 60.0f);
+    MSG_WriteLong(sb, 0); MSG_WriteLong(sb, 0); MSG_WriteShort(sb, image);
+    FOR_LOOP(i, 7) MSG_WriteFloat(sb, 0.0f);
+    FOR_LOOP(i, 4) { MSG_WriteShort(sb, 0); MSG_WriteShort(sb, 0); MSG_WriteShort(sb, 0); }
 }
 
 TEST(client_tent, texttag_uses_bottom_left_world_anchor) {
@@ -1003,6 +1154,34 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     T_EQ(tents.texts[0].starttime, 400u);
 
     sb.cursize = sb.readcount = 0;
+    MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE);
+    MSG_WriteShort(&sb, 4); MSG_WriteLong(&sb, 19);
+    MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE_ACTIVE | TE_TEXT_TAG_STYLE_SHADOW | TE_TEXT_TAG_STYLE_BACKGROUND);
+    MSG_WriteByte(&sb, 1); MSG_WriteByte(&sb, 2); MSG_WriteByte(&sb, 2); MSG_WriteByte(&sb, 2);
+    MSG_WriteFloat(&sb, 300.0f); MSG_WriteFloat(&sb, 90.0f);
+    /* Wire bytes are the channel-permuted form of game-side RGBA values. */
+    MSG_WriteLong(&sb, (int32_t)0xff204080u); MSG_WriteLong(&sb, (int32_t)0xff101020u);
+    MSG_WriteShort(&sb, 12);
+    MSG_WriteFloat(&sb, 8.0f); MSG_WriteFloat(&sb, 6.0f);
+    MSG_WriteFloat(&sb, 1.0f); MSG_WriteFloat(&sb, -2.0f);
+    MSG_WriteFloat(&sb, 14.0f); MSG_WriteFloat(&sb, 20.0f); MSG_WriteFloat(&sb, 30.0f);
+    FOR_LOOP(i, 4) { MSG_WriteShort(&sb, i == 1 ? 13 : 0); MSG_WriteShort(&sb, i); MSG_WriteShort(&sb, -i); }
+    CL_ParseTEnt(&sb);
+    T_ASSERT(tents.texts[0].style.active);
+    T_EQ(tents.texts[0].style.background_image, 12u);
+    T_EQ(tents.texts[0].style.edge_image[1], 13u);
+    T_EQ(tents.texts[0].style.background_color.r, 0x80u);
+    T_EQ(tents.texts[0].style.background_color.g, 0x40u);
+    T_EQ(tents.texts[0].style.background_color.b, 0x20u);
+    T_EQ(tents.texts[0].style.background_color.a, 0xffu);
+    T_EQ(tents.texts[0].style.edge_color.r, 0x20u);
+    T_EQ(tents.texts[0].style.edge_color.g, 0x10u);
+    T_EQ(tents.texts[0].style.edge_color.b, 0x10u);
+    T_EQ(tents.texts[0].style.edge_color.a, 0xffu);
+    T_FEQ(tents.texts[0].style.gravity, 14.0f, 0.0001f);
+    T_EQ(tents.texts[0].style.align_h, 1u);
+
+    sb.cursize = sb.readcount = 0;
     cl.time = 750;
     MSG_WriteByte(&sb, TE_TEXT_TAG);
     MSG_WriteShort(&sb, 4);
@@ -1022,6 +1201,8 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     MSG_WriteByte(&sb, 0);
     CL_ParseTEnt(&sb);
     T_EQ(tents.texts[0].starttime, 400u);
+    T_ASSERT(tents.texts[0].style.active); /* Legacy base updates preserve same-generation styling. */
+    T_EQ(tents.texts[0].style.background_image, 12u);
     T_STREQ(tents.texts[0].text, "updated");
 
     sb.cursize = sb.readcount = 0;
@@ -1031,6 +1212,42 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     MSG_WriteByte(&sb, 0);
     CL_ParseTEnt(&sb);
     T_ASSERT(tents.texts[0].active);
+
+    sb.cursize = sb.readcount = 0;
+    MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE);
+    MSG_WriteShort(&sb, 4); MSG_WriteLong(&sb, 18);
+    MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE_ACTIVE);
+    MSG_WriteByte(&sb, 0); MSG_WriteByte(&sb, 0); MSG_WriteByte(&sb, 0); MSG_WriteByte(&sb, 0);
+    MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0); MSG_WriteLong(&sb, 0); MSG_WriteLong(&sb, 0);
+    MSG_WriteShort(&sb, 0);
+    MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0);
+    MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0);
+    FOR_LOOP(i, 4) { MSG_WriteShort(&sb, 0); MSG_WriteShort(&sb, 0); MSG_WriteShort(&sb, 0); }
+    CL_ParseTEnt(&sb); /* stale generation must not overwrite live style */
+    T_EQ(tents.texts[0].style.background_image, 12u);
+
+    sb.cursize = sb.readcount = 0;
+    MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE);
+    MSG_WriteShort(&sb, 4); MSG_WriteLong(&sb, 19); MSG_WriteByte(&sb, TE_TEXT_TAG_STYLE_ACTIVE);
+    CL_ParseTEnt(&sb);
+    T_EQ(sb.readcount, sb.cursize); /* Truncated data is rejected without partial application. */
+    T_EQ(tents.texts[0].style.background_image, 12u);
+
+    sb.cursize = sb.readcount = 0;
+    test_write_text_tag_style(&sb, 99, 19, TE_TEXT_TAG_STYLE_ACTIVE, 10.0f, 4);
+    CL_ParseTEnt(&sb); /* Unknown ids are consumed and ignored. */
+    T_EQ(tents.texts[0].style.background_image, 12u);
+
+    sb.cursize = sb.readcount = 0;
+    test_write_text_tag_style(&sb, 4, 19, TE_TEXT_TAG_STYLE_ACTIVE, NAN, 4);
+    CL_ParseTEnt(&sb); /* Non-finite dimensions are rejected. */
+    T_FEQ(tents.texts[0].style.max_width, 300.0f, 0.001f);
+
+    sb.cursize = sb.readcount = 0;
+    test_write_text_tag_style(&sb, 4, 19, TE_TEXT_TAG_STYLE_ACTIVE, 5000.0f, MAX_IMAGES);
+    CL_ParseTEnt(&sb); /* Out-of-range dimensions and image ids are rejected. */
+    T_FEQ(tents.texts[0].style.max_width, 300.0f, 0.001f);
+
     sb.cursize = sb.readcount = 0;
     MSG_WriteByte(&sb, TE_TEXT_TAG);
     MSG_WriteShort(&sb, 4);
@@ -1038,9 +1255,62 @@ TEST(client_tent, texttag_updates_keep_identity_and_ignore_stale_removal) {
     MSG_WriteByte(&sb, 0);
     CL_ParseTEnt(&sb);
     T_ASSERT(!tents.texts[0].active);
+    T_ASSERT(!tents.texts[0].style.active);
+
+    sb.cursize = sb.readcount = 0;
+    MSG_WriteByte(&sb, TE_TEXT_TAG);
+    MSG_WriteShort(&sb, 4); MSG_WriteLong(&sb, 20); MSG_WriteByte(&sb, 1);
+    MSG_WriteLong(&sb, 1); MSG_WritePos(&sb, &pos); MSG_WriteLong(&sb, -1);
+    MSG_WriteFloat(&sb, 0.0f); MSG_WriteString(&sb, "next"); MSG_WriteLong(&sb, (int32_t)0xffffffffu);
+    MSG_WriteShort(&sb, 2); MSG_WriteLong(&sb, 0); MSG_WriteLong(&sb, 0);
+    MSG_WriteFloat(&sb, 0); MSG_WriteFloat(&sb, 0); MSG_WriteByte(&sb, 1);
+    CL_ParseTEnt(&sb);
+    T_EQ(tents.texts[0].texttag_generation, 20u);
+    T_ASSERT(!tents.texts[0].style.active); /* Reused ids start without stale style. */
 
     memcpy(tents.texts, saved_texts, sizeof(saved_texts));
     cl.time = old_time;
+}
+
+TEST(client_tent, texttag_style_snapshot_changes_real_rendering) {
+    floatingText_t saved_texts[MAX_FLOATING_TEXTS];
+    refExport_t const saved_re = re;
+    viewDef_t const saved_view = cl.viewDef;
+    uint32_t const player = cl.playerstate.number;
+    font_t const *saved_font = cl.fonts[1];
+    texture_t const *saved_pic = cl.pics[1];
+    memcpy(saved_texts, tents.texts, sizeof(saved_texts));
+    memset(tents.texts, 0, sizeof(tents.texts));
+    cl.playerstate.number = 0;
+    cl.fonts[1] = (font_t const *)&saved_view;
+    cl.pics[1] = (texture_t *)&saved_view;
+    memset(&cl.viewDef, 0, sizeof(cl.viewDef));
+    cl.viewDef.viewProjectionMatrix.v[15] = 1.0f;
+    cl.viewDef.viewport = cl.viewDef.scissor = MAKE(rect_t, 0, 0, 1, 1);
+    re.GetWindowSize = test_tag_window;
+    re.DrawText = test_tag_capture;
+    re.DrawImageEx = test_tag_image_capture;
+    re.GetTextSize = NULL;
+    tents.texts[0] = MAKE(floatingText_t, .active = true, .font = 1, .is_texttag = true,
+        .texttag_id = 4, .texttag_generation = 19, .permanent = false,
+        .text = "styled", .color = COLOR32_WHITE, .visible_clients = 1u,
+        .attached_entity = UINT32_MAX,
+        .style = MAKE(textTagStyle_t, .active = true,
+            .flags = TE_TEXT_TAG_STYLE_ACTIVE | TE_TEXT_TAG_STYLE_BACKGROUND,
+            .background_image = 1, .max_width = 180.0f, .max_height = 60.0f,
+            .background_color = COLOR32_WHITE));
+    test_tag_draw_count = test_tag_image_draw_count = 0;
+    CL_DrawTEnts();
+    T_EQ(test_tag_draw_count, 1u); /* Shadow flag is clear in this snapshot. */
+    T_EQ(test_tag_image_draw_count, 1u);
+    T_ASSERT(test_tag_draws[0].flags & DRAW_CLIP);
+    T_FEQ(test_tag_draws[0].rect.w, 180.0f, 0.001f);
+    re = saved_re;
+    cl.viewDef = saved_view;
+    cl.fonts[1] = saved_font;
+    cl.pics[1] = saved_pic;
+    cl.playerstate.number = player;
+    memcpy(tents.texts, saved_texts, sizeof(saved_texts));
 }
 
 /* The client is a pure courier for terrain-deformation events: it decodes the game's field order and hands

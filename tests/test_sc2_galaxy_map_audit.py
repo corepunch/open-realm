@@ -1,4 +1,6 @@
 import json
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,52 @@ import sc2_galaxy_map_audit as audit
 
 
 class GalaxyIncludeResolutionTests(unittest.TestCase):
+    def test_coverage_summary_deduplicates_names_and_groups_family_statuses(self):
+        report = {
+            "map_count": 2,
+            "reports": [
+                {"reachable_declared_natives": ["PlayerName", "UISetMode", "GameIsOnline"]},
+                {"reachable_declared_natives": ["PlayerName", "UISetMode", "BankLoad"]},
+            ],
+            "signature_inventory": {
+                "PlayerName": {"registration_status": "registered"},
+                "UISetMode": {"registration_status": "placeholder_candidate"},
+                "GameIsOnline": {"registration_status": "missing"},
+                "BankLoad": {"registration_status": "registered"},
+            },
+        }
+        summary = audit.coverage_summary(report)
+        self.assertEqual((summary["reachable"], summary["registered"],
+                          len(summary["candidates"]), len(summary["missing"])), (4, 3, 1, 1))
+        self.assertEqual(summary["families"]["Player"],
+                         {"reachable": 1, "registered": 1, "candidates": 0, "missing": 0})
+        self.assertEqual(summary["families"]["UI"]["candidates"], 1)
+        self.assertEqual(summary["families"]["Game"]["missing"], 1)
+        self.assertEqual(audit.native_family("ACos"), "Math")
+        self.assertEqual(audit.native_family("MinimapPing"), "Minimap")
+        malformed = dict(report); malformed.pop("map_count")
+        with self.assertRaisesRegex(ValueError, "map_count"):
+            audit.coverage_summary(malformed)
+        markdown = audit.format_coverage_summary(report)
+        self.assertIn("`GameIsOnline`", markdown)
+        self.assertIn("`UISetMode`", markdown)
+        self.assertNotIn("Static W4a union", markdown)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "report.json", root / "summary.md"
+            source.write_text(json.dumps(report))
+            self.assertEqual(audit.main(["--summary-from-json", str(source), "--summary-output", str(output)]), 0)
+            self.assertEqual(output.read_text(), markdown)
+            report["signature_inventory"]["GameIsOnline"]["registration_status"]="unrecognized"
+            with self.assertRaisesRegex(ValueError,"invalid registration status"):
+                audit.coverage_summary(report)
+            source.write_text(json.dumps(report))
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    audit.main(["--summary-from-json", str(source), "--summary-output", str(output)])
+                with self.assertRaises(SystemExit):
+                    audit.main(["--summary-from-json", str(root / "absent.json"), "--summary-output", str(output)])
+
     def test_native_collection_preserves_two_same_return_signatures_and_ignores_comments(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

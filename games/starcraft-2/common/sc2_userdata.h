@@ -81,6 +81,8 @@ typedef struct {
     uint32_t field_count, field_capacity;
     sc2UserInstance_t *instances;
     uint32_t instance_count, instance_capacity;
+    sc2UserInstance_t empty_reference;
+    bool empty_reference_created;
 } sc2UserType_t;
 
 typedef struct {
@@ -177,7 +179,14 @@ static sc2UserType_t *sc2_userdata_type(sc2UserDataCatalog_t *catalog,
 
 static sc2UserInstance_t *sc2_userdata_instance(sc2UserType_t *type,
                                                  cstring_t id, bool create) {
-    if (!type || !id || !*id) return NULL;
+    if (!type || !id) return NULL;
+    if (!*id) {
+        if (!type->empty_reference_created && create) {
+            type->empty_reference_created = true;
+            memset(&type->empty_reference, 0, sizeof(type->empty_reference));
+        }
+        return type->empty_reference_created ? &type->empty_reference : NULL;
+    }
     for (uint32_t i = 0; i < type->instance_count; i++)
         if (!strcmp(type->instances[i].id, id)) return &type->instances[i];
     if (!create || strlen(id) >= sizeof(type->instances[0].id) ||
@@ -351,6 +360,13 @@ static void sc2_userdata_free(sc2UserDataCatalog_t *catalog) {
                 free(instance->values[v].override_value);
             }
             free(instance->values);
+        }
+        if (type->empty_reference_created) {
+            for (uint32_t v = 0; v < type->empty_reference.value_count; v++) {
+                free(type->empty_reference.values[v].authored_value);
+                free(type->empty_reference.values[v].override_value);
+            }
+            free(type->empty_reference.values);
         }
         free(type->instances);
         free(type->fields);

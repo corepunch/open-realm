@@ -235,6 +235,7 @@ typedef struct { char id[SC2_TECH_ID_LEN],parent[SC2_TECH_ID_LEN],class_name[SC2
 typedef struct { uint32_t ability_index; char behavior[SC2_TECH_ID_LEN]; } sc2CatalogAbilityBehavior_t;
 typedef struct { uint32_t ability_index; char slot[SC2_TECH_SLOT_LEN],button_id[SC2_TECH_ID_LEN],button_state[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN],outputs[4][SC2_TECH_ID_LEN],upgrade_id[SC2_TECH_ID_LEN],manage[32],death_effect[64],release_effect[64],charge_ability[64]; uint8_t requirement_count,output_count,source_root_index,magazine_flags,charge_location; uint32_t fields,quantity_mask; uint16_t count_start,count_max; float mineral_cost,vespene_cost,duration; uint32_t quantity[4]; bool removed,requirement_overflow,output_overflow,external,auto_build,auto_build_on,leash_retarget; } sc2CatalogAbilityInfo_t;
 typedef struct { uint32_t ability_index; char slot[SC2_TECH_SLOT_LEN],button_id[SC2_TECH_ID_LEN],button_state[SC2_TECH_SLOT_LEN],requirements[8][SC2_TECH_ID_LEN]; uint8_t requirement_count,source_root_index; uint32_t fields; bool removed,requirement_overflow; } sc2CatalogAbilityCommand_t;
+typedef struct { char type[64], instance[128]; } sc2ResolvedDefaultUserRef_t;
 typedef struct { char id[64],parent[64],class_name[32],periodic_effect[64],initial_effect[64],final_effect[64],expire_effect[64],validators[8][64],requirements[8][64],weapon_enable[SC2_COMBAT_BEHAVIOR_WEAPONS][64],weapon_disable[SC2_COMBAT_BEHAVIOR_WEAPONS][64]; float period,duration,energy_rate; uint16_t max_stack_count; uint32_t fields; uint8_t validator_count,validator_phase[8],requirement_count,weapon_enable_count,weapon_disable_count,state_flags,state_flags_mask; bool hidden,energy_rate_present,validator_overflow,max_stack_count_invalid; } sc2CatalogBehavior_t;
 typedef struct sc2BehaviorRuntimeCache { struct sc2BehaviorRuntimeCache *next; sc2UnitBehaviorRuntime_t value; } sc2BehaviorRuntimeCache_t;
 typedef struct { char class_name[SC2_TECH_SLOT_LEN],slot[SC2_TECH_SLOT_LEN]; uint32_t command_index; } sc2CatalogAbilitySlot_t;
@@ -295,6 +296,8 @@ typedef struct {
     sc2ConversationGroup_t *conv_groups;
     sc2UserDataCatalog_t userdata;
     sc2CatalogQueryStore_t *catalog_queries[109]; /* allocated per queried catalog kind */
+    sc2ResolvedDefaultUserRef_t *resolved_default_user_refs;
+    uint32_t resolved_default_user_ref_count, resolved_default_user_ref_capacity;
     sc2CatalogLinkReplacement_t *catalog_replacements;
     uint32_t catalog_replacements_count,catalog_replacements_capacity;
     char catalog_query_map_path[MAX_PATHLEN];
@@ -565,6 +568,7 @@ static void sc2_free_catalog(sc2Catalog_t *catalog) {
     free(catalog->tech_outputs);
     free(catalog->action_requirements);
     for (uint32_t i=0;i<SC2_ARRAY_LEN(catalog->catalog_queries);++i) if (catalog->catalog_queries[i]) { sc2_cq_store_destroy(catalog->catalog_queries[i]); free(catalog->catalog_queries[i]); }
+    free(catalog->resolved_default_user_refs);
     sc2_userdata_free(&catalog->userdata);
     while (catalog->conv) {
         sc2Conversation_t *next = catalog->conv->next;
@@ -1606,7 +1610,8 @@ static void sc2_parse_object_node(xmlNode *node) {
         }
     }
 
-    if (has_position && (object.name[0] || object.model[0])) {
+    if (has_position && (object.name[0] || object.model[0] ||
+        (type==SC2_OBJECT_POINT && (object.type_name[0] || object.object_type[0])))) {
         if (sc2_map.num_objects < SC2_MAX_MAP_OBJECTS) {
             sc2_set_object_model(&object);
             sc2_map.objects[sc2_map.num_objects++] = object;
@@ -4600,12 +4605,30 @@ cstring_t SC2_MapCatalogRoot(uint32_t index) {
     for (uint32_t i=0;roots[i];i++) if (i==index) return roots[i];
     return NULL;
 }
+void SC2_MapCatalogLayoutIncludes(cstring_t descriptor, sc2MapLayoutIncludeFn visit, void *context) {
+    if (!descriptor || !*descriptor || !visit) return;
+    cstring_t const *roots=sc2_catalog_roots();
+    if (!roots) return;
+    for (uint32_t i=0;roots[i];i++) {
+        xmlDoc *doc=sc2_read_catalog_xml(roots[i],descriptor);
+        if (!doc) continue;
+        xmlNode *root=xmlDocGetRootElement(doc);
+        if (root) for (xmlNode *node=root->children;node;node=node->next) {
+            if (node->type!=XML_ELEMENT_NODE || !sc2_streqi((cstring_t)node->name,"Include")) continue;
+            xmlChar *path=xmlGetProp(node,(xmlChar *)"path");
+            if (path && *path) visit((cstring_t)path,context);
+            if (path) xmlFree(path);
+        }
+        xmlFreeDoc(doc);
+    }
+}
 
 static cstring_t sc2_catalog_query_prefix(int32_t catalog) {
     switch (catalog) {
         case 0: return "Abil"; case 3: return "Actor"; case 14: return "Behavior";
         case 17: return "Button"; case 32: return "Effect"; case 36: return "Footprint";
         case 20: return "Character"; case 45: return "Item"; case 51: return "Location";
+        case 19: return "Campaign";
         case 53: return "Map"; case 54: return "Model";
         case 56: return "Mover"; case 57: return "Objective"; case 65: return "Requirement";
         case 66: return "RequirementNode"; case 74: return "Sound"; case 91: return "Tile";
@@ -4620,6 +4643,7 @@ static cstring_t const sc2_catalog_query_fallback_files[]={
     "GameData\\CharacterData.xml","GameData\\LocationData.xml","GameData\\MapData.xml","GameData\\ModelData.xml","GameData\\MoverData.xml",
     "GameData\\ObjectiveData.xml","GameData\\RequirementData.xml","GameData\\RequirementNodeData.xml",
     "GameData\\SoundData.xml","GameData\\TileData.xml","GameData\\UnitData.xml",
+    "GameData\\CampaignData.xml","GameData\\sc2data.xml",
     "GameData\\UpgradeData.xml","GameData\\ValidatorData.xml","GameData\\WeaponData.xml",NULL
 };
 static sc2CatalogQueryStore_t *sc2_catalog_query_store(int32_t catalog) {
@@ -4637,6 +4661,17 @@ static sc2CatalogQueryStore_t *sc2_catalog_query_store(int32_t catalog) {
                                          sc2_catalog_query_fallback_files,&context,sc2_catalog_query_read_doc);
     if (ok) ok=sc2_catalog_query_load_kind(store,catalog,sc2_catalog_query_prefix(catalog),map_root,
                                             sc2_catalog_query_fallback_files,&context,sc2_catalog_query_read_doc);
+    /* Campaign is a GameData-only catalog on retail profiles whose GameData.xml
+     * manifest omits campaign entries. Read its authored files in root order. */
+    if(ok && catalog==19) {
+        static cstring_t const campaign_files[]={"GameData\\CampaignData.xml","GameData\\sc2data.xml",NULL};
+        for(uint32_t r=0;roots[r]&&ok;r++) for(uint32_t f=0;campaign_files[f]&&ok;f++) {
+            xmlDoc *doc=sc2_catalog_query_read_doc(&context,roots[r],campaign_files[f]);
+            if(!doc) continue;
+            ok=sc2_cq_parse_doc(store,catalog,"Campaign",&context,roots[r],doc,sc2_catalog_query_read_doc,0);
+            xmlFreeDoc(doc);
+        }
+    }
     if (source_opened) sc2_source_close(&map_source);
     if (!ok) { fprintf(stderr,"SC2 catalog query: failed to load catalog %d\n",catalog); sc2_cq_store_destroy(store); free(store); return NULL; }
     sc2_persistent_catalog->catalog_queries[catalog]=store;
@@ -4690,6 +4725,29 @@ int32_t SC2_MapCatalogFieldTypeCategory(cstring_t scope,cstring_t field) {
 uint32_t SC2_MapCatalogFieldValueCount(int32_t catalog,cstring_t entry,cstring_t path,int32_t player) {
     entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
     sc2CatalogQueryStore_t *s=sc2_catalog_query_store(catalog); return s ? sc2_catalog_query_field_value_count(&s->query,catalog,entry,path,player) : 0;
+}
+cstring_t SC2_MapCampaignEntryForSaveIndex(uint32_t wanted) {
+    sc2CatalogQueryStore_t *store=sc2_catalog_query_store(19);
+    if(!store) return NULL;
+    uint32_t ordinal=0;
+    for(uint32_t i=0;i<store->query.entry_count;i++) {
+        sc2CatalogQueryEntry_t const *entry=&store->query.entries[i];
+        if(entry->catalog!=19 || !(entry->flags&SC2_CATALOG_QUERY_ENTRY_DEFINED)) continue;
+        cstring_t id=sc2_catalog_query_string(&store->query,entry->id);
+        cstring_t save=sc2_catalog_query_field_value(&store->query,19,id,"CampaignData.SaveName",1);
+        if(!save || !*save) continue;
+        bool seen=false;
+        for(uint32_t prior=0;prior<i;prior++) {
+            sc2CatalogQueryEntry_t const *candidate=&store->query.entries[prior];
+            if(candidate->catalog!=19 || !(candidate->flags&SC2_CATALOG_QUERY_ENTRY_DEFINED)) continue;
+            cstring_t prior_id=sc2_catalog_query_string(&store->query,candidate->id);
+            cstring_t prior_save=sc2_catalog_query_field_value(&store->query,19,prior_id,"CampaignData.SaveName",1);
+            if(prior_save && *prior_save && !strcmp(prior_save,save)) { seen=true; break; }
+        }
+        if(seen) continue;
+        if(ordinal++==wanted) return id;
+    }
+    return NULL;
 }
 cstring_t SC2_MapCatalogFieldValue(int32_t catalog,cstring_t entry,cstring_t path,int32_t player) {
     entry=SC2_MapCatalogLinkReplacement(player,catalog,entry);
@@ -4756,6 +4814,12 @@ cstring_t SC2_MapUserDataInstance(cstring_t type, uint32_t index) {
     return entry && index < entry->instance_count ? entry->instances[index].id : NULL;
 }
 
+bool SC2_MapUserDataInstanceExists(cstring_t type, cstring_t instance) {
+    sc2UserType_t *entry = sc2_userdata_find(type);
+    if (!instance || !*instance) return false;
+    return sc2_userdata_instance(entry, instance, false) != NULL;
+}
+
 uint32_t SC2_MapUserDataFieldCount(cstring_t type) {
     sc2UserType_t *entry = sc2_userdata_find(type);
     return entry ? entry->field_count : 0;
@@ -4784,11 +4848,67 @@ bool SC2_MapUserDataFieldModifiable(cstring_t type, cstring_t field) {
     return index >= 0 && entry->fields[index].modifiable;
 }
 
+static bool sc2_userdata_catalog_default_reference_matches(cstring_t type, cstring_t instance) {
+    if (!sc2_persistent_catalog || !type || !*type || !instance || !*instance) return false;
+    for (size_t catalog = 0; catalog < SC2_ARRAY_LEN(sc2_persistent_catalog->catalog_queries); catalog++) {
+        sc2CatalogQueryStore_t *store = sc2_persistent_catalog->catalog_queries[catalog];
+        if (!store) continue;
+        int32_t entry = sc2_catalog_query_entry_index(&store->query, (int32_t)catalog, instance);
+        if (entry < 0 || !(store->query.entries[entry].flags & SC2_CATALOG_QUERY_ENTRY_DEFAULT)) continue;
+        cstring_t reference = sc2_catalog_query_field_value(&store->query, (int32_t)catalog, instance,
+                                                             "UserReference", SC2_CATALOG_QUERY_ANY_PLAYER);
+        reference = sc2_cq_substitute_id(store, reference, instance);
+        char reference_type[128], reference_instance[256];
+        if (sc2_userdata_reference_type(reference, reference_type, sizeof(reference_type)) &&
+            sc2_userdata_reference_instance(reference, reference_instance, sizeof(reference_instance)) &&
+            !strcmp(reference_type, type) && !strcmp(reference_instance, instance)) return true;
+    }
+    return false;
+}
+
+bool SC2_MapUserDataResolveDefaultReference(cstring_t type, cstring_t instance) {
+    if (!type || strlen(type) >= sizeof(((sc2ResolvedDefaultUserRef_t *)0)->type) ||
+        !instance || strlen(instance) >= sizeof(((sc2ResolvedDefaultUserRef_t *)0)->instance) ||
+        !sc2_userdata_catalog_default_reference_matches(type, instance)) return false;
+    sc2Catalog_t *catalog = sc2_persistent_catalog;
+    for (uint32_t i = 0; i < catalog->resolved_default_user_ref_count; i++)
+        if (!strcmp(catalog->resolved_default_user_refs[i].type, type) &&
+            !strcmp(catalog->resolved_default_user_refs[i].instance, instance)) return true;
+    if (catalog->resolved_default_user_ref_count == catalog->resolved_default_user_ref_capacity) {
+        uint32_t next = catalog->resolved_default_user_ref_capacity ? catalog->resolved_default_user_ref_capacity * 2 : 8;
+        if (next < catalog->resolved_default_user_ref_capacity ||
+            next > UINT32_MAX / sizeof(*catalog->resolved_default_user_refs)) return false;
+        sc2ResolvedDefaultUserRef_t *refs = realloc(catalog->resolved_default_user_refs,
+            (size_t)next * sizeof(*refs));
+        if (!refs) return false;
+        catalog->resolved_default_user_refs = refs;
+        catalog->resolved_default_user_ref_capacity = next;
+    }
+    sc2ResolvedDefaultUserRef_t *ref = &catalog->resolved_default_user_refs[catalog->resolved_default_user_ref_count++];
+    snprintf(ref->type, sizeof(ref->type), "%s", type);
+    snprintf(ref->instance, sizeof(ref->instance), "%s", instance);
+    return true;
+}
+
+static bool sc2_userdata_default_reference_resolved(cstring_t type, cstring_t instance) {
+    if (!sc2_persistent_catalog || !type || !instance) return false;
+    for (uint32_t i = 0; i < sc2_persistent_catalog->resolved_default_user_ref_count; i++) {
+        sc2ResolvedDefaultUserRef_t const *ref = &sc2_persistent_catalog->resolved_default_user_refs[i];
+        if (!strcmp(ref->type, type) && !strcmp(ref->instance, instance)) return true;
+    }
+    return false;
+}
+
 bool SC2_MapUserDataGet(cstring_t type, cstring_t instance, cstring_t field,
                         uint32_t index, string_t out, uint32_t out_size) {
     sc2UserType_t *entry = sc2_userdata_find(type);
     if (!entry || !instance || !field || !out || !out_size) return false;
     sc2UserInstance_t *row = sc2_userdata_instance(entry, instance, false);
+    if (!row && !*instance && SC2_MapUserDataInstanceExists(type, "[Default]"))
+        row = sc2_userdata_instance(entry, "[Default]", false);
+    if (!row && *instance && sc2_userdata_default_reference_resolved(type, instance) &&
+        SC2_MapUserDataInstanceExists(type, "[Default]"))
+        row = sc2_userdata_instance(entry, "[Default]", false);
     if (!row) return false;
     int32_t field_index = sc2_userdata_field_index(entry, field);
     if (field_index < 0 || index >= entry->fields[field_index].count) return false;
@@ -4810,6 +4930,8 @@ bool SC2_MapUserDataSet(cstring_t type, cstring_t instance, cstring_t field,
     int32_t field_index = sc2_userdata_field_index(entry, field);
     if (field_index < 0 || !instance || !text || !entry->fields[field_index].modifiable) return false;
     sc2UserInstance_t *row = sc2_userdata_instance(entry, instance, false);
+    if (!row && !*instance && SC2_MapUserDataInstanceExists(type, "[Default]"))
+        row = sc2_userdata_instance(entry, instance, true);
     if (!row) return false;
     char *copy = strdup(text);
     if (!copy) return false;
@@ -4848,6 +4970,9 @@ bool SC2_MapUserDataResetAll(void) {
             (void)SC2_MapUserDataReset(catalog->types[t].id,
                                        catalog->types[t].instances[i].id,
                                        NULL, -1);
+    for (uint32_t t = 0; t < catalog->type_count; t++)
+        if (catalog->types[t].empty_reference_created)
+            (void)SC2_MapUserDataReset(catalog->types[t].id, "", NULL, -1);
     return true;
 }
 bool SC2_MapCombatEffectGraph(cstring_t id,sc2CombatEffect_t const **effects,uint32_t *count) {

@@ -13,6 +13,16 @@ static bool sc2_ud_has_type_api(jass_t *j) {
     return false;
 }
 
+static bool sc2_ud_instance_is_present(cstring_t type, cstring_t wanted) {
+    if (!sc2_galaxy_userdata.instance_count || !sc2_galaxy_userdata.instance || !wanted) return false;
+    uint32_t count = sc2_galaxy_userdata.instance_count(type);
+    for (uint32_t i = 0; i < count; i++) {
+        cstring_t instance = sc2_galaxy_userdata.instance(type, i);
+        if (instance && !strcmp(instance, wanted)) return true;
+    }
+    return false;
+}
+
 static int32_t sc2_ud_field_type(jass_t *j, cstring_t type, cstring_t field) {
     return sc2_ud_has_type_api(j) ? sc2_galaxy_userdata.field_type(type, field) : -1;
 }
@@ -64,6 +74,9 @@ static bool sc2_ud_get(jass_t *j, string_t out, size_t capacity, int32_t expecte
 static uint32_t sc2_ud_string(jass_t *j, int32_t type) {
     char value[4096];
     if (!sc2_ud_get(j, value, sizeof(value), type)) return jass_pushstring(j, "");
+    if (!value[0] && (type == SC2_USERDATA_ACTOR || type == SC2_USERDATA_GAMELINK ||
+        type == SC2_USERDATA_MODEL || type == SC2_USERDATA_MOVIE || type == SC2_USERDATA_SOUND ||
+        type == SC2_USERDATA_UNIT || type == SC2_USERDATA_UPGRADE)) return jass_pushnull(j);
     return jass_pushstring(j, value);
 }
 
@@ -267,11 +280,8 @@ static bool sc2_ud_instance_exists(jass_t *j, cstring_t type, cstring_t wanted) 
         jass_rterror(j, "UserData catalog is unavailable");
         return false;
     }
-    uint32_t count = sc2_galaxy_userdata.instance_count(type);
-    for (uint32_t i = 0; i < count; i++) {
-        cstring_t instance = sc2_galaxy_userdata.instance(type, i);
-        if (instance && !strcmp(instance, wanted)) return true;
-    }
+    if (!*wanted && sc2_ud_instance_is_present(type, "[Default]")) return true;
+    if (sc2_ud_instance_is_present(type, wanted)) return true;
     jass_rterror(j, "UserData instance does not exist");
     return false;
 }
@@ -485,11 +495,13 @@ static uint32_t sc2_UserDataTypeFromReference(jass_t *j) {
 
 static uint32_t sc2_UserDataInstanceFromReference(jass_t *j) {
     cstring_t reference = jass_checkstring(j, 1);
-    char instance[4096];
+    char instance[4096], type[4096];
     if (!sc2_userdata_reference_instance(reference,instance,sizeof(instance))) {
         jass_rterror(j, "UserData reference has no instance");
         return jass_pushstring(j, "");
     }
+    if (sc2_userdata_reference_type(reference,type,sizeof(type)) && *type)
+        (void)SC2_MapUserDataResolveDefaultReference(type,instance);
     return jass_pushstring(j,instance);
 }
 

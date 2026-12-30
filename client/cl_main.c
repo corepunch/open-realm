@@ -1505,18 +1505,18 @@ TEST(client_session, connection_reply_requires_matching_protocol) {
     struct client_static old_cls = cls;
     void (*old_register_map)(cstring_t) = re.RegisterMap;
     netadr_t loopback = { .type = NA_LOOPBACK };
-    cstring_t replies[] = { "client_connect", "client_connect 14",
+    cstring_t replies[] = { "client_connect", "client_connect 14", "client_connect 25",
         "client_connect " BZ_XSTR(BZ_PROTOCOL_VERSION) };
     memcpy(old_cl, &cl, sizeof(cl)); memset(&cl, 0, sizeof(cl));
     re.RegisterMap = CL_TestRegisterMap;
     SZ_Init(&cls.netchan.message, cls.netchan.message_buf, MAX_MSGLEN);
-    FOR_LOOP(i, 3) {
+    FOR_LOOP(i, 4) {
         uint8_t bytes[128]; sizeBuf_t msg = { .data = bytes, .maxsize = sizeof(bytes) };
         cls.state = ca_connecting; SZ_Clear(&cls.netchan.message);
         MSG_WriteLong(&msg, -1); MSG_WriteString(&msg, replies[i]);
         CL_ConnectionlessPacket(&loopback, &msg);
-        T_EQ(cls.state, i == 2 ? ca_connected : ca_connecting);
-        if (i < 2) T_EQ(cls.netchan.message.cursize, 0);
+        T_EQ(cls.state, i == 3 ? ca_connected : ca_connecting);
+        if (i < 3) T_EQ(cls.netchan.message.cursize, 0);
         else {
             cls.netchan.message.readcount = 0;
             T_EQ(MSG_ReadByte(&cls.netchan.message), clc_stringcmd);

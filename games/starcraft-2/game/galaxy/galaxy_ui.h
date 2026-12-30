@@ -75,7 +75,7 @@ static uint32_t sc2_MinimapPing(jass_t *j)        { (void)j; return jass_pushnul
 static uint32_t sc2_UISetMode(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UIAlertPoint(jass_t *j)       { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UIAlertUnit(jass_t *j)        { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_UISetFrameVisible(jass_t *j)  { (void)j; return jass_pushnull(j); }
+#include "galaxy_ui_frames.h"
 static uint32_t sc2_HelpPanelAddTip(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelDisplayPage(jass_t *j){ (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelEnableTechTreeButton(jass_t *j){ (void)j; return jass_pushnull(j); }
@@ -85,7 +85,10 @@ static uint32_t sc2_DialogControlHookupStandard(jass_t *j) {
     if (jass_rterror_pending(j)) return 0;
     int32_t control = 0;
     if (!SC2_HUD_DialogControlHookup(type, path, &control)) {
-        jass_rterror(j, "DialogControlHookupStandard: unsupported type or unresolved standard layout path");
+        char error[512];
+        snprintf(error, sizeof(error), "DialogControlHookupStandard: type %d path '%s' is unsupported or unresolved",
+                 type, path ? path : "<null>");
+        jass_rterror(j, error);
         return 0;
     }
     return jass_pushinteger(j, control);
@@ -96,10 +99,60 @@ static uint32_t sc2_DialogControlLastCreated(jass_t *j) {
 static uint32_t sc2_HelpPanelAddTutorial(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_HelpPanelShowTechTreeRace(jass_t *j)     { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_PingCreate(jass_t *j)                    { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_UIClearMessages(jass_t *j)               { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_UIDisplayMessage(jass_t *j) {
+    sc2GGroup_t *players = sc2_player_group_arg(j, 1);
+    int32_t area = jass_checkinteger(j, 2);
+    cstring_t text = jass_checkstring(j, 3);
+    if (!players || area < 0 || area > 9) {
+        jass_rterror(j, "UIDisplayMessage: invalid playergroup or message area");
+        return 0;
+    }
+    for (int32_t i = 0; i < players->count; i++) {
+        int32_t player = players->items[i];
+        if (player < 0 || player >= 32 || !SC2_HUD_DisplayMessage((uint32_t)player, area, text ? text : "")) {
+            jass_rterror(j, "UIDisplayMessage: message could not be stored for player");
+            return 0;
+        }
+    }
+    return 0;
+}
+static uint32_t sc2_UIClearMessages(jass_t *j) {
+    sc2GGroup_t *players = sc2_player_group_arg(j, 1);
+    int32_t area = jass_checkinteger(j, 2);
+    if (!players || area < 0 || area > 9) {
+        jass_rterror(j, "UIClearMessages: invalid playergroup or message area");
+        return 0;
+    }
+    for (int32_t i = 0; i < players->count; i++) {
+        int32_t player = players->items[i];
+        if (player < 0 || player >= 32) {
+            jass_rterror(j, "UIClearMessages: invalid player index");
+            return 0;
+        }
+        SC2_HUD_ClearMessages((uint32_t)player, area);
+    }
+    return 0;
+}
+static uint32_t sc2_GameUserDisplayMessage(jass_t *j) {
+    int32_t player = jass_checkinteger(j, 1), area = jass_checkinteger(j, 2);
+    cstring_t text = jass_checkstring(j, 3);
+    if (player < 0 || player >= 32 || area < 0 || area > 9 ||
+        !SC2_HUD_DisplayMessage((uint32_t)player, area, text ? text : "")) {
+        jass_rterror(j, "GameUserDisplayMessage: invalid player, area, or message");
+    }
+    return 0;
+}
+static uint32_t sc2_GameUserClearMessages(jass_t *j) {
+    int32_t player = jass_checkinteger(j, 1), area = jass_checkinteger(j, 2);
+    if (player < 0 || player >= 32 || area < 0 || area > 9) {
+        jass_rterror(j, "GameUserClearMessages: invalid player or message area");
+        return 0;
+    }
+    SC2_HUD_ClearMessages((uint32_t)player, area);
+    return 0;
+}
 static uint32_t sc2_UIFlyerHelperClearOverride(jass_t *j)    { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UIFlyerHelperOverride(jass_t *j)         { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_UIFrameVisible(jass_t *j)                { (void)j; return jass_pushboolean(j, false); }
 static uint32_t sc2_UISetCursorVisible(jass_t *j)            { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UISetCommandAllowed(jass_t *j) {
     sc2GGroup_t *g = sc2_player_group_arg(j, 1);

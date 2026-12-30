@@ -249,9 +249,13 @@ cstring_t SC2_MapAbilityClass(cstring_t link);
 bool SC2_MapAbilityBehavior(cstring_t link, sc2AbilityBehavior_t *out);
 cstring_t SC2_MapCatalogProfile(void);
 cstring_t SC2_MapCatalogRoot(uint32_t index);
+typedef void (*sc2MapLayoutIncludeFn)(cstring_t path, void *context);
+void SC2_MapCatalogLayoutIncludes(cstring_t descriptor, sc2MapLayoutIncludeFn visit, void *context);
 /* UserData CUser catalog queries. Mutable authored fields live until SC2_MapLoad. */
 uint32_t SC2_MapUserDataInstanceCount(cstring_t type);
 cstring_t SC2_MapUserDataInstance(cstring_t type,uint32_t index);
+bool SC2_MapUserDataInstanceExists(cstring_t type,cstring_t instance);
+bool SC2_MapUserDataResolveDefaultReference(cstring_t type,cstring_t instance);
 uint32_t SC2_MapUserDataFieldCount(cstring_t type);
 cstring_t SC2_MapUserDataField(cstring_t type,uint32_t index);
 int32_t SC2_MapUserDataFieldType(cstring_t type,cstring_t field);

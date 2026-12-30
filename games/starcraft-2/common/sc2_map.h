@@ -419,6 +419,8 @@ bool SC2_MapCatalogFieldIsScope(cstring_t scope,cstring_t field);
 cstring_t SC2_MapCatalogFieldType(cstring_t scope,cstring_t field);
 int32_t SC2_MapCatalogFieldTypeCategory(cstring_t scope,cstring_t field);
 uint32_t SC2_MapCatalogFieldValueCount(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);
+/* Retail BankDeleteCampaignBanks indices follow first occurrence of unique campaign SaveName values. */
+cstring_t SC2_MapCampaignEntryForSaveIndex(uint32_t index);
 cstring_t SC2_MapCatalogFieldValue(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);
 cstring_t SC2_MapCatalogFieldValueDefault(int32_t catalog,cstring_t entry,cstring_t path);
 int32_t SC2_MapCatalogFieldValueAsInt(int32_t catalog,cstring_t entry,cstring_t path,int32_t player);

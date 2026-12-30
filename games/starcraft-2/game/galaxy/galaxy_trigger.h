@@ -1,6 +1,7 @@
 /* galaxy_trigger.h — trigger natives */
 
 #define MAX_SC2_TRIGGERS  1024 /* Resolved TStory01 registers 897 triggers; archive graph has 925 call sites. */
+enum { SC2_GALAXY_MESSAGE_AREA_DEBUG = 7 }; /* native c_messageAreaDebug; routes debug text into the GameUI debug panel */
 extern bool (*sc2_galaxy_storage_path)(cstring_t name, string_t out, uint32_t size);
 static int32_t sc2_unitref_resolve(jass_t *j, int32_t ref);
 typedef struct {
@@ -1261,9 +1262,13 @@ static uint32_t sc2_EventChatMessage(jass_t *j) {
 static uint32_t sc2_TriggerDebugOutput(jass_t *j) {
     int32_t type = jass_checkinteger(j, 1);
     cstring_t message = jass_checkstring(j, 2);
+    bool include_ui = jass_checkboolean(j, 3);
     if (type < 0 || type >= 64) { jass_rterror(j, "TriggerDebugOutput type outside [0,63]"); return 0; }
     if (!sc2_trig_debug_on || (sc2_trig_debug_type_set[type] && !sc2_trig_debug_types[type])) return 0;
     fprintf(stderr, "Galaxy trigger[%d]: %s\n", type, message ? message : "");
+    if (include_ui)
+        for (uint32_t player = 0; player < 32; player++)
+            SC2_HUD_DisplayMessage(player, SC2_GALAXY_MESSAGE_AREA_DEBUG, message ? message : "");
     if (sc2_trig_debug_files[type][0] && sc2_galaxy_storage_path) {
         char path[512];
         char storage_name[sizeof(sc2_trig_debug_files[type]) + sizeof("galaxy-debug-")];
