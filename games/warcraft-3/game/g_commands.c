@@ -36,6 +36,71 @@ static cheatToggleValue_t const cheat_toggle_values[] = {
  * gameplay relationship. Keep it out of GAMECLIENT so save compatibility does
  * not depend on which multiselect subgroup happened to own the HUD. */
 static uint32_t selection_focus[MAX_CLIENTS];
+typedef struct repeatSpellByType_s {
+    uint32_t unit_type;
+    uint32_t spell_code;
+    struct repeatSpellByType_s *next;
+} repeatSpellByType_t;
+static repeatSpellByType_t *repeat_spells_by_type[MAX_CLIENTS];
+
+static int32_t G_ClientIndex(gameClient_t *client) {
+    ptrdiff_t index;
+
+    if (!client || !game.clients) return -1;
+    index = client - game.clients;
+    return index >= 0 && index < MAX_CLIENTS ? (int32_t)index : -1;
+}
+
+void G_ClearClientRepeatSpells(gameClient_t *client) {
+    repeatSpellByType_t *entry;
+    int32_t index = G_ClientIndex(client);
+
+    if (index < 0) return;
+    entry = repeat_spells_by_type[index];
+    while (entry) {
+        repeatSpellByType_t *next = entry->next;
+        free(entry);
+        entry = next;
+    }
+    repeat_spells_by_type[index] = NULL;
+}
+
+void G_RecordClientRepeatSpell(gameClient_t *client, uint32_t unit_type, uint32_t spell_code) {
+    repeatSpellByType_t *entry;
+    int32_t index = G_ClientIndex(client);
+
+    if (index < 0 || !unit_type || !spell_code) return;
+    for (entry = repeat_spells_by_type[index]; entry; entry = entry->next) {
+        if (entry->unit_type != unit_type) continue;
+        entry->spell_code = spell_code;
+        return;
+    }
+    entry = calloc(1, sizeof(*entry));
+    if (!entry) {
+        fprintf(stderr, "WC3 repeat spell cache: allocation failed for unit type %.4s\n",
+                (cstring_t)&unit_type);
+        return;
+    }
+    entry->unit_type = unit_type;
+    entry->spell_code = spell_code;
+    entry->next = repeat_spells_by_type[index];
+    repeat_spells_by_type[index] = entry;
+}
+
+bool G_GetClientRepeatSpell(gameClient_t *client, uint32_t unit_type, uint32_t *spell_code) {
+    repeatSpellByType_t *entry;
+    int32_t index = G_ClientIndex(client);
+
+    if (spell_code) *spell_code = 0;
+    if (index < 0 || !unit_type || !spell_code) return false;
+    for (entry = repeat_spells_by_type[index]; entry; entry = entry->next) {
+        if (entry->unit_type != unit_type) continue;
+        *spell_code = entry->spell_code;
+        return true;
+    }
+    return false;
+}
+
 typedef struct {
     uint32_t entity;
     uint32_t spawn_time;
@@ -912,8 +977,10 @@ CLIENTCOMMAND(Select) {
                 edict_t *target = &globals.edicts[number];
                 UnitData_t const *building_data = G_UnitData(clent->client->menu.build_project);
                 if (building_data && building_data->isBuildOn && S_GoldMineIsMine(target)) {
+                    bool const repeat_queue = client->repeat_build_order_queued;
+                    bool const shift_queue = G_CommandQueueRequested(argc, argv, 2);
                     bool const queued = client->menu.supports_order_queue &&
-                                        G_CommandQueueRequested(argc, argv, 2);
+                                        (repeat_queue || shift_queue);
                     bool accepted;
 #ifdef WC3_DEBUG_MINING
                     fprintf(stderr, "WC3_MINING select-route-to-build client=%ld building=%.4s mine=%ld mine_id=%.4s point=(%.1f,%.1f)\n",
@@ -924,7 +991,13 @@ CLIENTCOMMAND(Select) {
                     client->menu.order_queued = queued;
                     accepted = build_menu_send_builder(clent, &target->s.origin2);
                     client->menu.order_queued = false;
-                    if (accepted && !queued) Get_Commands_f(clent);
+                    if (accepted && repeat_queue) {
+                        client->repeat_build_order_queued = false;
+                        if (!shift_queue) {
+                            G_ClearBuildPlacementMode(clent);
+                            Get_Commands_f(clent);
+                        }
+                    } else if (accepted && !queued) Get_Commands_f(clent);
                     return;
                 }
             }
@@ -1115,15 +1188,23 @@ CLIENTCOMMAND(Point) {
     gameClient_t *client = clent->client;
     if (argc < 3) return;
     if (client->menu.on_location_selected) {
+        bool const repeat_queue = client->repeat_build_order_queued;
+        bool const shift_queue = G_CommandQueueRequested(argc, argv, 3);
         bool const queued = client->menu.supports_order_queue &&
-                            G_CommandQueueRequested(argc, argv, 3);
+                            (repeat_queue || shift_queue);
         vec2_t loc = { atoi(argv[1]), atoi(argv[2]) };
         bool accepted;
 
         client->menu.order_queued = queued;
         accepted = client->menu.on_location_selected(clent, &loc);
         client->menu.order_queued = false;
-        if (accepted && !queued) Get_Commands_f(clent);
+        if (accepted && repeat_queue) {
+            client->repeat_build_order_queued = false;
+            if (!shift_queue) {
+                G_ClearBuildPlacementMode(clent);
+                Get_Commands_f(clent);
+            }
+        } else if (accepted && !queued) Get_Commands_f(clent);
     }
 }
 
@@ -1355,41 +1436,87 @@ CLIENTCOMMAND(Button) {
     }
 }
 
+static bool G_UnitHasBuildOrder(edict_t *unit) {
+    unitOrder_t order;
+
+    if (!unit) return false;
+    if (unit->orders && unit->orders->build_project) return true;
+    if (G_GetActiveUnitOrder(unit, &order) && !strcmp(order.order, "build")) return true;
+    if (!unit->orders) return false;
+    FOR_LOOP(i, MIN(unit->orders->queue.count, MAX_UNIT_ORDER_QUEUE)) {
+        uint32_t const slot = (unit->orders->queue.head + i) % MAX_UNIT_ORDER_QUEUE;
+        if (!strcmp(unit->orders->queue.entries[slot].order, "build")) return true;
+    }
+    return false;
+}
+
+static bool G_RepeatBuildSelectionUnchanged(gameClient_t *client, edict_t *builder) {
+    edict_t *selected[WC3_SELECTION_MAX];
+    uint32_t count;
+
+    if (!client || !builder || builder->s.number != client->last_build_builder ||
+        builder->spawn_time != client->last_build_builder_spawn_time) return false;
+    count = G_GetOrderedSelectedUnits(client, selected, WC3_SELECTION_MAX);
+    if (count != client->last_build_selection_count) return false;
+    FOR_LOOP(i, count) {
+        if (selected[i]->s.number != client->last_build_selection[i]) return false;
+    }
+    return true;
+}
+
 CLIENTCOMMAND(RepeatLastSpell) {
     gameClient_t *client = clent ? clent->client : NULL;
     uint32_t number;
     edict_t *caster, *main;
     abilityitem_t item;
+    uint32_t spell_code;
     char entity_arg[16], code_arg[5];
     cstring_t select_argv[] = { "select", entity_arg };
     cstring_t button_argv[] = { "button", code_arg };
+    cstring_t build_argv[] = { "button", STR_CmdBuild };
 
     if (!client) return;
     if (client->repeat_action == CLIENT_REPEAT_ACTION_BUILDING) {
-        if (client->last_building_code) build_menu_selectlocation(clent, client->last_building_code);
+        main = G_GetMainSelectedUnit(client);
+        if (!client->last_building_code || !main || !G_UnitCanSpendResources(client, main) ||
+            !G_UnitHasBuildMenu(main)) return;
+        if (G_RepeatBuildSelectionUnchanged(client, main) && G_UnitHasBuildOrder(main) &&
+            G_GetBuildCommandState(client, main, client->last_building_code, NULL, 0) ==
+                BUILD_COMMAND_AVAILABLE) {
+            client->repeat_build_order_queued = false;
+            build_menu_selectlocation(clent, client->last_building_code);
+            if (client->menu.on_location_selected == build_menu_send_builder)
+                client->repeat_build_order_queued = true;
+        } else {
+            CMD_Button(clent, 2, build_argv);
+        }
         return;
     }
-    if (client->repeat_action != CLIENT_REPEAT_ACTION_SPELL || !client->last_spell_code) return;
-    item = S_AbilityItem(client->last_spell_code);
-    if (!S_AbilityHasCommand(item.ability)) return;
+    if (client->repeat_action != CLIENT_REPEAT_ACTION_SPELL) return;
 
-    /* A selected subgroup takes precedence over the caster recorded at the
-     * previous cast. Command dispatch and the eventual target callback both
-     * use the focused selection, so leave the complete selection untouched. */
     main = G_GetMainSelectedUnit(client);
     if (main) {
-        if (!G_UnitCanControl(client, main) || !G_UnitAbilityLevel(main, item.code)) return;
+        if (!G_GetClientRepeatSpell(client, main->class_id, &spell_code)) return;
     } else {
         if (!(number = client->last_spell_caster) || number >= globals.num_edicts) return;
         caster = &globals.edicts[number];
         if (!caster->inuse || caster->spawn_time != client->last_spell_caster_spawn_time ||
             !G_UnitCanControl(client, caster) || !G_UnitCanBeSelected(client, caster) ||
-            !G_UnitAbilityLevel(caster, item.code)) return;
-        /* With no current selection, fall back to the recorded caster. */
+            !G_GetClientRepeatSpell(client, caster->class_id, &spell_code)) return;
+        /* With no current selection, fall back to the most recent cast's unit type. */
         G_PrepareUnitShortcut(clent);
         snprintf(entity_arg, sizeof(entity_arg), "%u", number);
         CMD_Select(clent, 2, select_argv);
+        main = G_GetMainSelectedUnit(client);
     }
+
+    item = S_AbilityItem(spell_code);
+    if (!S_AbilityHasCommand(item.ability)) return;
+
+    /* A selected subgroup takes precedence over the caster recorded at the
+     * previous cast. Command dispatch and the eventual target callback both
+     * use the focused selection, so leave the complete selection untouched. */
+    if (!main || !G_UnitCanControl(client, main) || !G_UnitAbilityLevel(main, item.code)) return;
     memcpy(code_arg, &item.code, 4);
     code_arg[4] = '\0';
     CMD_Button(clent, 2, button_argv);
@@ -3142,14 +3269,6 @@ static void CMD_PortraitCameraDown(edict_t *clent, uint32_t argc, cstring_t argv
     clent->client->camera.target_controller = target;
     clent->client->camera.target_offset = (vec2_t){ 0, 0 };
     clent->client->camera.target_mode = CAMERA_TARGET_FOLLOW;
-}
-
-static int32_t G_ClientIndex(gameClient_t *client) {
-    ptrdiff_t index;
-
-    if (!client || !game.clients) return -1;
-    index = client - game.clients;
-    return index >= 0 && index < MAX_CLIENTS ? (int32_t)index : -1;
 }
 
 static void CMD_GamepadPortraitCameraDown(edict_t *clent, uint32_t argc, cstring_t argv[]) {

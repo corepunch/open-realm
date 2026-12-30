@@ -629,6 +629,7 @@ bool G_ClearBuildPlacementMode(edict_t *clent) {
     clent->client->menu.supports_order_queue = false;
     clent->client->menu.order_queued = false;
     clent->client->menu.order_queue_chained = false;
+    clent->client->repeat_build_order_queued = false;
     G_ClearBuildPlacementCursor(clent);
     return true;
 }
@@ -641,9 +642,11 @@ bool G_CancelBuildPlacement(edict_t *clent) {
 
 void build_menu_selectlocation(edict_t *ent, uint32_t building_id) {
     entityState_t cursor;
+    edict_t *selected[WC3_SELECTION_MAX];
     edict_t *worker;
     gameClient_t *owner;
     buildCommandState_t state;
+    uint32_t selected_count;
     char reason[128];
 
     if (!ent || !ent->client) return;
@@ -659,6 +662,14 @@ void build_menu_selectlocation(edict_t *ent, uint32_t building_id) {
             G_BuildError(ent, "Unable to build that structure.");
         return;
     }
+
+    selected_count = G_GetOrderedSelectedUnits(ent->client, selected, WC3_SELECTION_MAX);
+    ent->client->last_build_builder = worker->s.number;
+    ent->client->last_build_builder_spawn_time = worker->spawn_time;
+    ent->client->last_build_selection_count = selected_count;
+    FOR_LOOP(i, selected_count)
+        ent->client->last_build_selection[i] = selected[i]->s.number;
+    ent->client->repeat_build_order_queued = false;
 
     FillUnitData(&cursor, building_id, "stand");
     cursor.player = worker->s.player;

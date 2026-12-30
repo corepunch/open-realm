@@ -41,6 +41,7 @@
 #define WC3_JASS_DIALOG_WINDOW 0x4A444C47u // window ID; JDLG tag identifies the modal JASS choice window
 #define MAX_MESSAGE_SUBSCRIBERS 8 // callbacks; bounded because messages are synchronous and game-local
 #define MAX_UNIT_SELECT_SOUNDS 6 // sounds; largest UnitAckSounds *What variant list in ROC/TFT data
+#define WC3_SELECTION_MAX 24 // units; Reforged selection capacity, also bounds WC3 stack arrays
 #define BZ_STRINGIFY_INNER(value) #value
 #define BZ_STRINGIFY(value) BZ_STRINGIFY_INNER(value)
 #define MAX_ENTITIES MAX_GAME_ENTITIES
@@ -809,6 +810,9 @@ struct client_s {
     clientRepeatAction_t repeat_action;
     uint32_t last_spell_caster, last_spell_caster_spawn_time, last_spell_code;
     uint32_t last_building_code;
+    uint32_t last_build_builder, last_build_builder_spawn_time;
+    uint32_t last_build_selection_count, last_build_selection[WC3_SELECTION_MAX];
+    bool repeat_build_order_queued;
     edict_t *rally_indicator;
     playerMessage_t message;
     messageLog_t message_log;
@@ -3882,6 +3886,9 @@ int32_t G_MoonGlaiveResearchLevel(edict_t const *unit);
 
 // g_ai.c
 edict_t *G_GetMainSelectedUnit(gameClient_t *);
+void G_RecordClientRepeatSpell(gameClient_t *, uint32_t unit_type, uint32_t spell_code);
+bool G_GetClientRepeatSpell(gameClient_t *, uint32_t unit_type, uint32_t *spell_code);
+void G_ClearClientRepeatSpells(gameClient_t *);
 bool G_SelectedSubgroupAutocastAllOn(gameClient_t *, edict_t *, uint32_t);
 void Get_Commands_f(edict_t *);
 void CMD_CancelCommand(edict_t *ent);
@@ -4155,7 +4162,6 @@ extern int g_treeFallSounds[3];     /* Sound\Destructibles\TreeFall{1,2,3}.wav c
 extern uint8_t g_numTreeFallSounds;
 
 // g_command.c
-#define WC3_SELECTION_MAX 24 // units; Reforged selection capacity, also bounds WC3 stack arrays
 uint32_t G_SelectionLimit(void);
 int32_t G_CompareSelectionOrder(edict_t const *, edict_t const *);
 uint32_t G_GetOrderedSelectedUnits(gameClient_t *, edict_t * *, uint32_t);

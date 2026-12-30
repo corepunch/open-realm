@@ -8256,26 +8256,100 @@ TEST(wc3_building, build_placement_enables_shift_queue_targeting) {
     T_ASSERT(!clent->client->menu.order_queue_chained);
 }
 
-TEST(wc3_building, repeat_last_action_reopens_last_building_placement) {
+TEST(wc3_building, repeat_build_opens_build_menu_without_an_existing_build_order) {
+    static char const profile_slk[] =
+        "ID;PWXL;N;EBB;Y2;X2\n"
+        "C;Y1;X1;K\"id\"\nC;Y1;X2;K\"Builds\"\n"
+        "C;Y2;X1;K\"hpea\"\nC;Y2;X2;K\"hbar\"\nE\n";
+    slkTestData_t *rows, *old_rows;
     edict_t *clent;
-    uint32_t const barracks = MAKEFOURCC('h','b','a','r');
     cstring_t repeat[] = { "repeatlastspell" };
-    cstring_t point[] = { "point", "64", "64" };
-    edict_t *worker;
 
-    worker = building_begin_barracks_placement(&clent);
+    building_begin_barracks_placement(&clent);
+    rows = parse_slk_string(profile_slk);
+    old_rows = G_SetProfileRows(rows);
     /* A previously cast spell remains recorded, but choosing this building is newer. */
     clent->client->last_spell_code = MAKEFOURCC('A','H','h','b');
     T_ASSERT(G_CancelBuildPlacement(clent));
     T_NULL(clent->client->menu.on_location_selected);
+    T_ASSERT(G_UnitHasBuildMenu(G_GetMainSelectedUnit(clent->client)));
+    G_ClientCommand(clent, 1, repeat);
+
+    T_EQ(clent->client->menu.cmdbutton, build_menu_selectlocation);
+    T_NULL(clent->client->menu.on_location_selected);
+    T_EQ(clent->client->menu.build_project, 0);
+    G_SetProfileRows(old_rows);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_building, repeat_build_queues_after_existing_build_order_for_same_selection) {
+    static char const profile_slk[] =
+        "ID;PWXL;N;EBB;Y2;X2\n"
+        "C;Y1;X1;K\"id\"\nC;Y1;X2;K\"Builds\"\n"
+        "C;Y2;X1;K\"hpea\"\nC;Y2;X2;K\"hbar\"\nE\n";
+    slkTestData_t *rows, *old_rows;
+    edict_t *clent;
+    uint32_t const barracks = MAKEFOURCC('h','b','a','r');
+    cstring_t repeat[] = { "repeatlastspell" };
+    cstring_t point[] = { "point", "512", "64" };
+    vec2_t active_point = { 64.0f, 64.0f };
+    edict_t *worker = building_begin_barracks_placement(&clent);
+
+    rows = parse_slk_string(profile_slk);
+    old_rows = G_SetProfileRows(rows);
+    T_ASSERT(G_CancelBuildPlacement(clent));
+    T_ASSERT(G_IssueBuildOrder(worker, barracks, &active_point));
+    T_EQ(clent->client->last_build_builder, worker->s.number);
+    T_EQ(clent->client->last_build_selection_count, 1);
+    T_EQ(clent->client->last_build_selection[0], worker->s.number);
     G_ClientCommand(clent, 1, repeat);
 
     T_EQ(clent->client->menu.build_project, barracks);
     T_ASSERT(clent->client->menu.on_location_selected == build_menu_send_builder);
-    T_ASSERT(clent->client->menu.supports_order_queue);
-    T_EQ(clent->client->ps.stats[UI_PLAYERSTAT_CURSOR_FLAGS], CURSOR_INPUT_LOCATION_POINT);
+    T_ASSERT(clent->client->repeat_build_order_queued);
     G_ClientCommand(clent, 3, point);
+    T_EQ(G_UnitQueuedOrderCount(worker), 1);
     T_EQ(worker->orders->build_project, barracks);
+    T_ASSERT(!clent->client->repeat_build_order_queued);
+    T_NULL(clent->client->menu.on_location_selected);
+    G_SetProfileRows(old_rows);
+    free_slk_rows(rows);
+}
+
+TEST(wc3_building, repeat_build_opens_new_selected_builder_menu) {
+    static char const profile_slk[] =
+        "ID;PWXL;N;EBB;Y2;X2\n"
+        "C;Y1;X1;K\"id\"\nC;Y1;X2;K\"Builds\"\n"
+        "C;Y2;X1;K\"hpea\"\nC;Y2;X2;K\"hbar\"\nE\n";
+    slkTestData_t *rows, *old_rows;
+    static UnitProfile_t const worker_profile = { .builds = "hbar" };
+    edict_t *clent;
+    gameClient_t *client;
+    edict_t *first, *second;
+    cstring_t repeat[] = { "repeatlastspell" };
+
+    first = building_begin_barracks_placement(&clent);
+    rows = parse_slk_string(profile_slk);
+    old_rows = G_SetProfileRows(rows);
+    client = clent->client;
+    T_ASSERT(G_CancelBuildPlacement(clent));
+    second = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 128, -256);
+    second->data.UnitProfile = &worker_profile;
+    second->s.player = client->ps.number;
+    second->svflags |= SVF_MONSTER;
+    second->stand = unit_stand;
+    G_DeselectEntity(client, first);
+    G_SelectEntity(client, second);
+    T_ASSERT(G_UnitHasBuildMenu(G_GetMainSelectedUnit(client)));
+
+    G_ClientCommand(clent, 1, repeat);
+
+    T_EQ(G_GetMainSelectedUnit(client), second);
+    T_EQ(client->menu.cmdbutton, build_menu_selectlocation);
+    T_NULL(client->menu.on_location_selected);
+    T_EQ(client->menu.build_project, 0);
+    G_SetProfileRows(old_rows);
+    free_slk_rows(rows);
 }
 
 TEST(wc3_building, normal_build_click_clears_placement_overlay) {
