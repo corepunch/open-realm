@@ -26,6 +26,10 @@ static bool entity_is_pathing_ignored(edict_t const *ent);
 static bool SC2_GalaxyStoragePath(cstring_t name, string_t out, uint32_t size) {
     return Game_StoragePath(&gi, GAME_STORAGE_SAVE, GAME_STORAGE_WRITE, name, out, size);
 }
+static cstring_t SC2_GalaxyMapName(void) {
+    sc2Map_t const *map = SC2_MapCurrent();
+    return map && map->map_name[0] ? map->map_name : NULL;
+}
 
 static uint32_t G_WriteClientDatagram(edict_t *ent, uint8_t *data, uint32_t size) {
     (void)ent;
@@ -280,6 +284,16 @@ static uint64_t SC2_GalaxyUnitFilterFlags(void *ptr) {
 }
 static bool SC2_GalaxyUnitTestFlag(cstring_t type,int index) { return SC2_MapUnitTestFlag(type,index); }
 static bool SC2_GalaxyUnitTestAttribute(cstring_t type,int index) { return SC2_MapUnitTestAttribute(type,index); }
+static bool SC2_GalaxyUnitTypeExists(cstring_t type) { return SC2_MapUnitTypeExists(type); }
+static uint32_t SC2_GalaxyTechReverseCount(bool upgrade,cstring_t id) {
+    return upgrade ? SC2_MapTechUpgradeProducerCount(id) : SC2_MapTechUnitProducerCount(id);
+}
+static bool SC2_GalaxyTechReverseCommand(bool upgrade,cstring_t id,uint32_t index,char *ability,size_t cap,int32_t *command) {
+    sc2TechAction_t const *action=upgrade ? SC2_MapTechUpgradeProducerAt(id,index) :
+        SC2_MapTechUnitProducerAt(id,index);
+    if (!action || !ability || !cap || !command) return false;
+    strlcpy(ability,action->ability_id,cap); *command=action->command_index; return true;
+}
 
 static uint32_t SC2_ClientPlayer(edict_t const *ent) {
     return ent && ent->client ? ent->client->ps.number : 1;
@@ -896,6 +910,9 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_unit_filter_flags=SC2_GalaxyUnitFilterFlags;
     sc2_galaxy_unit_test_flag=SC2_GalaxyUnitTestFlag;
     sc2_galaxy_unit_test_attribute=SC2_GalaxyUnitTestAttribute;
+    sc2_galaxy_unit_type_exists=SC2_GalaxyUnitTypeExists;
+    sc2_galaxy_tech_reverse_count=SC2_GalaxyTechReverseCount;
+    sc2_galaxy_tech_reverse_command=SC2_GalaxyTechReverseCommand;
     sc2_galaxy_unit_transform = SC2_GalaxyUnitTransform;
 }
 
@@ -979,6 +996,7 @@ static bool SC2_LoadMap(cstring_t mapFilename, mapLoadYield_t yield) {
 
     /* Open Galaxy VM and load map scripts. */
     sc2_level.scriptsStarted = false;
+    sc2_galaxy_map_name = SC2_GalaxyMapName;
     /* SC2Map archives contain MapScript.galaxy below the map directory; use that
      * authoritative path before the development-only extracted-script fallback. */
     galaxy_set_script_dir(mapFilename);
@@ -1446,4 +1464,5 @@ struct game_export *GetGameAPI(struct game_import *import) {
 #include "tests/t_retail_economy_actions.h"
 #include "tests/t_retail_hud_card.h"
 #include "tests/t_campaign.h"
+#include "tests/t_retail_startup.h"
 #endif

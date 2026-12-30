@@ -30,6 +30,8 @@ void SC2_ProductionCancelSelected(struct edict_s *client, bool refund);
 void SC2_ProductionReset(void);
 void SC2_ProductionTick(void);
 uint32_t SC2_ProductionCountOutput(uint32_t player, cstring_t unit_id, sc2TechCountMode_t mode);
+uint32_t SC2_ProductionCountBehavior(uint32_t player,cstring_t behavior_id,sc2TechCountMode_t mode);
+uint32_t SC2_ProductionCountUnitBehavior(edict_t const *unit,cstring_t behavior_id,sc2TechCountMode_t mode);
 uint32_t SC2_ProductionCountRequirement(uint32_t player, sc2TechReqNode_t const *node,
                                         sc2TechCountMode_t mode, struct edict_s const *producer);
 bool SC2_ProductionHasQueuedUpgrade(uint32_t player, cstring_t upgrade_id,

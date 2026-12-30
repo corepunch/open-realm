@@ -393,6 +393,7 @@ sc2Map_t     *SC2_MapCurrent(void);
 cstring_t        SC2_MapResolveUnitModel(cstring_t unit_type);
 bool          SC2_MapResolveUnit(cstring_t unit_type, sc2MapObject_t *object);
 bool          SC2_MapUnitTypeAliasMatches(cstring_t unit_type, cstring_t alias);
+bool          SC2_MapUnitTypeExists(cstring_t unit_type);
 #ifdef BZ_TESTS
 bool          SC2_TestModelDataDefaultSkipsPI(cstring_t xml);
 bool          SC2_TestResolveModelDataPath(cstring_t xml, cstring_t model_id, string_t output, uint32_t output_size);

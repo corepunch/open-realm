@@ -46,7 +46,32 @@ typedef enum {
     SC2_GALAXY_EVENT_RESEARCH_PURCHASE,
     SC2_GALAXY_EVENT_VICTORY_EXIT,
     SC2_GALAXY_EVENT_VICTORY_PLAY_MISSION_AGAIN,
-    SC2_GALAXY_EVENT_PING
+    SC2_GALAXY_EVENT_PING,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_CHANGE_OWNER,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_BEHAVIOR_CHANGE,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_DAMAGE_ABSORBED,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_HEALED,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_ATTACKED2,
+    SC2_GALAXY_EVENT_TRIGGER_UNIT_STARTED_ATTACK2,
+    SC2_GALAXY_EVENT_TRIGGER_CAMERA_MOVE,
+    SC2_GALAXY_EVENT_TRIGGER_PLAYER_EFFECT_USED,
+    SC2_GALAXY_EVENT_TRIGGER_TARGET_MODE_UPDATE,
+    SC2_GALAXY_EVENT_TRIGGER_MOUSE_MOVED,
+    SC2_GALAXY_EVENT_TRIGGER_COMMAND_ERROR,
+    SC2_GALAXY_EVENT_TRIGGER_ALERT,
+    SC2_GALAXY_EVENT_TRIGGER_BATTLE_SELECTION,
+    SC2_GALAXY_EVENT_TRIGGER_CONVERSATION_STATE,
+    SC2_GALAXY_EVENT_TRIGGER_CUTSCENE_BOOKMARK,
+    SC2_GALAXY_EVENT_TRIGGER_CUTSCENE_END,
+    SC2_GALAXY_EVENT_TRIGGER_MOVIE_STARTED,
+    SC2_GALAXY_EVENT_TRIGGER_MOVIE_FINISHED,
+    SC2_GALAXY_EVENT_TRIGGER_MOVIE_FUNCTION,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_LAUNCHED,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_SELECTED,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_CANCELED,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_REPLAY,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_BIRTH,
+    SC2_GALAXY_EVENT_TRIGGER_PLANET_DEATH
 } sc2GalaxyEventType_t;
 typedef struct {
     int32_t player;
@@ -61,6 +86,11 @@ typedef struct {
             bool has_unit, under_construction, minimap;
             char unit_type[64];
         } ping;
+        struct {
+            int32_t unit, player, value, value2, ability;
+            float amount, point_x, point_y, point_z;
+            char text[64];
+        } trigger;
     } data;
 } sc2GalaxyEvent_t;
 void galaxy_emit_event(jass_t *vm, sc2GalaxyEventType_t type, sc2GalaxyEvent_t const *event);
@@ -76,6 +106,8 @@ void galaxy_close(jass_t *vm);
 
 /* galaxy_reset — reset trigger/unit/point/camera tables without closing VM. */
 void galaxy_reset(void);
+/* DateTime wall clock can be supplied by the embedding game; NULL uses time(2). */
+void galaxy_set_datetime_clock_source(int64_t (*source)(void));
 
 /* galaxy_get_natives — return the SC2 native function table for JASSHOST. */
 jassModule_t const *galaxy_get_natives(void);
@@ -172,6 +204,10 @@ extern bool (*sc2_galaxy_unit_threatens)(void *attacker, void *target, cstring_t
 extern uint64_t (*sc2_galaxy_unit_filter_flags)(void *ent);
 extern bool (*sc2_galaxy_unit_test_flag)(cstring_t type,int index);
 extern bool (*sc2_galaxy_unit_test_attribute)(cstring_t type,int index);
+extern cstring_t (*sc2_galaxy_map_name)(void);
+extern bool (*sc2_galaxy_unit_type_exists)(cstring_t type);
+extern uint32_t (*sc2_galaxy_tech_reverse_count)(bool upgrade,cstring_t id);
+extern bool (*sc2_galaxy_tech_reverse_command)(bool upgrade,cstring_t id,uint32_t index,char *ability,size_t cap,int32_t *command);
 enum { SC2_GALAXY_UNIT_FLAG_AI_CHANGELING = 55 };
 /* UnitTransformUnit — change a unit to a new catalog type; returns false if unknown. */
 extern bool (*sc2_galaxy_unit_transform)(void *ent, cstring_t newType);

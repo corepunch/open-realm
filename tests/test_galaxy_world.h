@@ -8,6 +8,22 @@ static bool galaxy_test_cliff_level(float x, float y, int32_t *level) {
     *level = (int32_t)(x + y);
     return true;
 }
+static cstring_t galaxy_test_map_name(void) { return "Authored Test Map"; }
+
+TEST(galaxy, vm_map_name_and_path_use_loaded_map_sources) {
+    gal_state_t s = gal_new();
+    galaxy_reset(); gal_use_natives();
+    sc2_galaxy_map_name = galaxy_test_map_name;
+    galaxy_set_script_dir("Campaign/Test/Maps/TestMap.SC2Map");
+    T_ASSERT(gal_parse(&s,
+        "native text GameMapName();\n"
+        "native string GameMapPath();\n"
+        "native void TestFail(string message);\n"
+        "void check_map() { if (GameMapName()!=\"Authored Test Map\") { TestFail(\"authored map name\"); } if (GameMapPath()!=\"Campaign/Test/Maps/TestMap.SC2Map\") { TestFail(\"loaded map path\"); } }\n"));
+    jass_callbyname(s.j, "check_map", false); T_ASSERT(!jass_rterror_pending(s.j));
+    sc2_galaxy_map_name = NULL; galaxy_set_script_dir("data/TRaynor01-galaxy");
+    galaxy_reset(); gal_destroy(&s);
+}
 
 TEST(galaxy, vm_world_height_and_cliff_level_use_map_callbacks) {
     gal_state_t s = gal_new();
@@ -125,5 +141,42 @@ TEST(galaxy, vm_ai_clock_pause_and_time) {
     jass_callbyname(s.j, "check_resumed", false); T_ASSERT(!jass_rterror_pending(s.j));
     galaxy_reset();
     jass_callbyname(s.j, "check_running", false); T_ASSERT(!jass_rterror_pending(s.j));
+    galaxy_reset(); gal_destroy(&s);
+}
+
+TEST(galaxy, vm_game_speed_and_global_time_scale_drive_game_clocks) {
+    gal_state_t s = gal_new();
+    galaxy_reset(); gal_use_natives();
+    T_ASSERT(gal_parse(&s,
+        "native int GameGetSpeedValue();\n"
+        "native fixed GameGetSpeed();\n"
+        "native void GameSetSpeedValue(int speed);\n"
+        "native int GameGetSpeedValueMinimum();\n"
+        "native void GameSetSpeedValueMinimum(int speed);\n"
+        "native void GameSetSpeedLocked(bool locked);\n"
+        "native bool GameIsSpeedLocked();\n"
+        "native void GameSetGlobalTimeScale(fixed scale);\n"
+        "native fixed GameGetGlobalTimeScale();\n"
+        "native fixed GameGetMissionTime();\n"
+        "native timer TimerCreate();\n"
+        "native void TimerStart(timer which, fixed duration, bool periodic, int timeType);\n"
+        "native fixed TimerGetElapsed(timer which);\n"
+        "native int RandomInt(int low, int high);\n"
+        "const int c_gameSpeedSlower=0; const int c_gameSpeedSlow=1; const int c_gameSpeedNormal=2; const int c_gameSpeedFast=3; const int c_gameSpeedFaster=4;\n"
+        "native void TestFail(string message);\n"
+        "timer gv_game_timer; timer gv_real_timer; int gv_seed_a; int gv_seed_b; int gv_seed_x; int gv_seed_y;\n"
+        "void configure() { if (c_gameSpeedSlower!=0 || c_gameSpeedSlow!=1 || c_gameSpeedNormal!=2 || c_gameSpeedFast!=3 || c_gameSpeedFaster!=4) { TestFail(\"retail speed enum\"); } GameSetSpeedValue(c_gameSpeedSlower); if (GameGetSpeedValue()!=c_gameSpeedSlower || GameGetSpeed()!=0.6) { TestFail(\"slower speed\"); } GameSetSpeedValue(c_gameSpeedSlow); if (GameGetSpeedValue()!=c_gameSpeedSlow || GameGetSpeed()!=0.8) { TestFail(\"slow speed\"); } GameSetSpeedValue(c_gameSpeedNormal); if (GameGetSpeedValue()!=c_gameSpeedNormal || GameGetSpeed()!=1.0) { TestFail(\"normal speed\"); } GameSetSpeedValue(c_gameSpeedFast); if (GameGetSpeedValue()!=c_gameSpeedFast || GameGetSpeed()!=1.2) { TestFail(\"fast speed\"); } GameSetSpeedValue(c_gameSpeedFaster); if (GameGetSpeedValue()!=c_gameSpeedFaster || GameGetSpeed()!=1.4) { TestFail(\"faster speed\"); } GameSetSpeedValueMinimum(c_gameSpeedFast); GameSetSpeedValue(c_gameSpeedSlower); if (GameGetSpeedValue()!=c_gameSpeedFast || GameGetSpeedValueMinimum()!=c_gameSpeedFast) { TestFail(\"speed minimum\"); } GameSetSpeedValueMinimum(c_gameSpeedSlower); GameSetSpeedValue(c_gameSpeedSlower); GameSetGlobalTimeScale(0.333); if (GameGetGlobalTimeScale()!=0.333) { TestFail(\"global scale get\"); } gv_game_timer=TimerCreate(); TimerStart(gv_game_timer, 10.0, true, 0); gv_real_timer=TimerCreate(); TimerStart(gv_real_timer, 10.0, true, 1); }\n"
+        "void lock_speed() { GameSetSpeedValue(c_gameSpeedFast); GameSetSpeedLocked(true); GameSetSpeedValue(c_gameSpeedFaster); if (!GameIsSpeedLocked() || GameGetSpeedValue()!=c_gameSpeedFast) { TestFail(\"speed lock\"); } }\n"
+        "void check_clock() { if (GameGetMissionTime()<0.198 || GameGetMissionTime()>0.200 || TimerGetElapsed(gv_game_timer)<0.198 || TimerGetElapsed(gv_game_timer)>0.200 || TimerGetElapsed(gv_real_timer)!=1.0) { TestFail(\"scaled game clock and unscaled real timer\"); } }\n"
+        "void seed_first() { GameSetSeed(1234); gv_seed_a=RandomInt(-2147483647-1,2147483647); GameSetSeedLocked(true); GameSetSeed(5678); gv_seed_b=RandomInt(0,1000000); }\n"
+        "void seed_second() { GameSetSeedLocked(false); GameSetSeed(1234); gv_seed_x=RandomInt(-2147483647-1,2147483647); GameSetSeedLocked(true); GameSetSeed(5678); gv_seed_y=RandomInt(0,1000000); if (gv_seed_a!=gv_seed_x || gv_seed_b!=gv_seed_y) { TestFail(\"seed repeat and lock\"); } }\n"
+        "void bad_scale() { GameSetGlobalTimeScale(-1.0); }\n"));
+    jass_callbyname(s.j, "configure", false); T_ASSERT(!jass_rterror_pending(s.j));
+    for (int i = 0; i < 10; i++) galaxy_tick(s.j);
+    jass_callbyname(s.j, "check_clock", false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j, "lock_speed", false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j, "seed_first", false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j, "seed_second", false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j, "bad_scale", false); T_ASSERT(jass_rterror_pending(s.j)); jass_rterror_clear(s.j);
     galaxy_reset(); gal_destroy(&s);
 }

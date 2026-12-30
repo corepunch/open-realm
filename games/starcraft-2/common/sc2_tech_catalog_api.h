@@ -381,6 +381,46 @@ sc2TechOutput_t const *SC2_MapTechActionOutput(sc2TechAction_t const *action,uin
         action->first_output+ordinal>=sc2_persistent_catalog->tech_outputs_count) return NULL;
     return &sc2_persistent_catalog->tech_outputs[action->first_output+ordinal];
 }
+static bool sc2_tech_reverse_match(sc2TechAction_t const *action,cstring_t id,bool upgrade) {
+    if (!action || !(action->value_mask&SC2_TECH_VALUE_COMMAND_INDEX)) return false;
+    if (upgrade) return (action->value_mask&SC2_TECH_VALUE_UPGRADE_ID) && !strcmp(action->upgrade_id,id);
+    for (uint32_t i=0;i<action->output_count;i++) {
+        sc2TechOutput_t const *out=SC2_MapTechActionOutput(action,i);
+        if (out && !strcmp(out->unit_id,id)) return true;
+    }
+    return false;
+}
+static bool sc2_tech_reverse_duplicate(uint32_t row,cstring_t id,bool upgrade) {
+    sc2TechAction_t const *action=&sc2_persistent_catalog->tech_actions[row];
+    for (uint32_t i=0;i<row;i++) {
+        sc2TechAction_t const *prev=&sc2_persistent_catalog->tech_actions[i];
+        if (prev->command_index==action->command_index && !strcmp(prev->ability_id,action->ability_id) &&
+            sc2_tech_reverse_match(prev,id,upgrade)) return true;
+    }
+    return false;
+}
+static sc2TechAction_t const *sc2_tech_reverse_at(cstring_t id,bool upgrade,uint32_t wanted) {
+    if (!sc2_persistent_catalog || !id || !*id) return NULL;
+    uint32_t seen=0;
+    for (uint32_t i=0;i<sc2_persistent_catalog->tech_actions_count;i++) {
+        sc2TechAction_t const *action=&sc2_persistent_catalog->tech_actions[i];
+        if (!sc2_tech_reverse_match(action,id,upgrade) || sc2_tech_reverse_duplicate(i,id,upgrade)) continue;
+        if (seen++==wanted) return action;
+    }
+    return NULL;
+}
+static uint32_t sc2_tech_reverse_count(cstring_t id,bool upgrade) {
+    if (!sc2_persistent_catalog || !id || !*id) return 0;
+    uint32_t count=0;
+    for (uint32_t i=0;i<sc2_persistent_catalog->tech_actions_count;i++)
+        if (sc2_tech_reverse_match(&sc2_persistent_catalog->tech_actions[i],id,upgrade) &&
+            !sc2_tech_reverse_duplicate(i,id,upgrade)) count++;
+    return count;
+}
+uint32_t SC2_MapTechUnitProducerCount(cstring_t id) { return sc2_tech_reverse_count(id,false); }
+sc2TechAction_t const *SC2_MapTechUnitProducerAt(cstring_t id,uint32_t n) { return sc2_tech_reverse_at(id,false,n); }
+uint32_t SC2_MapTechUpgradeProducerCount(cstring_t id) { return sc2_tech_reverse_count(id,true); }
+sc2TechAction_t const *SC2_MapTechUpgradeProducerAt(cstring_t id,uint32_t n) { return sc2_tech_reverse_at(id,true,n); }
 sc2TechRequirement_t const *SC2_MapTechActionRequirement(sc2TechAction_t const *action,uint32_t ordinal) {
     if (!sc2_persistent_catalog || !action || ordinal>=action->requirement_count ||
         action->first_requirement+ordinal>=sc2_persistent_catalog->action_requirements_count) return NULL;

@@ -156,7 +156,7 @@ TEST(galaxy, foundation_player_groups) {
         "PlayerGroupAdd(a, 2); PlayerGroupAdd(a, 7); PlayerGroupAdd(a, 2); b = PlayerGroupCopy(a);"
         "PlayerGroupRemove(a, 2); if (PlayerGroupCount(a) != 1 || !PlayerGroupHasPlayer(b, 2)) { TestFail(\"membership/copy\"); }"
         "PlayerGroupLoopBegin(b); while (!PlayerGroupLoopDone()) { sum = sum + PlayerGroupLoopCurrent();"
-        "PlayerGroupLoopBegin(a); if (PlayerGroupLoopCurrent() != 7) { TestFail(\"nested loop\"); } PlayerGroupLoopEnd();"
+        "UnitGroupLoopBegin(UnitGroupEmpty()); if (!UnitGroupLoopDone()) { TestFail(\"empty unit loop\"); } UnitGroupLoopEnd();"
         "PlayerGroupLoopStep(); } PlayerGroupLoopEnd(); if (sum != 9) { TestFail(\"outer loop\"); }"
         "PlayerGroupClear(b); if (PlayerGroupCount(b) != 0 || PlayerGroupPlayer(a, 1) != 7) { TestFail(\"clear/index\"); }"
         "if (PlayerGroupCount(PlayerGroupAll()) != 32 || PlayerGroupCount(PlayerGroupSingle(31)) != 1) { TestFail(\"player range\"); }"
@@ -203,12 +203,13 @@ TEST(galaxy, foundation_coroutine_loop_isolation) {
         .natives=gal_assert_natives,.galaxy_natives=galaxy_get_natives()));
     T_ASSERT(gal_parse(&s,
         "native void TestFail(string s); native void Wait(fixed seconds,int clock);"
+        "native void IntLoopBegin(int start,int end); native int IntLoopCurrent(); native void IntLoopEnd();"
         "native playergroup PlayerGroupSingle(int p); native void PlayerGroupLoopBegin(playergroup g);"
         "native int PlayerGroupLoopCurrent(); native void PlayerGroupLoopEnd(); int done=0;"
-        "void first() { PlayerGroupLoopBegin(PlayerGroupSingle(2)); Wait(0.0,0);"
-        "if (PlayerGroupLoopCurrent()!=2) { TestFail(\"first loop overwritten\"); } PlayerGroupLoopEnd(); done=done+1; }"
-        "void second() { PlayerGroupLoopBegin(PlayerGroupSingle(7)); Wait(0.0,0);"
-        "if (PlayerGroupLoopCurrent()!=7) { TestFail(\"second loop overwritten\"); } PlayerGroupLoopEnd(); done=done+1; }"
+        "void first() { IntLoopBegin(2,2); PlayerGroupLoopBegin(PlayerGroupSingle(2)); Wait(0.0,0);"
+        "if (IntLoopCurrent()!=2 || PlayerGroupLoopCurrent()!=2) { TestFail(\"first loop overwritten\"); } IntLoopEnd(); PlayerGroupLoopEnd(); done=done+1; }"
+        "void second() { IntLoopBegin(7,7); PlayerGroupLoopBegin(PlayerGroupSingle(7)); Wait(0.0,0);"
+        "if (IntLoopCurrent()!=7 || PlayerGroupLoopCurrent()!=7) { TestFail(\"second loop overwritten\"); } IntLoopEnd(); PlayerGroupLoopEnd(); done=done+1; }"
         "void verify() { if (done!=2) { TestFail(\"coroutines unfinished\"); } }"));
     jass_callbyname(s.j,"first",true); jass_callbyname(s.j,"second",true);
     jass_runevents(s.j); jass_runevents(s.j);

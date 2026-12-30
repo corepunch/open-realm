@@ -355,6 +355,40 @@ uint32_t SC2_ProductionCountOutput(uint32_t player,cstring_t unit_id,sc2TechCoun
     return count;
 }
 
+uint32_t SC2_ProductionCountUnitBehavior(edict_t const *unit,cstring_t id,sc2TechCountMode_t mode) {
+    if (!unit || !unit->inuse || !unit->unit.initialized || !id || !*id ||
+        mode<SC2_TECH_COUNT_QUEUED_ONLY || mode>SC2_TECH_COUNT_REVIVABLE_ONLY ||
+        mode==SC2_TECH_COUNT_QUEUED_ONLY) return 0;
+    bool const alive=SC2_UnitAlive(&unit->unit), incomplete=!unit->construction_complete;
+    bool include=false;
+    switch (mode) {
+        case SC2_TECH_COUNT_QUEUED_OR_BETTER:
+        case SC2_TECH_COUNT_IN_PROGRESS_OR_BETTER: include=alive; break;
+        case SC2_TECH_COUNT_IN_PROGRESS_ONLY:
+        case SC2_TECH_COUNT_INCOMPLETE_ONLY: include=alive && incomplete; break;
+        case SC2_TECH_COUNT_COMPLETE_ONLY: include=alive && !incomplete; break;
+        case SC2_TECH_COUNT_REVIVABLE_ONLY: include=!alive; break;
+        default: break;
+    }
+    if (!include) return 0;
+    uint32_t count=0;
+    for (uint32_t b=0;b<unit->unit.behavior_n;b++)
+        if (unit->unit.behaviors[b].count>0 && !strcmp(unit->unit.behaviors[b].link,id))
+            count+=(uint32_t)unit->unit.behaviors[b].count;
+    return count;
+}
+uint32_t SC2_ProductionCountBehavior(uint32_t player,cstring_t behavior_id,sc2TechCountMode_t mode) {
+    if (player>=SC2_TECHTREE_MAX_PLAYERS || !behavior_id || !*behavior_id ||
+        mode<SC2_TECH_COUNT_QUEUED_ONLY || mode>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;
+    uint32_t count=0;
+    for (uint32_t i=globals.max_clients;i<globals.num_edicts;i++) {
+        edict_t const *unit=&globals.edicts[i];
+        if (!unit->inuse || !unit->unit.initialized || unit->s.player!=player) continue;
+        count+=SC2_ProductionCountUnitBehavior(unit,behavior_id,mode);
+    }
+    return count;
+}
+
 uint32_t SC2_ProductionCountUpgrade(uint32_t player,cstring_t upgrade_id,int32_t mode) {
     if (player>=SC2_TECHTREE_MAX_PLAYERS || !upgrade_id || !*upgrade_id ||
         mode<SC2_TECH_COUNT_QUEUED_ONLY || mode>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;

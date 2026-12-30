@@ -422,7 +422,7 @@ TEST(sc2_campaign, retail_unit_type_flags_and_changeling_state_match_catalog) {
     T_ASSERT(!jass_rterror_pending(vm));
     if (jass_rterror_pending(vm)) return;
     cstring_t const natives[] = { "UnitCreate", "UnitGroupUnit", "UnitTypeTestFlag",
-        "UnitTypeTestAttribute", "UnitTestState", "UnitSetCustomValue" };
+        "UnitTypeTestAttribute", "UnitTypeFromString", "UnitTestState", "UnitSetCustomValue" };
     bool available = true;
     for (uint32_t i = 0; i < sizeof(natives) / sizeof(natives[0]); ++i) {
         if (!jass_hasfunction(vm, natives[i])) available = false;
@@ -430,19 +430,53 @@ TEST(sc2_campaign, retail_unit_type_flags_and_changeling_state_match_catalog) {
     T_ASSERT(available);
     if (!available) return;
 
+    sc2TechAction_t const *scv_command=SC2_MapTechUnitProducerAt("SCV",0);
+    T_NOT_NULL(scv_command);
+    if (!scv_command) return;
+    T_ASSERT(scv_command->value_mask&SC2_TECH_VALUE_COMMAND_INDEX);
+    bool scv_output=false;
+    for (uint32_t i=0;i<scv_command->output_count;i++) {
+        sc2TechOutput_t const *output=SC2_MapTechActionOutput(scv_command,i);
+        if (output && !strcmp(output->unit_id,"SCV")) scv_output=true;
+    }
+    T_ASSERT(scv_output);
+    T_ASSERT(SC2_TechTreeActionCount("CommandCenter")==SC2_MapTechActionCount("CommandCenter"));
+    sc2TechAction_t const *cc_action=SC2_MapTechAction("CommandCenter",0);
+    T_NOT_NULL(cc_action);
+    if (cc_action) {
+        bool cc_scv_output=false;
+        for (uint32_t i=0;i<cc_action->output_count;i++) {
+            sc2TechOutput_t const *output=SC2_MapTechActionOutput(cc_action,i);
+            if (output && !strcmp(output->unit_id,"SCV")) cc_scv_output=true;
+        }
+        T_ASSERT(cc_scv_output);
+    }
+
     uint32_t first_edict = globals.num_edicts;
-    char script[] =
+    char script[2048];
+    snprintf(script,sizeof(script),
         "void sc2_retail_unit_type_probe(){"
         "unit c=UnitGroupUnit(UnitCreate(1,\"Changeling\",0,1,Point(4.0,4.0),0.0),1);"
         "unit m=UnitGroupUnit(UnitCreate(1,\"Marine\",0,1,Point(6.0,4.0),0.0),1);"
-        "if(c!=null){int result=0;"
+        "int techResult=0;"
+        "if(UnitTypeFromString(\"SCV\")!=null){techResult+=1;}"
+        "if(UnitTypeFromString(\"\")==null){techResult+=2;}"
+        "if(UnitTypeFromString(\"NoSuchUnit\")==null){techResult+=4;}"
+        "bool foundSCV=false;int seenOutputs=0;int i=0;"
+        "for(;i<TechTreeUnitProducesUnitCount(\"CommandCenter\");i+=1){"
+        "seenOutputs+=1;if(TechTreeUnitProducesUnit(\"CommandCenter\",i)==\"SCV\"){foundSCV=true;}}"
+        "if(foundSCV){techResult+=8;}"
+        "if(TechTreeUnitProducedAbilCmdCount(\"SCV\")>0){techResult+=16;}"
+        "abilcmd produced=TechTreeUnitProducedAbilCmd(\"SCV\",0);"
+        "if(AbilityCommandGetAbility(produced)==\"%s\"&&AbilityCommandGetCommand(produced)==%d){techResult+=32;}"
+        "if(c!=null){UnitSetCustomValue(c,60,seenOutputs);UnitSetCustomValue(c,62,techResult);int result=0;"
         "if(UnitTypeTestFlag(\"SCV\",3)){result+=1;}"
         "if(UnitTypeTestFlag(\"Marine\",2)){result+=2;}"
         "if(UnitTypeTestFlag(\"Marine\",3)){result+=4;}"
         "if(UnitTypeTestAttribute(\"Marine\",2)){result+=8;}"
         "if(UnitTypeTestAttribute(\"SCV\",7)){result+=16;}"
         "if(UnitTestState(c,38)){result+=32;} if(UnitTestState(m,38)){result+=64;}"
-        "UnitSetCustomValue(c,63,result);}}";
+        "UnitSetCustomValue(c,63,result);}}",scv_command->ability_id,scv_command->command_index);
     bool loaded = jass_dobuffer_ex(vm, script, JASS_MODE_GALAXY);
     T_ASSERT(loaded);
     T_ASSERT(!jass_rterror_pending(vm));
@@ -463,6 +497,8 @@ TEST(sc2_campaign, retail_unit_type_flags_and_changeling_state_match_catalog) {
         if (!ent->inuse || !ent->unit.initialized) continue;
         if (!strcasecmp(ent->unit.type, "Changeling")) {
             found_changeling = true;
+            T_FEQ(ent->unit.custom[60], 4.0f, 0.001f);
+            T_FEQ(ent->unit.custom[62], 63.0f, 0.001f);
             T_FEQ(ent->unit.custom[63], 43.0f, 0.001f);
         }
         if (!strcasecmp(ent->unit.type, "Changeling") || !strcasecmp(ent->unit.type, "Marine")) {

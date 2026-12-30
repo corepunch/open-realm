@@ -128,6 +128,7 @@ static bool sc2_tech_requirement_allows(uint32_t player,cstring_t requirement_id
                                        sc2TechRequirementKind_t kind,edict_t const *producer) {
     if (player>=SC2_TECHTREE_MAX_PLAYERS) return false;
     if (!requirement_id || !*requirement_id) return true;
+    if (!SC2_TechTreeRequirementsEnabled(player) || !SC2_TechTreeSpecificRequirementEnabled(player,requirement_id)) return true;
     uint32_t const count=SC2_MapTechRequirementCount(requirement_id,kind);
     if (!count) return false;
     uint32_t stack[64];
@@ -162,6 +163,11 @@ static bool sc2_tech_action_command_allows(uint32_t player,sc2TechAction_t const
 static bool sc2_tech_action_allows(edict_t const *producer,uint32_t player,
                                    sc2TechAction_t const *action,bool check_use,bool check_show) {
     if (player>=SC2_TECHTREE_MAX_PLAYERS || !action || !sc2_tech_action_command_allows(player,action)) return false;
+    if ((action->value_mask&SC2_TECH_VALUE_UPGRADE_ID) && !SC2_TechTreeUpgradeAllowed(player,action->upgrade_id)) return false;
+    for (uint32_t i=0;i<action->output_count;i++) {
+        sc2TechOutput_t const *output=SC2_MapTechActionOutput(action,i);
+        if (output && !SC2_TechTreeUnitAllowed(player,output->unit_id)) return false;
+    }
     if (check_use && (action->value_mask&SC2_TECH_VALUE_USE_REQUIREMENT) &&
         !sc2_tech_requirement_allows(player,action->use_requirement_id,SC2_TECH_REQ_USE,producer)) return false;
     if (check_show && (action->value_mask&SC2_TECH_VALUE_SHOW_REQUIREMENT) &&
@@ -201,9 +207,28 @@ static bool sc2_tech_catalog_upgrade_max_query(cstring_t upgrade_id,uint32_t *ma
     *max_level=info.max_level;
     return true;
 }
+static uint32_t sc2_tech_catalog_unit_progress_query(uint32_t player,cstring_t unit_id,int32_t count_type) {
+    if (count_type<SC2_TECH_COUNT_QUEUED_ONLY || count_type>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;
+    return SC2_ProductionCountOutput(player,unit_id,(sc2TechCountMode_t)count_type);
+}
+static uint32_t sc2_tech_catalog_behavior_progress_query(uint32_t player,cstring_t behavior_id,int32_t count_type) {
+    if (count_type<SC2_TECH_COUNT_QUEUED_ONLY || count_type>SC2_TECH_COUNT_REVIVABLE_ONLY) return 0;
+    return SC2_ProductionCountBehavior(player,behavior_id,(sc2TechCountMode_t)count_type);
+}
+static bool sc2_tech_catalog_unit_behavior_progress_query(edict_t const *unit,cstring_t behavior_id,
+                                                            int32_t count_type,uint32_t *count) {
+    if (count_type<SC2_TECH_COUNT_QUEUED_ONLY || count_type>SC2_TECH_COUNT_REVIVABLE_ONLY || !count) return false;
+    *count=SC2_ProductionCountUnitBehavior(unit,behavior_id,(sc2TechCountMode_t)count_type);
+    return true;
+}
 
 void SC2_TechTreeBindCatalog(void) {
     SC2_TechTreeBindDefaultQuery(sc2_tech_catalog_default_query);
     SC2_TechTreeBindUpgradeMaxQuery(sc2_tech_catalog_upgrade_max_query);
     SC2_TechTreeBindUpgradeProgressQuery(SC2_ProductionCountUpgrade);
+    SC2_TechTreeBindUnitProgressQuery(sc2_tech_catalog_unit_progress_query);
+    SC2_TechTreeBindBehaviorProgressQuery(sc2_tech_catalog_behavior_progress_query);
+    SC2_TechTreeBindUnitBehaviorProgressQuery(sc2_tech_catalog_unit_behavior_progress_query);
+    SC2_TechTreeBindActionQuery(SC2_MapTechActionCount,SC2_MapTechAction);
+    SC2_TechTreeBindOutputQuery(SC2_MapTechActionOutput);
 }
