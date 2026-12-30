@@ -54,7 +54,6 @@ void  attack_melee(edict_t *self);
 void  attack_melee_cooldown(edict_t *self);
 void  attack_ranged(edict_t *self);
 void  attack_ranged_cooldown(edict_t *self);
-bool  attack_menu_selecttarget(edict_t *ent, edict_t *target);
 void  M_MoveFrame(edict_t *self);
 void  G_RunEntity(edict_t *ent);
 void  Unit_TestResetStatusUpdateCounts(void);
@@ -839,6 +838,8 @@ TEST(wc3_combat, attack_button_accepts_owned_building) {
     edict_t *clent = &g_edicts[0];
     edict_t *attacker = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0.0f, 0.0f);
     edict_t *building = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 100.0f, 0.0f);
+    char target_number[16];
+    cstring_t command[] = { "attacktarget", target_number };
 
     clent->s.player = 0;
     attacker->s.player = 0;
@@ -852,7 +853,8 @@ TEST(wc3_combat, attack_button_accepts_owned_building) {
     building->health.value = 100.0f;
     building->health.max_value = 100.0f;
 
-    T_ASSERT(attack_menu_selecttarget(clent, building));
+    snprintf(target_number, sizeof(target_number), "%u", building->s.number);
+    G_ClientCommand(clent, 2, command);
     T_ASSERT(attacker->goalentity == building);
 }
 
