@@ -66,6 +66,19 @@ TEST(galaxy, vm_scalar_string_and_timer_values) {
     galaxy_reset(); gal_destroy(&s);
 }
 
+TEST(galaxy, timer_storage_grows_and_survives_callback_allocation) {
+    gal_state_t s=gal_new(); galaxy_reset(); gal_use_natives();
+    T_ASSERT(gal_parse(&s,
+        "const int c_timeReal=1; native timer TimerCreate(); native void TimerStart(timer t,fixed d,bool repeat,int timeType); native fixed TimerGetRemaining(timer t); native fixed TimerGetDuration(timer t);\n"
+        "native trigger TriggerCreate(string name); native void TriggerAddEventTimer(trigger t,timer which); native void TestFail(string msg); timer gv_timer; int gv_fired=0;\n"
+        "bool on_expire(bool conditions,bool actions){int i=0; gv_fired=gv_fired+1; while(i<300){TimerCreate(); i=i+1;} TimerStart(gv_timer,1.0,false,c_timeReal); return true;}\n"
+        "void main(){gv_timer=TimerCreate(); TriggerAddEventTimer(TriggerCreate(\"on_expire\"),gv_timer); TimerStart(gv_timer,0.01,false,c_timeReal);}\n"
+        "void verify(){if(gv_fired!=1||TimerGetRemaining(gv_timer)<=0.9||TimerGetDuration(gv_timer)!=1.0){TestFail(\"timer callback allocation stability\");}}"));
+    jass_callbyname(s.j,"main",false); T_ASSERT(!jass_rterror_pending(s.j));
+    galaxy_tick(s.j); jass_callbyname(s.j,"verify",false); T_ASSERT(!jass_rterror_pending(s.j));
+    galaxy_reset(); gal_destroy(&s);
+}
+
 TEST(galaxy, vm_pure_string_color_point_and_bitmask_values) {
     gal_state_t s = gal_new();
     galaxy_reset(); gal_use_natives();

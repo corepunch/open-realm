@@ -29,12 +29,17 @@ struct jass_var {
     jassref_t *ref;
     bool constant;
     bool array;
-    struct {
-        jassdict_t *locals;
-        uint32_t returnstack;
-        bool done;
-        bool break_pending;  /* set by Galaxy `break`; cleared by eval_LOOP */
-    } env;
+    uint8_t array_dims;
+    uint32_t array_bound;
+    union {
+        jassdict_t *record_fields;
+        struct {
+            jassdict_t *locals;
+            uint32_t returnstack;
+            bool done;
+            bool break_pending;  /* set by Galaxy `break`; cleared by eval_LOOP */
+        } env;
+    };
     jassArray_t *_array;
 };
 
@@ -48,12 +53,17 @@ struct jass_type {
     jassType_t const *inherit;
     jassType_t *next;
     cstring_t name;
+    jassarg_t *fields;
+    bool record;
 };
 
 struct jass_arg {
     jassarg_t *next;
     jassType_t const *type;
     cstring_t name;
+    bool array;
+    uint8_t array_dims;
+    uint32_t array_bound;
 };
 
 struct jass_function {
@@ -99,6 +109,8 @@ struct jass_coroutine_frame {
     bool return_boolean;
     bool negate_condition;
     bool condition_result;
+    bool host_tag_changes;
+    uint32_t host_tag_restore;
 };
 
 struct jass_coroutine {
@@ -108,6 +120,8 @@ struct jass_coroutine {
     uint32_t wake_time;
     bool yielded;
     bool done;
+    bool stop_requested;
+    uint32_t host_tag;
     void *host_data;
     void (*host_data_destroy)(void *);
     bool (*wait_predicate)(jass_t *, void *);

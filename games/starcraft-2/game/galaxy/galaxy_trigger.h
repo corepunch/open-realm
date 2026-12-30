@@ -1,22 +1,51 @@
 /* galaxy_trigger.h — trigger natives */
 
 #define MAX_SC2_TRIGGERS  1024 /* Resolved TStory01 registers 897 triggers; archive graph has 925 call sites. */
+extern bool (*sc2_galaxy_storage_path)(cstring_t name, string_t out, uint32_t size);
+static int32_t sc2_unitref_resolve(jass_t *j, int32_t ref);
 typedef struct {
-    int32_t id; cstring_t func; bool mapinit, enabled, wrapper_conds[2]; int32_t exec_count;
+    int32_t id; cstring_t func; bool mapinit, enabled, wrapper_conds[2], eval_wrapper; int32_t exec_count, eval_count;
 } sc2trig_t;
 static sc2trig_t sc2_trigs[MAX_SC2_TRIGGERS];
 static uint32_t sc2_trig_n;
 static int32_t  sc2_trig_next_id = 1;
 static int32_t  sc2_trig_current;
+typedef struct { handle_t thread; uint32_t ticket; bool acquired, cancelled; } sc2trigqwait_t;
+typedef struct { int32_t group, need, skip_trig; uint32_t votes; bool conds, wait, fired; } sc2skip_t;
+static sc2skip_t sc2_skips[16];
+static uint32_t sc2_skip_n;
+static uint32_t sc2_trig_qdepth;
+static handle_t sc2_trig_qowner;
+static sc2trigqwait_t *sc2_trig_qwaits[1024];
+static uint32_t sc2_trig_qwait_n, sc2_trig_qticket;
+static bool sc2_trig_qpaused;
+static bool sc2_trig_debug_on = true;
+static bool sc2_trig_debug_types[64];
+static bool sc2_trig_debug_type_set[64];
+static char sc2_trig_debug_files[64][96];
+static void sc2_trigger_queue_reset(void) {
+    sc2_trig_qdepth = 0;
+    sc2_trig_qpaused = false; sc2_trig_qowner = NULL; sc2_skip_n = 0;
+    sc2_trig_qwait_n = sc2_trig_qticket = 0;
+    sc2_trig_debug_on = true;
+    memset(sc2_trig_debug_types, 0, sizeof(sc2_trig_debug_types));
+    memset(sc2_trig_debug_type_set, 0, sizeof(sc2_trig_debug_type_set));
+    memset(sc2_trig_debug_files, 0, sizeof(sc2_trig_debug_files));
+}
+static void sc2_trigger_queue_tick(jass_t *j);
+static bool sc2_trigger_name_valid(cstring_t name) {
+    if (!name || !(isalpha((unsigned char)*name) || *name == '_')) return false;
+    for (name++; *name; name++) if (!isalnum((unsigned char)*name) && *name != '_') return false;
+    return true;
+}
 
 /* Compile the no-arg wrapper Galaxy needs around `bool f(bool testConds, bool runActions)`. */
-static bool sc2_prepare_trigger_wrapper(jass_t *j, cstring_t funcname, bool testConds, char *name, uint32_t name_n) {
+static bool sc2_prepare_trigger_wrapper(jass_t *j, sc2trig_t *trig, bool testConds, char *name, uint32_t name_n) {
     jass_t *root = jass_getroot(j);
-    sc2trig_t *trig = NULL;
     uint32_t slot = testConds ? 1 : 0;
-    snprintf(name, name_n, "__trig_%llx_%d", (unsigned long long)(uintptr_t)funcname, testConds ? 1 : 0);
-    for (uint32_t i = 0; i < sc2_trig_n; i++)
-        if (sc2_trigs[i].func == funcname) { trig = &sc2_trigs[i]; break; }
+    cstring_t funcname = trig ? trig->func : NULL;
+    if (!funcname) return false;
+    snprintf(name, name_n, "__trig_%d_%d", trig->id, testConds ? 1 : 0);
     if (trig && trig->wrapper_conds[slot]) return true;
     char code[512];
     snprintf(code, sizeof(code), "void %s() { %s(%s, true); }", name, funcname, testConds ? "true" : "false");
@@ -36,29 +65,40 @@ static bool sc2_prepare_trigger_wrapper(jass_t *j, cstring_t funcname, bool test
 
 static void sc2_log_trigger_error(jass_t *root, cstring_t funcname) {
     if (!jass_rterror_pending(root)) return;
+    galaxy_mapinit_note_error(funcname, jass_rterror_message(root));
     fprintf(stderr, "galaxy trigger %s: runtime error: %s\n", funcname, jass_rterror_message(root));
     jass_rterror_clear(root);
 }
 
 /* Map-init and TriggerExecute. waitDone shares the active coroutine; a fresh fire starts one. */
-static void sc2_fire_trigger_func(jass_t *j, cstring_t funcname, bool testConds, bool as_coroutine) {
+static void sc2_fire_trigger_func(jass_t *j, sc2trig_t *trig, bool testConds, bool as_coroutine) {
     jass_t *root = jass_getroot(j);
+    cstring_t funcname = trig ? trig->func : NULL;
+    int32_t saved = sc2_trig_current;
+    if (!funcname) return;
     char name[128];
 #ifdef SC2_DEBUG_CUTSCENE
     fprintf(stderr, "sc2_fire_trigger_func: calling %s (coroutine=%d)\n", funcname, as_coroutine);
 #endif
-    if (!sc2_prepare_trigger_wrapper(j, funcname, testConds, name, sizeof(name))) return;
-    if (as_coroutine) jass_startcoroutinebyname(root, name);
-    else if (!jass_callcoroutinebyname(root, name)) jass_callbyname(root, name, false);
+    if (!sc2_prepare_trigger_wrapper(j, trig, testConds, name, sizeof(name))) return;
+    if (trig) { sc2_trig_current = trig->id; trig->exec_count++; }
+    if (as_coroutine) {
+        jasscoroutine_t *co = jass_startcoroutinebyname(root, name);
+        if (trig && co) jass_coroutinetag(co, (uint32_t)trig->id);
+    }
+    else if (!trig || !jass_callcoroutinebynamewithtag(root, name, (uint32_t)trig->id)) jass_callbyname(root, name, false);
+    sc2_trig_current = saved;
     if (!as_coroutine) sc2_log_trigger_error(root, funcname);
 }
 
 /* Event callbacks run on the VM stack so Event* natives see the response for the whole call.
  * testConds stays true so an authored filter can return before the actions. */
-static bool sc2_fire_named_sync(jass_t *j, cstring_t funcname) {
+static bool sc2_fire_named_sync(jass_t *j, sc2trig_t *trig) {
+    cstring_t funcname = trig ? trig->func : NULL;
+    if (!funcname) return false;
     jass_t *root = jass_getroot(j);
     char name[128];
-    if (!sc2_prepare_trigger_wrapper(j, funcname, true, name, sizeof(name))) return false;
+    if (!sc2_prepare_trigger_wrapper(j, trig, true, name, sizeof(name))) return false;
     jass_callbyname(root, name, false);
     sc2_log_trigger_error(root, funcname);
     return true;
@@ -73,6 +113,10 @@ static int32_t sc2_trigger_id(jass_t *j, int index) {
 static uint32_t sc2_TriggerCreate(jass_t *j) {
     cstring_t name = jass_checkstring(j, 1);
     int32_t id = 0;
+    if (name && !sc2_trigger_name_valid(name)) {
+        jass_rterror(j, "Galaxy trigger function name is not an identifier");
+        return jass_pushnullhandle(j, "trigger");
+    }
     if (name && sc2_trig_n >= MAX_SC2_TRIGGERS) {
         jass_rterror(j, "Galaxy trigger table full");
         return jass_pushnullhandle(j, "trigger");
@@ -97,7 +141,11 @@ static uint32_t sc2_TriggerEnable(jass_t *j) {
     if (t) t->enabled = jass_checkboolean(j, 2);
     return 0;
 }
-static uint32_t sc2_TriggerStop(jass_t *j)        { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_TriggerStop(jass_t *j) {
+    int32_t id = sc2_trigger_id(j, 1);
+    if (id > 0) jass_stopcoroutinetag(j, (uint32_t)id);
+    return jass_pushnull(j);
+}
 static uint32_t sc2_TriggerGetCurrent(jass_t *j) {
     return sc2_trig_current ? jass_pushlighthandle(j, (handle_t)(uintptr_t)sc2_trig_current, "trigger")
                             : jass_pushnullhandle(j, "trigger");
@@ -105,6 +153,51 @@ static uint32_t sc2_TriggerGetCurrent(jass_t *j) {
 static uint32_t sc2_TriggerGetExecCount(jass_t *j) {
     sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
     return jass_pushinteger(j, t ? t->exec_count : 0);
+}
+static uint32_t sc2_TriggerResetCounts(jass_t *j) {
+    sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
+    if (t) t->exec_count = t->eval_count = 0;
+    return 0;
+}
+static uint32_t sc2_TriggerGetEvalCount(jass_t *j) {
+    sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
+    return jass_pushinteger(j, t ? t->eval_count : 0);
+}
+static uint32_t sc2_TriggerEvaluate(jass_t *j) {
+    sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
+    if (!t || !t->func) return jass_pushboolean(j, false);
+    char name[128], code[512];
+    snprintf(name, sizeof(name), "__trig_eval_%d", t->id);
+    if (!t->eval_wrapper) {
+        snprintf(code, sizeof(code), "bool %s() { return %s(true, false); }", name, t->func);
+        char *buf = strdup(code);
+        bool ok = jass_dobuffer_ex(jass_getroot(j), buf, JASS_MODE_GALAXY);
+        free(buf);
+        if (!ok) return jass_pushboolean(j, false);
+        t->eval_wrapper = true;
+    }
+    t->eval_count++;
+    jass_callbyname(jass_getroot(j), name, false);
+    bool result = jass_checkboolean(j, -1);
+    jass_pop(j, 1);
+    return jass_pushboolean(j, result);
+}
+static uint32_t sc2_TriggerGetFunction(jass_t *j) {
+    sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
+    return jass_pushstring(j, t && t->func ? t->func : "");
+}
+static uint32_t sc2_TriggerFind(jass_t *j) {
+    cstring_t fn = jass_checkstring(j, 1);
+    for (uint32_t i = 0; i < sc2_trig_n; i++)
+        if (sc2_trigs[i].func && !strcmp(sc2_trigs[i].func, fn))
+            return jass_pushlighthandle(j, (handle_t)(uintptr_t)sc2_trigs[i].id, "trigger");
+    return jass_pushnullhandle(j, "trigger");
+}
+static uint32_t sc2_TriggerActiveCount(jass_t *j) {
+    int32_t id = sc2_trigger_id(j, 1);
+    uint32_t count = id > 0 ? jass_countcoroutinetag(j, (uint32_t)id) : 0;
+    if (id && id == sc2_trig_current && !jass_countcoroutinetag(j, (uint32_t)id)) count++;
+    return jass_pushinteger(j, (int32_t)count);
 }
 static uint32_t sc2_TriggerIsEnabled(jass_t *j) {
     sc2trig_t *t = sc2_trig_by_id(sc2_trigger_id(j, 1));
@@ -121,11 +214,37 @@ static uint32_t sc2_TriggerExecute(jass_t *j) {
             fprintf(stderr, "TriggerExecute: %s testConds=%d waitDone=%d\n",
                     sc2_trigs[i].func, testConds, waitDone);
 #endif
-            sc2_fire_trigger_func(j, sc2_trigs[i].func, testConds, !waitDone);
+            sc2_fire_trigger_func(j, &sc2_trigs[i], testConds, !waitDone);
             break;
         }
     }
     return jass_pushnull(j);
+}
+
+typedef struct { int32_t id, count; bool done; } sc2trigwait_t;
+static bool sc2_trigger_wait_ready(jass_t *j, void *data) {
+    sc2trigwait_t *wait = data;
+    sc2trig_t *trig = sc2_trig_by_id(wait->id);
+    if (!trig || trig->exec_count == wait->count) return false;
+    return !wait->done || jass_countcoroutinetag(j, (uint32_t)wait->id) == 0;
+}
+static void sc2_trigger_wait_free(void *data) { free(data); }
+static uint32_t sc2_TriggerWaitForTrigger(jass_t *j) {
+    int32_t id = sc2_trigger_id(j, 1);
+    bool done = jass_checkboolean(j, 2);
+    sc2trig_t *trig = sc2_trig_by_id(id);
+    if (!trig) return jass_pushnull(j);
+    sc2trigwait_t *wait = malloc(sizeof(*wait));
+    if (!wait) { jass_rterror(j, "Galaxy trigger wait allocation failed"); return 0; }
+    *wait = (sc2trigwait_t){ .id = id, .count = trig->exec_count, .done = done };
+    jass_waituntil(j, sc2_trigger_wait_ready, wait, sc2_trigger_wait_free);
+    return 0;
+}
+static void sc2_trigger_queue_tick(jass_t *j) {
+    if (sc2_trig_qowner && !jass_threadactive(j, sc2_trig_qowner)) {
+        sc2_trig_qowner = NULL;
+        sc2_trig_qdepth = 0;
+    }
 }
 
 static uint32_t sc2_TriggerAddEventMapInit(jass_t *j) {
@@ -136,13 +255,82 @@ static uint32_t sc2_TriggerAddEventMapInit(jass_t *j) {
     return jass_pushnull(j);
 }
 
-static uint32_t sc2_TriggerSkippableBegin(jass_t *j) { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_TriggerSkippableEnd(jass_t *j)   { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_TriggerQueueEnter(jass_t *j)     { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_TriggerQueueExit(jass_t *j)      { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_TriggerQueueIsEmpty(jass_t *j)   { return jass_pushboolean(j, true); }
-static uint32_t sc2_TriggerQueuePause(jass_t *j)     { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_TriggerQueueClear(jass_t *j)     { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_TriggerSkippableBegin(jass_t *j) {
+    int32_t group = (int32_t)(uintptr_t)jass_checkhandle(j, 1, "playergroup");
+    int32_t need = jass_checkinteger(j, 2), trig = sc2_trigger_id(j, 3);
+    if (need < 0) { jass_rterror(j, "TriggerSkippableBegin requires a nonnegative player count"); return 0; }
+    if (sc2_skip_n == sizeof(sc2_skips) / sizeof(sc2_skips[0])) {
+        jass_rterror(j, "TriggerSkippableBegin nesting limit reached"); return 0;
+    }
+    sc2_skips[sc2_skip_n++] = (sc2skip_t){ .group = group, .need = need, .skip_trig = trig,
+        .conds = jass_checkboolean(j, 4), .wait = jass_checkboolean(j, 5) };
+    return 0;
+}
+static uint32_t sc2_TriggerSkippableEnd(jass_t *j) {
+    if (!sc2_skip_n) { jass_rterror(j, "TriggerSkippableEnd without begin"); return 0; }
+    memset(&sc2_skips[--sc2_skip_n], 0, sizeof(sc2_skips[0]));
+    return 0;
+}
+static bool sc2_trigger_queue_enter_ready(jass_t *j, void *data) {
+    sc2trigqwait_t *wait = data;
+    if (wait->cancelled) return true;
+    if (sc2_trig_qpaused || !sc2_trig_qwait_n || sc2_trig_qwaits[0] != wait) return false;
+    if (sc2_trig_qowner && jass_threadactive(j, sc2_trig_qowner)) return false;
+    sc2_trig_qowner = wait->thread; sc2_trig_qdepth = 1; wait->acquired = true;
+    return true;
+}
+static void sc2_trigger_queue_wait_free(void *data) {
+    sc2trigqwait_t *wait = data;
+    for (uint32_t i = 0; i < sc2_trig_qwait_n; i++) if (sc2_trig_qwaits[i] == wait) {
+        memmove(&sc2_trig_qwaits[i], &sc2_trig_qwaits[i + 1], (sc2_trig_qwait_n - i - 1) * sizeof(sc2_trig_qwaits[0]));
+        sc2_trig_qwait_n--;
+        break;
+    }
+    free(wait);
+}
+static uint32_t sc2_TriggerQueueEnter(jass_t *j) {
+    handle_t thread = jass_threadidentity(j);
+    if (sc2_trig_qowner && !jass_threadactive(j, sc2_trig_qowner)) {
+        sc2_trig_qowner = NULL; sc2_trig_qdepth = 0;
+    }
+    if (!sc2_trig_qowner && !sc2_trig_qwait_n && !sc2_trig_qpaused) {
+        sc2_trig_qowner = thread; sc2_trig_qdepth = 1;
+    } else if (sc2_trig_qowner == thread) sc2_trig_qdepth++;
+    else {
+        if (!jass_isrunning(j)) { jass_rterror(j, "TriggerQueueEnter cannot wait outside a trigger thread"); return 0; }
+        if (sc2_trig_qwait_n == sizeof(sc2_trig_qwaits) / sizeof(sc2_trig_qwaits[0])) {
+            jass_rterror(j, "Galaxy trigger queue enter waiters full"); return 0;
+        }
+        sc2trigqwait_t *wait = calloc(1, sizeof(*wait));
+        if (!wait) { jass_rterror(j, "Galaxy trigger queue wait allocation failed"); return 0; }
+        wait->thread = thread; wait->ticket = ++sc2_trig_qticket;
+        sc2_trig_qwaits[sc2_trig_qwait_n++] = wait;
+        jass_waituntil(j, sc2_trigger_queue_enter_ready, wait, sc2_trigger_queue_wait_free);
+        return 0;
+    }
+    return jass_pushnull(j);
+}
+static uint32_t sc2_TriggerQueueExit(jass_t *j) {
+    if (sc2_trig_qowner == jass_threadidentity(j) && sc2_trig_qdepth && !--sc2_trig_qdepth)
+        sc2_trig_qowner = NULL;
+    return jass_pushnull(j);
+}
+static uint32_t sc2_TriggerQueueIsEmpty(jass_t *j) { return jass_pushboolean(j, !sc2_trig_qowner && !sc2_trig_qwait_n); }
+static uint32_t sc2_TriggerQueuePause(jass_t *j) { sc2_trig_qpaused = jass_checkboolean(j, 1); return jass_pushnull(j); }
+static uint32_t sc2_TriggerQueueClear(jass_t *j) {
+    int32_t option = jass_checkinteger(j, 1);
+    if (option < 0 || option > 2) { jass_rterror(j, "TriggerQueueClear option outside [0,2]"); return 0; }
+    for (uint32_t i = 0; i < sc2_trig_qwait_n; i++) {
+        sc2_trig_qwaits[i]->cancelled = true;
+        jass_stopthread(j, sc2_trig_qwaits[i]->thread);
+    }
+    if (option == 1 || option == 2) {
+        if (option == 2 && sc2_trig_qowner && sc2_trig_qowner != (handle_t)jass_getroot(j))
+            jass_stopthread(j, sc2_trig_qowner);
+        sc2_trig_qowner = NULL; sc2_trig_qdepth = 0;
+    }
+    return jass_pushnull(j);
+}
 
 static uint32_t sc2_Wait(jass_t *j) {
     float secs = jass_checknumber(j, 1);
@@ -162,7 +350,7 @@ static uint32_t sc2_Wait(jass_t *j) {
 #define SC2_EF_FIRED 2u // one-shot elapsed registration has already run
 #define SC2_EF_SHARED 4u // ability registration includes shared abilities; read by a future combat producer
 #define SC2_EV_ANY_PLAYER (-1) // player id; natives.galaxy c_playerAny matches every player
-#define MAX_SC2_TIMERS 128 // handles; map-script Galaxy timers
+#define SC2_TIMER_INITIAL_CAPACITY 64 // slots; grows only when authored maps create more live timer handles
 
 enum {
     SC2_EV_DIED = 1, SC2_EV_REMOVED, SC2_EV_CREATED, SC2_EV_REVIVE, SC2_EV_ATTACKED, SC2_EV_DAMAGED,
@@ -172,7 +360,7 @@ enum {
     SC2_EV_MAGAZINE, SC2_EV_SPECIALIZE, SC2_EV_POWERUP, SC2_EV_ELAPSED, SC2_EV_PERIODIC, SC2_EV_TIMER,
     SC2_EV_ALLIANCE, SC2_EV_LEFT, SC2_EV_PLAYER_PROP, SC2_EV_AI_WAVE, SC2_EV_CHAT, SC2_EV_CHEAT,
     SC2_EV_DIALOG, SC2_EV_SAVE, SC2_EV_SAVE_DONE, SC2_EV_ABORT, SC2_EV_CUSTOM_DIALOG, SC2_EV_MENU,
-    SC2_EV_MOUSE, SC2_EV_KEY, SC2_EV_BUTTON, SC2_EV_CREDITS, SC2_EV_PURCHASE, SC2_EV_PURCHASE_EXIT,
+    SC2_EV_MOUSE, SC2_EV_KEY, SC2_EV_BUTTON, SC2_EV_TRIGGER_SKIPPED, SC2_EV_CREDITS, SC2_EV_PURCHASE, SC2_EV_PURCHASE_EXIT,
     SC2_EV_PURCHASE_ITEM, SC2_EV_PURCHASE_CAT, SC2_EV_GENERIC,
     SC2_EV_BATTLE_EXIT, SC2_EV_BATTLE_MISSION, SC2_EV_BATTLE_SCENE, SC2_EV_LOAD_DONE,
     SC2_EV_MERC_EXIT, SC2_EV_MERC_PURCHASE, SC2_EV_MERC_SELECT,
@@ -222,8 +410,35 @@ static int sc2_evdepth;
 static char sc2_ev_matched[SC2_EV_RESP_TEXT];
 static uint32_t sc2_clock_ms[3]; /* game, real, AI; ms since galaxy_reset; real shares the server tick */
 static bool sc2_ai_paused;
-static sc2timer_t sc2_timers[MAX_SC2_TIMERS];
+static sc2timer_t *sc2_timers;
+static size_t sc2_timer_capacity, sc2_timer_n=1; /* slot zero is the null timer */
 static int32_t sc2_timer_last;
+
+static void sc2_timers_reset(void) {
+    free(sc2_timers);
+    sc2_timers = NULL;
+    sc2_timer_capacity = 0;
+    sc2_timer_n = 1;
+    sc2_timer_last = 0;
+}
+static bool sc2_timer_reserve(jass_t *j) {
+    if (sc2_timer_n < sc2_timer_capacity) return true;
+    size_t capacity = sc2_timer_capacity ? sc2_timer_capacity * 2 : SC2_TIMER_INITIAL_CAPACITY;
+    if (capacity < sc2_timer_capacity || capacity > (size_t)INT32_MAX ||
+        capacity > SIZE_MAX / sizeof(*sc2_timers)) {
+        jass_rterror(j, "Galaxy timer handle space exhausted");
+        return false;
+    }
+    sc2timer_t *timers = realloc(sc2_timers, capacity * sizeof(*timers));
+    if (!timers) {
+        jass_rterror(j, "Galaxy timer allocation failed");
+        return false;
+    }
+    memset(timers + sc2_timer_capacity, 0, (capacity - sc2_timer_capacity) * sizeof(*timers));
+    sc2_timers = timers;
+    sc2_timer_capacity = capacity;
+    return true;
+}
 
 static sc2evresp_t const *sc2_ev_now(void) { return sc2_evdepth ? &sc2_evstack[sc2_evdepth - 1] : NULL; }
 static void sc2_ev_emit(jass_t *j, sc2evresp_t e);
@@ -236,9 +451,15 @@ static int32_t sc2_ev_owner(int32_t h) {
 }
 static int32_t sc2_ev_player(jass_t *j, int arg) {
     int32_t p = jass_checkinteger(j, arg);
-    if (p != SC2_EV_ANY_PLAYER && (p < 0 || p >= 32)) {
-        jass_rterror(j, "Player index outside [0,31]"); return SC2_EV_ANY_PLAYER;
+    int32_t any=SC2_GALAXY_PLAYER_ANY_LEGACY, declared_any;
+    if (jass_globalinteger(j,"c_playerAny",&declared_any)) {
+        if (declared_any < 0 || declared_any >= SC2_GALAXY_HOST_PLAYERS) { jass_rterror(j,"c_playerAny is outside [0,31]"); return SC2_EV_ANY_PLAYER; }
+        any=declared_any;
     }
+    if (p == SC2_EV_ANY_PLAYER || p == any) return SC2_EV_ANY_PLAYER;
+    int limit=sc2_player_limit(j);
+    if (jass_rterror_pending(j)) return SC2_EV_ANY_PLAYER;
+    if (p < 0 || p >= limit) { jass_rterror(j, "Player index outside declared c_maxPlayers"); return SC2_EV_ANY_PLAYER; }
     return p;
 }
 static int32_t sc2_ev_time_type(jass_t *j, int arg) {
@@ -278,9 +499,13 @@ static void sc2_ev_add(jass_t *j, sc2evreg_t const *reg) {
 static bool sc2_ev_state(sc2evreg_t const *r, sc2evresp_t const *e) {
     return ((r->flags & SC2_EF_STATE) != 0) == (e->ival != 0);
 }
-static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
+static bool sc2_ev_match(jass_t *j, sc2evreg_t const *r, sc2evresp_t const *e) {
     if (!r->inuse || r->type != e->type) return false;
-    if (r->unit && r->unit != e->unit) return false;
+    int32_t unit = r->unit < 0 ? sc2_unitref_resolve(j, r->unit) : r->unit;
+    if (unit < 0) return false; /* A null variable ref can mean no unit, unlike a direct null wildcard. */
+    if (unit && unit != e->unit) return false;
+    int32_t other = r->type == SC2_EV_INVENTORY && r->other < 0 ? sc2_unitref_resolve(j,r->other) : r->other;
+    if (r->type == SC2_EV_INVENTORY && other < 0) return false;
     if (r->player != SC2_EV_ANY_PLAYER && r->player != e->player) return false;
     if (r->type == SC2_EV_GENERIC) return !strcmp(r->text, e->text);
     switch (r->type) {
@@ -305,7 +530,7 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
         return r->ival == -1 || r->ival == e->ival; /* -1 is c_unitAbilStageAll */
     case SC2_EV_INVENTORY:
         if (r->ival != e->ival) return false;
-        return !r->other || r->other == e->item;
+        return !other || other == e->item;
     case SC2_EV_CARGO: case SC2_EV_IDLE: case SC2_EV_SELECT: case SC2_EV_HIGHLIGHT: return sc2_ev_state(r, e);
     case SC2_EV_DIALOG:
         if (r->other != -1 && r->other != e->ival2) return false; /* -1 is c_dialogControlAny */
@@ -316,6 +541,7 @@ static bool sc2_ev_match(sc2evreg_t const *r, sc2evresp_t const *e) {
     case SC2_EV_KEY:
         if (r->ival != e->ival || ((r->flags & SC2_EF_STATE) != 0) != e->down) return false;
         return r->mod_s == e->mod_s && r->mod_c == e->mod_c && r->mod_a == e->mod_a;
+    case SC2_EV_TRIGGER_SKIPPED: return !r->other || r->other == e->ival2;
     case SC2_EV_MOUSE: return r->ival == e->ival && ((r->flags & SC2_EF_STATE) != 0) == e->down;
     case SC2_EV_UNIT_CHANGE_OWNER: return true;
     case SC2_EV_UNIT_BEHAVIOR: case SC2_EV_UNIT_DAMAGE_ABSORBED:
@@ -359,7 +585,7 @@ static void sc2_ev_fire_reg(jass_t *j, sc2evreg_t const *r, sc2evresp_t e) {
     sc2_data_event_overlay = e.type == SC2_EV_GENERIC ? &local_copy : e.local_table;
     sc2_trig_current = t->id;
     t->exec_count++;
-    sc2_fire_named_sync(j, t->func);
+    sc2_fire_named_sync(j, t);
     sc2_trig_current = saved;
     sc2_data_event_overlay = saved_local;
     snprintf(sc2_ev_matched, sizeof(sc2_ev_matched), "%s", matched);
@@ -411,7 +637,26 @@ static uint32_t sc2_TriggerSendEvent(jass_t *j) {
 }
 static void sc2_ev_emit(jass_t *j, sc2evresp_t e) {
     for (uint32_t i = 0; i < MAX_SC2_EVENTS; i++)
-        if (sc2_ev_match(&sc2_evregs[i], &e)) sc2_ev_fire_reg(j, &sc2_evregs[i], e);
+        if (sc2_ev_match(j, &sc2_evregs[i], &e)) sc2_ev_fire_reg(j, &sc2_evregs[i], e);
+    if (e.type == SC2_EV_KEY && e.down && e.ival == 66 && e.player >= 0 && e.player < 32 && sc2_skip_n) {
+        sc2skip_t *skip = &sc2_skips[sc2_skip_n - 1];
+        bool allowed = !skip->group;
+        if (skip->group > 0 && skip->group < sc2_player_group_n) {
+            sc2GGroup_t const *group = &sc2_player_groups[skip->group];
+            for (int i = 0; i < group->count; i++) if (group->items[i] == e.player) allowed = true;
+        }
+        if (allowed && !skip->fired) {
+            skip->votes |= 1u << e.player;
+            uint32_t votes = 0;
+            for (uint32_t bits = skip->votes; bits; bits &= bits - 1) votes++;
+            if (votes >= (uint32_t)(skip->need > 0 ? skip->need : 1)) {
+                skip->fired = true;
+                sc2_ev_emit(j, (sc2evresp_t){ .type = SC2_EV_TRIGGER_SKIPPED, .player = e.player, .ival2 = skip->skip_trig });
+                sc2trig_t *trig = sc2_trig_by_id(skip->skip_trig);
+                if (trig && trig->func) sc2_fire_trigger_func(j, trig, skip->conds, !skip->wait);
+            }
+        }
+    }
 }
 static uint32_t sc2_TriggerDestroy(jass_t *j) {
     int32_t id = sc2_trigger_id(j, 1);
@@ -427,16 +672,18 @@ static sc2timer_t *sc2_timer(jass_t *j, int arg) {
     int32_t h = sc2_href(j, arg, "timer");
     /* InitLibs never creates libNtve_gv__GameTimer. Pausing that null must not abort the intro. */
     if (!h) return NULL;
-    if (h < 0 || h >= MAX_SC2_TIMERS || !sc2_timers[h].inuse) { jass_rterror(j, "Invalid Galaxy timer"); return NULL; }
+    if (h < 0 || (size_t)h >= sc2_timer_n || !sc2_timers[h].inuse) { jass_rterror(j, "Invalid Galaxy timer"); return NULL; }
     return &sc2_timers[h];
 }
 static uint32_t sc2_TimerCreate(jass_t *j) {
-    for (int32_t i = 1; i < MAX_SC2_TIMERS; i++) if (!sc2_timers[i].inuse) {
-        sc2_timers[i] = (sc2timer_t){ .inuse = true };
-        return jass_pushlighthandle(j, (handle_t)(uintptr_t)i, "timer");
+    if (sc2_timer_n >= (size_t)INT32_MAX) {
+        jass_rterror(j, "Galaxy timer handle space exhausted");
+        return jass_pushnullhandle(j, "timer");
     }
-    jass_rterror(j, "Galaxy timer table full");
-    return 0;
+    if (!sc2_timer_reserve(j)) return jass_pushnullhandle(j, "timer");
+    int32_t handle = (int32_t)sc2_timer_n++;
+    sc2_timers[handle] = (sc2timer_t){ .inuse = true };
+    return jass_pushlighthandle(j, (handle_t)(uintptr_t)handle, "timer");
 }
 static uint32_t sc2_TimerStart(jass_t *j) {
     sc2timer_t *t = sc2_timer(j, 1);
@@ -477,7 +724,7 @@ static uint32_t sc2_TimerGetDuration(jass_t *j) {
     return t ? jass_pushnumber(j, t->infinite ? -1.0f : (float)t->duration_ms / 1000.0f) : 0;
 }
 static uint32_t sc2_TimerLastStarted(jass_t *j) {
-    return sc2_timer_last && sc2_timers[sc2_timer_last].inuse
+    return sc2_timer_last>0&&(size_t)sc2_timer_last<sc2_timer_n&&sc2_timers[sc2_timer_last].inuse
         ? jass_pushlighthandle(j, (handle_t)(uintptr_t)sc2_timer_last, "timer") : jass_pushnullhandle(j, "timer");
 }
 static uint32_t sc2_TimerPause(jass_t *j) {
@@ -498,7 +745,8 @@ static uint32_t sc2_TimerPause(jass_t *j) {
 static void sc2_ev_tick(jass_t *j, uint32_t game_ms) {
     sc2_clock_ms[0] += game_ms; sc2_clock_ms[1] += SC2_EVENT_TICK_MS;
     if (!sc2_ai_paused) sc2_clock_ms[2] += game_ms;
-    for (int32_t i = 1; i < MAX_SC2_TIMERS; i++) {
+    size_t timer_limit = sc2_timer_n;
+    for (int32_t i = 1; (size_t)i < timer_limit; i++) {
         sc2timer_t *t = &sc2_timers[i];
         int guard = 0;
         if (!t->inuse || !t->running || t->paused || (t->kind == 2 && sc2_ai_paused)) continue;
@@ -510,6 +758,8 @@ static void sc2_ev_tick(jass_t *j, uint32_t game_ms) {
             for (uint32_t n = 0; n < MAX_SC2_EVENTS; n++)
                 if (sc2_evregs[n].inuse && sc2_evregs[n].type == SC2_EV_TIMER && sc2_evregs[n].other == i)
                     sc2_ev_fire_reg(j, &sc2_evregs[n], e);
+            /* A timer callback may allocate enough timers to realloc the table. */
+            t = &sc2_timers[i];
             guard++;
         }
     }
@@ -751,6 +1001,16 @@ static uint32_t sc2_TriggerAddEventKeyPressed(jass_t *j) {
 static uint32_t sc2_TriggerAddEventButtonPressed(jass_t *j) {
     sc2evreg_t r = sc2_ev_new(j, SC2_EV_BUTTON);
     r.player = sc2_ev_player(j, 2); sc2_ev_str(j, r.text, 3); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_TriggerAddEventTriggerSkipped(jass_t *j) {
+    sc2evreg_t r = sc2_ev_new(j, SC2_EV_TRIGGER_SKIPPED);
+    r.player = sc2_ev_player(j, 2); r.other = sc2_trigger_id(j, 3); sc2_ev_add(j, &r); return 0;
+}
+static uint32_t sc2_EventTrigger(jass_t *j) {
+    sc2evresp_t const *e = sc2_ev_now();
+    return e && e->type == SC2_EV_TRIGGER_SKIPPED && e->ival2 > 0
+        ? jass_pushlighthandle(j, (handle_t)(uintptr_t)e->ival2, "trigger")
+        : jass_pushnullhandle(j, "trigger");
 }
 static uint32_t sc2_TriggerAddEventUnitChangeOwner(jass_t *j) { return sc2_ev_on_unit(j, SC2_EV_UNIT_CHANGE_OWNER); }
 static uint32_t sc2_TriggerAddEventUnitBehaviorChange(jass_t *j) {
@@ -998,4 +1258,58 @@ static uint32_t sc2_EventChatMessage(jass_t *j) {
     if (!e || e->type != SC2_EV_CHAT) return jass_pushnull(j);
     return jass_pushstring(j, matched ? sc2_ev_matched : e->text);
 }
-static uint32_t sc2_TriggerDebugOutput(jass_t *j) { (void)j; return jass_pushnull(j); }
+static uint32_t sc2_TriggerDebugOutput(jass_t *j) {
+    int32_t type = jass_checkinteger(j, 1);
+    cstring_t message = jass_checkstring(j, 2);
+    if (type < 0 || type >= 64) { jass_rterror(j, "TriggerDebugOutput type outside [0,63]"); return 0; }
+    if (!sc2_trig_debug_on || (sc2_trig_debug_type_set[type] && !sc2_trig_debug_types[type])) return 0;
+    fprintf(stderr, "Galaxy trigger[%d]: %s\n", type, message ? message : "");
+    if (sc2_trig_debug_files[type][0] && sc2_galaxy_storage_path) {
+        char path[512];
+        char storage_name[sizeof(sc2_trig_debug_files[type]) + sizeof("galaxy-debug-")];
+        snprintf(storage_name, sizeof(storage_name), "galaxy-debug-%s", sc2_trig_debug_files[type]);
+        if (!sc2_galaxy_storage_path(storage_name, path, sizeof(path)) || !path[0]) {
+            jass_rterror(j, "TriggerDebugOutput safe file path unavailable");
+            return 0;
+        }
+        FILE *file = fopen(path, "a");
+        if (!file) { jass_rterror(j, "TriggerDebugOutput file open failed"); return 0; }
+        fprintf(file, "%s\n", message ? message : "");
+        fclose(file);
+    }
+    return 0;
+}
+static uint32_t sc2_TriggerDebugOutputEnable(jass_t *j) {
+    sc2_trig_debug_on = jass_checkboolean(j, 1);
+    return 0;
+}
+static uint32_t sc2_TriggerDebugEnableType(jass_t *j) {
+    int32_t type = jass_checkinteger(j, 1);
+    if (type < 0 || type >= 64) { jass_rterror(j, "TriggerDebugEnableType outside [0,63]"); return 0; }
+    sc2_trig_debug_types[type] = jass_checkboolean(j, 2);
+    sc2_trig_debug_type_set[type] = true;
+    return 0;
+}
+static uint32_t sc2_TriggerDebugSetTypeFile(jass_t *j) {
+    int32_t type = jass_checkinteger(j, 1);
+    cstring_t name = jass_checkstring(j, 2);
+    if (type < 0 || type >= 64) { jass_rterror(j, "TriggerDebugSetTypeFile outside [0,63]"); return 0; }
+    if (name && strlen(name) >= sizeof(sc2_trig_debug_files[type])) {
+        jass_rterror(j, "TriggerDebugSetTypeFile name too long"); return 0;
+    }
+    if (name && *name) {
+        static cstring_t const reserved = "galaxy-bank-";
+        bool bank_prefix = strlen(name) >= 12;
+        for (size_t i = 0; bank_prefix && i < 12; i++)
+            bank_prefix = tolower((unsigned char)name[i]) == reserved[i];
+        if (bank_prefix || strstr(name, "..")) {
+            jass_rterror(j, "TriggerDebugSetTypeFile uses a reserved or unsafe filename"); return 0;
+        }
+        for (cstring_t c = name; *c; c++)
+            if (!isalnum((unsigned char)*c) && *c != '_' && *c != '-' && *c != '.') {
+                jass_rterror(j, "TriggerDebugSetTypeFile accepts a filename only"); return 0;
+            }
+    }
+    snprintf(sc2_trig_debug_files[type], sizeof(sc2_trig_debug_files[type]), "%s", name ? name : "");
+    return 0;
+}

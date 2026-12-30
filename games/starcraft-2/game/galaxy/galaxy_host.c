@@ -96,6 +96,11 @@ bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z, float 
 void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
 void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
 void *(*sc2_galaxy_unit_from_id)(uint32_t map_id);
+uint32_t (*sc2_galaxy_region_shape_count)(uint32_t id);
+bool (*sc2_galaxy_region_shape)(uint32_t id,uint32_t index,float *x1,float *y1,float *x2,float *y2,uint8_t *kind,bool *positive);
+void *(*sc2_galaxy_doodad_from_id)(uint32_t map_id);
+bool (*sc2_galaxy_map_bounds)(float *x1,float *y1,float *x2,float *y2);
+bool (*sc2_galaxy_region_id_by_name)(cstring_t name,uint32_t *id);
 void (*sc2_galaxy_unit_changed)(void *ent);
 void (*sc2_galaxy_unit_remove)(void *ent);
 void (*sc2_galaxy_unit_set_owner)(void *ent, int player, bool change_color);
@@ -134,6 +139,7 @@ sc2GalaxyUserDataApi_t sc2_galaxy_userdata;
 #include "galaxy_gameclock.h"
 #include "galaxy_player.h"
 #include "galaxy_point.h"
+#include "galaxy_visibility.h"
 #include "galaxy_catalog.h"
 #include "galaxy_unit.h"
 #include "galaxy_unit_catalog.h"
@@ -264,7 +270,12 @@ void galaxy_emit_event(jass_t *j, sc2GalaxyEventType_t type, sc2GalaxyEvent_t co
 /* Defined in jdo.c — not part of the public JASS API; owned by this subsystem. */
 void galaxy_loaded_reset(void);
 
+static sc2GalaxyMapInitStatus_t sc2_mapinit_status;
+static bool sc2_mapinit_dispatching;
+
 void galaxy_reset(void) {
+    memset(&sc2_mapinit_status, 0, sizeof(sc2_mapinit_status));
+    sc2_mapinit_dispatching = false;
     galaxy_datetime_reset();
     sc2_conversation_values_clear();
     sc2_banks_reset();
@@ -281,10 +292,12 @@ void galaxy_reset(void) {
     sc2_collections_reset();
     memset(sc2_filters,0,sizeof(sc2_filters)); sc2_filter_n=1;
     memset(sc2_players,0,sizeof(sc2_players));
+    sc2_visibility_reset();
     memset(sc2_gunits,0,sizeof(sc2_gunits));
     memset(sc2_regions,0,sizeof(sc2_regions));
     memset(sc2_region_nodes,0,sizeof(sc2_region_nodes));
     sc2_region_n = sc2_region_node_n = 1;
+    sc2_region_map_cache_n = 0; sc2_region_playable_handle = sc2_region_entire_handle = 0;
     sc2_last_unit_group = 0;
 
     for (uint32_t i = 0; i < sc2_trig_n; i++) {
@@ -295,6 +308,8 @@ void galaxy_reset(void) {
     sc2_trig_n = 0;
     sc2_trig_next_id = 1;
     sc2_gunit_n = 0;
+    sc2_unitref_reset();
+    sc2_trigger_queue_reset();
     sc2_last_unit_handle = 0;
     sc2_gpoint_n = 1;
     sc2_gcam_n = 1;
@@ -315,7 +330,7 @@ void galaxy_reset(void) {
     sc2_last_actor_handle = 0;
     sc2_scope_n = sc2_scope_last = 0;
     memset(sc2_evregs, 0, sizeof(sc2_evregs));
-    memset(sc2_timers, 0, sizeof(sc2_timers));
+    sc2_timers_reset();
     memset(sc2_clock_ms, 0, sizeof(sc2_clock_ms));
     memset(sc2_ux, 0, sizeof(sc2_ux));
     memset(sc2_uy, 0, sizeof(sc2_uy));
@@ -327,15 +342,39 @@ void galaxy_reset(void) {
     galaxy_loaded_reset();
 }
 
+sc2GalaxyMapInitStatus_t galaxy_mapinit_status(void) {
+    sc2GalaxyMapInitStatus_t status = sc2_mapinit_status;
+    status.registered = 0;
+    for (uint32_t i = 0; i < sc2_trig_n; i++)
+        if (sc2_trigs[i].mapinit && sc2_trigs[i].func) status.registered++;
+    return status;
+}
+
+void galaxy_mapinit_note_error(cstring_t trigger, cstring_t message) {
+    if (!sc2_mapinit_dispatching || sc2_mapinit_status.first_error[0]) return;
+    snprintf(sc2_mapinit_status.first_error, sizeof(sc2_mapinit_status.first_error),
+             "%s: %s", trigger ? trigger : "MapInit", message ? message : "unknown runtime error");
+}
+
 void galaxy_fire_mapinit(jass_t *j) {
+    sc2_mapinit_status.attempted = true;
+    sc2_mapinit_status.fired = 0;
+    sc2_mapinit_status.first_error[0] = '\0';
+    sc2_mapinit_dispatching = true;
     fprintf(stderr, "galaxy_fire_mapinit: %u triggers registered, firing MapInit\n", sc2_trig_n);
     for (uint32_t i = 0; i < sc2_trig_n; i++) {
         if (sc2_trigs[i].mapinit && sc2_trigs[i].func) {
             fprintf(stderr, "  firing MapInit trigger: %s\n", sc2_trigs[i].func);
-            sc2_fire_trigger_func(j, sc2_trigs[i].func, false, true);
+            int32_t before = sc2_trigs[i].exec_count;
+            sc2_fire_trigger_func(j, &sc2_trigs[i], false, true);
+            if (sc2_trigs[i].exec_count > before) sc2_mapinit_status.fired++;
         }
     }
     jass_runevents(j);
+    if (jass_rterror_pending(j)) {
+        galaxy_mapinit_note_error("MapInit", jass_rterror_message(j));
+    }
+    sc2_mapinit_dispatching = false;
 }
 
 jass_t *galaxy_open(handle_t (*readfile)(cstring_t, uint32_t *),
@@ -343,6 +382,8 @@ jass_t *galaxy_open(handle_t (*readfile)(cstring_t, uint32_t *),
                    handle_t (*memalloc)(long),
                    void   (*memfree)(handle_t)) {
     char path[512];
+    memset(&sc2_mapinit_status, 0, sizeof(sc2_mapinit_status));
+    sc2_mapinit_dispatching = false;
     sc2_orig_readfile = readfile;
     sc2_memalloc      = memalloc;
     sc2_memfree       = memfree;
@@ -426,6 +467,7 @@ void galaxy_tick(jass_t *vm) {
     sc2_ev_tick(vm, game_ms);
     sc2_run_unit_orders(vm);
     sc2_ev_spatial_tick(vm);
+    sc2_trigger_queue_tick(vm);
     jass_runevents(vm);
     if (jass_rterror_pending(vm)) {
         fprintf(stderr, "galaxy: runtime error: %s\n", jass_rterror_message(vm));
@@ -552,17 +594,29 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "CatalogEntryClass",                   sc2_CatalogEntryClass },
     { "CatalogEntryCount",                   sc2_CatalogEntryCount },
     { "CatalogEntryGet",                     sc2_CatalogEntryGet },
+    { "CatalogEntryIsDefault",               sc2_CatalogEntryIsDefault },
     { "CatalogEntryIsValid",                 sc2_CatalogEntryIsValid },
     { "CatalogEntryParent",                  sc2_CatalogEntryParent },
     { "CatalogEntryScope",                   sc2_CatalogEntryScope },
     { "CatalogFieldCount",                   sc2_CatalogFieldCount },
     { "CatalogFieldGet",                     sc2_CatalogFieldGet },
+    { "CatalogFieldExists",                  sc2_CatalogFieldExists },
     { "CatalogFieldIsArray",                 sc2_CatalogFieldIsArray },
     { "CatalogFieldIsScope",                 sc2_CatalogFieldIsScope },
     { "CatalogFieldType",                    sc2_CatalogFieldType },
+    { "CatalogFieldTypeCategory",            sc2_CatalogFieldTypeCategory },
     { "CatalogFieldValueCount",              sc2_CatalogFieldValueCount },
     { "CatalogFieldValueGet",                sc2_CatalogFieldValueGet },
+    { "CatalogFieldValueGetAsInt",            sc2_CatalogFieldValueGetAsInt },
+    { "CatalogFieldValueModify",             sc2_CatalogFieldValueModify },
     { "CatalogFieldValueSet",                sc2_CatalogFieldValueSet },
+    { "CatalogReferenceCount",               sc2_CatalogReferenceCount },
+    { "CatalogReferenceGet",                 sc2_CatalogReferenceGet },
+    { "CatalogReferenceGetAsInt",            sc2_CatalogReferenceGetAsInt },
+    { "CatalogReferenceModify",              sc2_CatalogReferenceModify },
+    { "CatalogReferenceSet",                 sc2_CatalogReferenceSet },
+    { "CatalogLinkReplace",                  sc2_CatalogLinkReplace },
+    { "CatalogLinkReplacement",              sc2_CatalogLinkReplacement },
     { "CinematicDataRun",                    sc2_CinematicDataRun },
     { "CinematicDataStop",                   sc2_CinematicDataStop },
     { "CinematicFade",                       sc2_CinematicFade },
@@ -776,6 +830,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "EventPingOption",                      sc2_EventPingOption },
     { "EventPurchaseMade",                   sc2_EventPurchaseMade },
     { "EventTimer",                          sc2_EventTimer },
+    { "EventTrigger",                        sc2_EventTrigger },
     { "EventUnit",                           sc2_EventUnit },
     { "EventUnitAbility",                    sc2_EventUnitAbility },
     { "EventUnitAbilityStage",               sc2_EventUnitAbilityStage },
@@ -950,6 +1005,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "PlayerValidateEffectUnit",            sc2_PlayerValidateEffectUnit },
     { "Point",                               sc2_Point },
     { "PointFromId",                         sc2_PointFromId },
+    { "DoodadFromId",                        sc2_DoodadFromId },
     { "PointInterpolate", sc2_PointInterpolate },
     { "PointGetFacing",                      sc2_PointGetFacing },
     { "PointGetHeight",                      sc2_PointGetHeight },
@@ -982,6 +1038,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "RegionEmpty",                         sc2_RegionEmpty },
     { "RegionEntireMap",                     sc2_RegionEntireMap },
     { "RegionFromId",                        sc2_RegionFromId },
+    { "RegionFromName",                      sc2_RegionFromName },
     { "RegionGetAttachUnit",                 sc2_RegionGetAttachUnit },
     { "RegionGetBoundsMax",                  sc2_RegionGetBoundsMax },
     { "RegionGetBoundsMin",                  sc2_RegionGetBoundsMin },
@@ -1079,6 +1136,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventBattleReportPanelPlayMission", sc2_TriggerAddEventBattleReportPanelPlayMission },
     { "TriggerAddEventBattleReportPanelPlayScene", sc2_TriggerAddEventBattleReportPanelPlayScene },
     { "TriggerAddEventButtonPressed",        sc2_TriggerAddEventButtonPressed },
+    { "TriggerAddEventTriggerSkipped",        sc2_TriggerAddEventTriggerSkipped },
     { "TriggerAddEventCameraMove",            sc2_TriggerAddEventCameraMove },
     { "TriggerAddEventCommandError",          sc2_TriggerAddEventCommandError },
     { "TriggerAddEventAlert",                 sc2_TriggerAddEventAlert },
@@ -1165,6 +1223,16 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "TriggerAddEventUnitTrainProgress",    sc2_TriggerAddEventUnitTrainProgress },
     { "TriggerAddEventTargetModeUpdate",     sc2_TriggerAddEventTargetModeUpdate },
     { "TriggerDebugOutput",                  sc2_TriggerDebugOutput },
+    { "TriggerDebugOutputEnable",             sc2_TriggerDebugOutputEnable },
+    { "TriggerDebugEnableType",               sc2_TriggerDebugEnableType },
+    { "TriggerDebugSetTypeFile",              sc2_TriggerDebugSetTypeFile },
+    { "TriggerEvaluate",                      sc2_TriggerEvaluate },
+    { "TriggerActiveCount",                   sc2_TriggerActiveCount },
+    { "TriggerFind",                          sc2_TriggerFind },
+    { "TriggerGetEvalCount",                  sc2_TriggerGetEvalCount },
+    { "TriggerGetFunction",                   sc2_TriggerGetFunction },
+    { "TriggerResetCounts",                    sc2_TriggerResetCounts },
+    { "TriggerWaitForTrigger",                 sc2_TriggerWaitForTrigger },
     { "TriggerCreate",                       sc2_TriggerCreate },
     { "TriggerDestroy",                      sc2_TriggerDestroy },
     { "TriggerEventParamName",               sc2_TriggerEventParamName },
@@ -1295,6 +1363,7 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "UnitPauseAll",                        sc2_UnitPauseAll },
     { "UnitRefFromUnit",                     sc2_UnitRefFromUnit },
     { "UnitRefFromVariable",                 sc2_UnitRefFromVariable },
+    { "UnitEventSetNullVariableInvalid",      sc2_UnitEventSetNullVariableInvalid },
     { "UnitRefToUnit",                       sc2_UnitRefToUnit },
     { "UnitRemove",                          sc2_UnitRemove },
     { "UnitRevive",                          sc2_UnitRevive },
@@ -1448,10 +1517,14 @@ static jassModule_t sc2_galaxy_natives[] = {
     { "VictoryPanelAddTrackedStatistic",     sc2_VictoryPanelAddTrackedStatistic },
     { "VisEnable",                           sc2_VisEnable },
     { "VisExploreArea",                      sc2_VisExploreArea },
+    { "VisIsEnabled",                        sc2_VisIsEnabled },
+    { "VisIsVisibleForPlayer",               sc2_VisIsVisibleForPlayer },
     { "VisRevealArea",                       sc2_VisRevealArea },
     { "VisRevealerCreate",                   sc2_VisRevealerCreate },
     { "VisRevealerDestroy",                  sc2_VisRevealerDestroy },
+    { "VisRevealerEnable",                   sc2_VisRevealerEnable },
     { "VisRevealerLastCreated",              sc2_VisRevealerLastCreated },
+    { "VisRevealerUpdate",                   sc2_VisRevealerUpdate },
     { "Wait",                                sc2_Wait },
     { "BoolToInt",                           sc2_BoolToInt },
     { "AbsI",                                sc2_AbsI },

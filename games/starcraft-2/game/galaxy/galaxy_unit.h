@@ -31,6 +31,25 @@ static sc2GUnitOrder_t sc2_uorders[MAX_GALAXY_UNITS][MAX_UNIT_ORDERS];
 static int32_t sc2_uorder_n[MAX_GALAXY_UNITS];
 
 static int32_t sc2_last_unit_group;
+static handle_t sc2_unitref_vars[256];
+static uint32_t sc2_unitref_var_n;
+static bool sc2_unitref_null_variable_invalid;
+static void sc2_unitref_reset(void) { memset(sc2_unitref_vars, 0, sizeof(sc2_unitref_vars)); sc2_unitref_var_n = 0; sc2_unitref_null_variable_invalid = false; }
+static int32_t sc2_unitref_var(jass_t *j, cstring_t name) {
+    handle_t ref = jass_globalref(j, name, "unit");
+    if (!ref) { char error[256]; snprintf(error,sizeof(error),"UnitRefFromVariable requires an existing unit variable '%s'",name ? name : "(null)"); jass_rterror(j,error); return 0; }
+    for (uint32_t i = 0; i < sc2_unitref_var_n; i++) if (sc2_unitref_vars[i] == ref) return -(int32_t)(i + 1);
+    if (sc2_unitref_var_n == sizeof(sc2_unitref_vars) / sizeof(*sc2_unitref_vars)) { jass_rterror(j, "Galaxy unitref variable table full"); return 0; }
+    sc2_unitref_vars[sc2_unitref_var_n] = ref;
+    return -(int32_t)(++sc2_unitref_var_n);
+}
+static int32_t sc2_unitref_resolve(jass_t *j, int32_t ref) {
+    if (ref >= 0) return ref;
+    uint32_t i = (uint32_t)(-ref - 1);
+    if (i >= sc2_unitref_var_n) return 0;
+    handle_t unit = jass_globalhandlefromref(j, sc2_unitref_vars[i], "unit");
+    return unit ? (int32_t)(uintptr_t)unit : sc2_unitref_null_variable_invalid ? -1 : 0;
+}
 static int32_t sc2_unit_register(jass_t *j, void *ent) {
     if (!ent) return 0;
     for (uint32_t i=0; i<sc2_gunit_n; i++) if (sc2_gunits[i] == ent) return i+1;
@@ -478,10 +497,20 @@ static uint32_t sc2_UnitRefFromUnit(jass_t *j) {
     handle_t h = jass_checkhandle(j, 1, "unit");
     return h ? jass_pushlighthandle(j, h, "unitref") : jass_pushnullhandle(j, "unitref");
 }
-static uint32_t sc2_UnitRefFromVariable(jass_t *j)  { return jass_pushnullhandle(j, "unitref"); }
+static uint32_t sc2_UnitRefFromVariable(jass_t *j) {
+    cstring_t name = jass_checkstring(j, 1);
+    int32_t ref = sc2_unitref_var(j, name);
+    return ref ? jass_pushlighthandle(j, (handle_t)(uintptr_t)(uint32_t)ref, "unitref")
+               : jass_pushnullhandle(j, "unitref");
+}
+static uint32_t sc2_UnitEventSetNullVariableInvalid(jass_t *j) {
+    sc2_unitref_null_variable_invalid = jass_checkboolean(j, 1);
+    return 0;
+}
 static uint32_t sc2_UnitRefToUnit(jass_t *j) {
-    handle_t h = jass_checkhandle(j, 1, "unitref");
-    return h ? jass_pushlighthandle(j, h, "unit") : jass_pushnullhandle(j, "unit");
+    int32_t h = (int32_t)(uintptr_t)jass_checkhandle(j, 1, "unitref");
+    h = sc2_unitref_resolve(j, h);
+    return h > 0 ? jass_pushlighthandle(j, (handle_t)(uintptr_t)h, "unit") : jass_pushnullhandle(j, "unit");
 }
 static uint32_t sc2_UnitSetInfoText(jass_t *j)          { (void)j; return jass_pushnull(j); }
 static uint32_t sc2_UnitClearInfoText(jass_t *j)        { (void)j; return jass_pushnull(j); }
@@ -1041,7 +1070,8 @@ static void sc2_ev_spatial(jass_t *j, int32_t unit, float ox, float oy, float nx
         want = (r->flags & SC2_EF_STATE) != 0;
         if (r->type == SC2_EV_REGION) {
             bool old_in, now_in;
-            if (r->unit && r->unit != unit) continue;
+            int32_t filter = r->unit < 0 ? sc2_unitref_resolve(j,r->unit) : r->unit;
+            if (filter < 0 || (filter && filter != unit)) continue;
             if (r->other <= 0 || r->other >= sc2_region_n) continue;
             old_in = sc2_region_has_point(&sc2_regions[r->other], (sc2GPoint_t){ ox, oy, 0, 0 });
             now_in = sc2_region_has_point(&sc2_regions[r->other], (sc2GPoint_t){ nx, ny, 0, 0 });
@@ -1051,7 +1081,8 @@ static void sc2_ev_spatial(jass_t *j, int32_t unit, float ox, float oy, float nx
             sc2_ev_fire_reg(j, r, (sc2evresp_t){ .unit = unit, .player = player, .region = r->other, .ival = enter });
         } else if (r->type == SC2_EV_RANGE_PT) {
             float ax, ay, od, nd;
-            if (r->unit && r->unit != unit) continue;
+            int32_t filter = r->unit < 0 ? sc2_unitref_resolve(j,r->unit) : r->unit;
+            if (filter < 0 || (filter && filter != unit)) continue;
             if (r->other <= 0 || r->other >= sc2_gpoint_n) continue;
             ax = sc2_gpoints[r->other].x; ay = sc2_gpoints[r->other].y;
             od = hypotf(ox - ax, oy - ay); nd = hypotf(nx - ax, ny - ay);
@@ -1060,12 +1091,14 @@ static void sc2_ev_spatial(jass_t *j, int32_t unit, float ox, float oy, float nx
             if (cross < 0 || want != enter) continue;
             sc2_ev_fire_reg(j, r, (sc2evresp_t){ .unit = unit, .player = player, .ival = enter, .x = ax, .y = ay, .has_point = true });
         } else if (r->type == SC2_EV_RANGE) {
-            bool anchor_moved = r->other == unit && r->unit && r->unit != unit;
-            int32_t subject = anchor_moved ? r->unit : unit, anchor = anchor_moved ? unit : r->other;
+            int32_t filter = r->unit < 0 ? sc2_unitref_resolve(j,r->unit) : r->unit;
+            if (filter < 0) continue;
+            bool anchor_moved = r->other == unit && filter && filter != unit;
+            int32_t subject = anchor_moved ? filter : unit, anchor = anchor_moved ? unit : r->other;
             float od, nd;
             sc2GPoint_t p;
-            if (!r->unit && r->other == unit) continue;
-            if (r->unit && r->unit != unit && !anchor_moved) continue;
+            if (!filter && r->other == unit) continue;
+            if (filter && filter != unit && !anchor_moved) continue;
             if (anchor_moved) {
                 if (!sc2_uxy_set[subject - 1]) continue;
                 od = hypotf(sc2_ux[subject - 1] - ox, sc2_uy[subject - 1] - oy);

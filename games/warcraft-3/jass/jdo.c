@@ -8,6 +8,7 @@
 #include "jstate.h"
 #include "jvm.h"
 #include "jparser.h"
+#include <errno.h>
 
 //#define DEBUG_JASS
 
@@ -50,6 +51,9 @@ typedef struct {
 
 static void jass_setnull(jassVar_t *var);
 static void jass_deletedict(jassdict_t *dict);
+static jassVar_t *jass_record_field(jass_t *j, jassVar_t *record, cstring_t name, bool create);
+static jassVar_t *jass_resolve_reference(jass_t *j, cstring_t name, bool create);
+static jassVar_t *jass_apply_selector(jass_t *j, jassVar_t *var, token_t const *selector, bool create);
 
 #define JASS_ADD_STACK(j, VAR, TYPE) \
 BZ_JASS_REQUIRE_STACK(j); \
@@ -114,7 +118,7 @@ typedef struct {
 
 static const jassSyntax_t jass_syntax[] = {
     [JASS_MODE_JASS] = { ",;()[]+-/*=<>!", JASS_ParseTokens, 0 },
-    [JASS_MODE_GALAXY] = { ",;()[]+-/*={}!<>&|", GALAXY_ParseTokens, SYNTAX_C_OPERATORS | SYNTAX_INCLUDES },
+    [JASS_MODE_GALAXY] = { ",;()[]+-/*={}!<>&|.", GALAXY_ParseTokens, SYNTAX_C_OPERATORS | SYNTAX_INCLUDES },
 };
 
 
@@ -152,6 +156,7 @@ bool jass_mustreturn(jass_t *j);
 bool uses_localplayer(token_t const *token);
 static void jass_setnull(jassVar_t *var);
 static jassType_t const *find_type(jass_t const *j, cstring_t name);
+bool is_handle_convertible(jassType_t const *from, jassType_t const *to);
 static jassType_t const *get_base_type(jassType_t const *type);
 static jassVar_t *ensure_array_value(jass_t *j, jassVar_t *dest, uint32_t index);
 static void jass_discard(jass_t *j, uint32_t count);
@@ -565,6 +570,8 @@ static jassCoroutineframe_t *jass_coroutine_pushframe(jasscoroutine_t *co,
     frame->return_boolean = false;
     frame->negate_condition = false;
     frame->condition_result = false;
+    frame->host_tag_changes = false;
+    frame->host_tag_restore = 0;
     ADD_TO_LIST(frame, co->frames);
     return frame;
 }
@@ -574,6 +581,7 @@ static void jass_coroutine_popframe(jasscoroutine_t *co) {
     if (frame) {
         JASSFRAMETYPE type = frame->type;
         co->frames = frame->next;
+        if (frame->type == JASS_FRAME_FUNCTION && frame->host_tag_changes) co->host_tag = frame->host_tag_restore;
         jass_free_frame(co, frame);
         /* Coroutine calls used as statements discard returned values.  The old path retained one value per return. */
         if (type == JASS_FRAME_FUNCTION && co->state->num_stack > 1)
@@ -707,6 +715,15 @@ bool jass_callcoroutinebyname(jass_t *j, cstring_t name) {
 
     if (!co || !func || func->nativefunc) return false;
     jass_coroutine_pushframe(co, JASS_FRAME_FUNCTION, func, func->code, NULL);
+    return true;
+}
+bool jass_callcoroutinebynamewithtag(jass_t *j, cstring_t name, uint32_t tag) {
+    jass_t *root = jass_root(j);
+    jasscoroutine_t *co = root->current_coroutine;
+    if (!jass_callcoroutinebyname(root, name)) return false;
+    co->frames->host_tag_changes = true;
+    co->frames->host_tag_restore = co->host_tag;
+    co->host_tag = tag;
     return true;
 }
 
@@ -1018,7 +1035,7 @@ static void jass_resumecoroutine(jasscoroutine_t *co) {
     }
 
     co->yielded = false;
-    while (co->frames && !co->yielded) {
+    while (co->frames && !co->yielded && !co->stop_requested) {
         jassCoroutineframe_t *frame = co->frames;
         token_t const *token = frame->pc;
         token_t const *next;
@@ -1122,6 +1139,11 @@ static void jass_resumecoroutine(jasscoroutine_t *co) {
         }
     }
 
+    if (co->stop_requested) {
+        while (co->frames) jass_coroutine_popframe(co);
+        co->yielded = false;
+        co->stop_requested = false;
+    }
     co->rterror_jmp_set = false;
     if (!co->yielded && !co->frames) {
         co->done = true;
@@ -1130,6 +1152,33 @@ static void jass_resumecoroutine(jasscoroutine_t *co) {
 
 bool jass_coroutinedone(jasscoroutine_t const *co) {
     return !co || co->done;
+}
+void jass_coroutinetag(jasscoroutine_t *co, uint32_t tag) { if (co) co->host_tag = tag; }
+uint32_t jass_countcoroutinetag(jass_t *j, uint32_t tag) {
+    uint32_t count = 0;
+    for (jasscoroutine_t *co = jass_root(j)->coroutines; co; co = co->next)
+        if (!co->done && !co->stop_requested && co->host_tag == tag) count++;
+    return count;
+}
+void jass_stopcoroutinetag(jass_t *j, uint32_t tag) {
+    for (jasscoroutine_t *co = jass_root(j)->coroutines; co; co = co->next)
+        if (!co->done && co->host_tag == tag) co->stop_requested = true;
+}
+handle_t jass_threadidentity(jass_t *j) {
+    jass_t *root = jass_root(j);
+    return root->current_coroutine ? (handle_t)root->current_coroutine : (handle_t)root;
+}
+bool jass_threadactive(jass_t *j, handle_t thread) {
+    jass_t *root = jass_root(j);
+    if (thread == (handle_t)root) return true;
+    for (jasscoroutine_t *co = root->coroutines; co; co = co->next)
+        if ((handle_t)co == thread) return !co->done && !co->stop_requested;
+    return false;
+}
+void jass_stopthread(jass_t *j, handle_t thread) {
+    jass_t *root = jass_root(j);
+    for (jasscoroutine_t *co = root->coroutines; co; co = co->next)
+        if ((handle_t)co == thread && !co->done) co->stop_requested = true;
 }
 
 bool jass_resume(jass_t *j, jasscoroutine_t *co) {
@@ -1145,6 +1194,13 @@ bool jass_resume(jass_t *j, jasscoroutine_t *co) {
 
     if (!co || co->done) {
         return false;
+    }
+    if (co->stop_requested) {
+        if (co->wait_data_destroy) co->wait_data_destroy(co->wait_data);
+        co->wait_predicate = NULL; co->wait_data = NULL; co->wait_data_destroy = NULL;
+        while (co->frames) jass_coroutine_popframe(co);
+        co->yielded = false; co->stop_requested = false; co->done = true;
+        return true;
     }
     if (co->wait_predicate) {
         if (!co->wait_predicate(root, co->wait_data)) { co->wake_time = now + 1; return false; }
@@ -1601,6 +1657,28 @@ static jassType_t const *find_type(jass_t const *j, cstring_t name) {
     return NULL;
 }
 
+bool jass_globalinteger(jass_t *j, cstring_t name, int32_t *value) {
+    jassVar_t *var = name ? find_global(jass_root(j), name) : NULL;
+    if (!var || jass_getvarbasetype(var) != jasstype_integer) return false;
+    if (value) *value = var->value ? *(int32_t *)var->value : 0;
+    return true;
+}
+handle_t jass_globalref(jass_t *j, cstring_t name, cstring_t type) {
+    jass_t *root = jass_root(j);
+    jassVar_t *var = jass_resolve_reference(root, name, true);
+    jassType_t const *expected = type ? find_type(root, type) : NULL;
+    if (!var || (expected && var->type && !is_handle_convertible(var->type, expected)) ||
+        (type && !expected && var->type && strcmp(var->type->name, type))) return NULL;
+    return var;
+}
+handle_t jass_globalhandlefromref(jass_t *j, handle_t reference, cstring_t type) {
+    jassVar_t *var = reference;
+    if (!var || !var->value || (var->ref && var->ref->invalid)) return NULL;
+    jassType_t const *expected = type ? find_type(jass_root(j), type) : NULL;
+    if (expected && var->type && !is_handle_convertible(var->type, expected)) return NULL;
+    return var->value;
+}
+
 jassType_t const *get_base_type(jassType_t const *type) {
     if (!type) return &jass_types[jasstype_handle];  /* Galaxy SC2 types → opaque handle */
     while (type->inherit) {
@@ -1672,6 +1750,11 @@ static void jass_deletedict(jassdict_t *dict) {
     jass_free(dict);
 }
 
+static void jass_delete_type(jassType_t *type) {
+    while (type->fields) { jassarg_t *next = type->fields->next; jass_free(type->fields); type->fields = next; }
+    jass_free(type);
+}
+
 static void jass_deletearray(jassArray_t *array) {
     if (!array) return;
     jass_deletearray(array->next);
@@ -1691,6 +1774,7 @@ void jass_setnull(jassVar_t *var) {
         return;
     }
     SAFE_DELETE(var->_array, jass_deletearray);
+    SAFE_DELETE(var->record_fields, jass_deletedict);
     JASSTYPEID type = jass_getvarbasetype(var);
     if (type == jasstype_code || type == jasstype_cfunction) {
         SAFE_DELETE(var->env.locals, jass_deletedict);
@@ -1734,9 +1818,69 @@ static jassVar_t *ensure_array_value(jass_t *j, jassVar_t *dest, uint32_t index)
     }
     jassArray_t *jv = JASSALLOC(jassArray_t);
     jv->value.type = dest->type;
+    jv->value.array_dims = dest->array_dims ? dest->array_dims - 1 : 0;
+    jv->value.array = jv->value.array_dims != 0;
     jv->index = index;
     ADD_TO_LIST(jv, dest->_array);
     return &jv->value;
+}
+
+static jassVar_t *jass_record_field(jass_t *j, jassVar_t *record, cstring_t name, bool create) {
+    jassarg_t *field;
+    jassVar_t *value;
+    if (!record || record->array_dims || !record->type || !record->type->record || !name) return NULL;
+    for (field = record->type->fields; field; field = field->next)
+        if (!strcmp(field->name, name)) break;
+    if (!field) return NULL;
+    value = find_dict(record->record_fields, name);
+    if (value || !create) return value;
+    jassdict_t *item = JASSALLOC(jassdict_t);
+    item->key = strdup(name);
+    item->value.type = field->type;
+    item->value.array = field->array;
+    item->value.array_dims = field->array_dims;
+    item->value.array_bound = field->array_bound;
+    ADD_TO_LIST(item, record->record_fields);
+    (void)j;
+    return &item->value;
+}
+
+static jassVar_t *jass_resolve_reference(jass_t *j, cstring_t name, bool create) {
+    char *expr = name ? strdup(name) : NULL, *part;
+    jassVar_t *var = NULL;
+    if (!expr || !*expr) { free(expr); return NULL; }
+    part = expr;
+    for (;;) {
+        char *dot = strchr(part, '.');
+        if (dot) *dot = 0;
+        char *bracket = strchr(part, '[');
+        if (bracket) *bracket = 0;
+        if (!*part) { var = NULL; break; }
+        if (part == expr) var = find_global(jass_root(j), part);
+        else var = jass_record_field(j, var, part, create);
+        char *dim = bracket ? bracket + 1 : NULL;
+        if (var && var->array_dims && !bracket) { var = NULL; break; }
+        while (var && dim) {
+            if (!var->array_dims) { var = NULL; break; }
+            char *end = NULL;
+            errno = 0;
+            unsigned long index = strtoul(dim, &end, 10);
+            if (errno || end == dim || *end != ']' || index > UINT32_MAX) { var = NULL; break; }
+            if (var->array_bound && index >= var->array_bound) {
+                char error[256]; snprintf(error,sizeof(error),"Array path '%s': index %lu exceeds declared size %u",name,index,var->array_bound);
+                jass_rterror(j,error); var = NULL; break;
+            }
+            var = ensure_array_value(j, var, (uint32_t)index);
+            dim = end[1] == '[' ? end + 2 : NULL;
+            if (dim && !*dim) var = NULL;
+            if (!dim && end[1]) var = NULL;
+        }
+        if (!dot) break;
+        part = dot + 1;
+        if (!*part) { var = NULL; break; }
+    }
+    free(expr);
+    return var;
 }
 
 static jassVar_t const *find_array_value(jassVar_t const *array, uint32_t index) {
@@ -1747,6 +1891,30 @@ static jassVar_t const *find_array_value(jassVar_t const *array, uint32_t index)
 
 void jass_copy(jass_t *j, jassVar_t *var, jassVar_t const *other) {
     float fval = 0;
+    if (var == other) return;
+    if (other->type && other->type->record) {
+        var->type = other->type;
+        var->array_dims = other->array_dims;
+        var->array_bound = other->array_bound;
+        var->array = other->array;
+        for (jassArray_t const *source = other->_array; source; source = source->next)
+            jass_copy(j, ensure_array_value(j, var, source->index), &source->value);
+        for (jassdict_t const *src = other->record_fields; src; src = src->next) {
+            jassVar_t *dstvalue = find_dict(var->record_fields, src->key);
+            if (!dstvalue) {
+                jassdict_t *dst = JASSALLOC(jassdict_t);
+                dst->key = strdup(src->key);
+                dst->value.type = src->value.type;
+                dst->value.array = src->value.array;
+                dst->value.array_dims = src->value.array_dims;
+                dst->value.array_bound = src->value.array_bound;
+                ADD_TO_LIST(dst, var->record_fields);
+                dstvalue = &dst->value;
+            }
+            jass_copy(j, dstvalue, &src->value);
+        }
+        return;
+    }
     jass_setnull(var);
     if (other->_array) {
         var->type = other->type;
@@ -2066,7 +2234,7 @@ uint32_t VM_EvalBoolean(jass_t *j, token_t const *token) {
 
 uint32_t VM_EvalIdentifier(jass_t *j, token_t const *token) {
     jassFunc_t const *f = NULL;
-    jassVar_t const *v = NULL;
+    jassVar_t *v = NULL;
     if (token->flags & TF_FUNCTION) {
         if ((f = find_function(j, token->primary))) {
             return jass_pushfunction(j, f);
@@ -2075,9 +2243,11 @@ uint32_t VM_EvalIdentifier(jass_t *j, token_t const *token) {
         }
     /* Locals shadow globals: optimized maps have globals like "mb" that collide with Blizzard.j parameters. */
     } else if ((v = find_dict(jass_stackvalue(j, 0)->env.locals, token->primary))) {
-        return jass_pushvalue(j, v);
+        v = jass_apply_selector(j, v, token->selector, true);
+        return v ? jass_pushvalue(j, v) : jass_pushnull(j);
     } else if ((v = find_global(j, token->primary))) {
-        return jass_pushvalue(j, v);
+        v = jass_apply_selector(j, v, token->selector, true);
+        return v ? jass_pushvalue(j, v) : jass_pushnull(j);
     } else {
         return jass_pushnull(j);
     }
@@ -2086,11 +2256,30 @@ uint32_t VM_EvalIdentifier(jass_t *j, token_t const *token) {
 /* Resolve every authored dimension through the VM's existing nested sparse-array representation. */
 static jassVar_t *jass_array_value(jass_t *j, jassVar_t *var, token_t const *token) {
     while (token) {
+        if (!var || !var->array_dims) return NULL;
         /* Evaluate before asserting: release builds must not erase the VM operation. */
         uint32_t count = jass_dotoken(j, token->index);
         if (count != 1) jass_pushnull(j);
-        var = ensure_array_value(j, var, jass_popinteger(j));
+        uint32_t index = jass_popinteger(j);
+        if (var->array_bound && index >= var->array_bound) {
+            char error[192]; snprintf(error, sizeof(error), "Array selector '%s[%u]' exceeds authored maximum %u",
+                token->primary ? token->primary : "(field)", index, var->array_bound);
+            jass_rterror(j, error); return NULL;
+        }
+        var = ensure_array_value(j, var, index);
         token = token->body;
+    }
+    return var;
+}
+
+static jassVar_t *jass_apply_selector(jass_t *j, jassVar_t *var, token_t const *selector, bool create) {
+    for (token_t const *field = selector; field; field = field->next) {
+        var = jass_record_field(j, var, field->primary, create);
+        if (!var) return NULL;
+        if (field->index) {
+            if (!var->array) return NULL;
+            var = jass_array_value(j, var, field);
+        }
     }
     return var;
 }
@@ -2102,13 +2291,23 @@ uint32_t VM_EvalArrayAccess(jass_t *j, token_t const *token) {
     jassVar_t *var = find_dict(jass_stackvalue(j, 0)->env.locals, token->primary);
     if (!var) var = find_global(j, token->primary);
     if (!var) return jass_pushnull(j);
+    if (!var->array_dims || (var->array_bound && index_val >= var->array_bound)) {
+        char error[256]; snprintf(error,sizeof(error),"Array '%s[%u]' exceeds declared size %u",token->primary,index_val,var->array_bound);
+        jass_rterror(j,error); return jass_pushnull(j);
+    }
     jassVar_t null_value = { .type = var->type };
-    jassVar_t const *item = find_array_value(var, index_val);
+    jassVar_t *item = (jassVar_t *)find_array_value(var, index_val);
+    if (!item && var->type && var->type->record) item = ensure_array_value(j, var, index_val);
     while (token->body) {
         count = jass_dotoken(j, token->body->index);
         if (count != 1) jass_pushnull(j);
         uint32_t nested_index = jass_popinteger(j);
-        item = item ? find_array_value((jassVar_t *)item, nested_index) : NULL;
+        if (item && (!item->array_dims || (item->array_bound && nested_index >= item->array_bound))) {
+            char error[256]; snprintf(error,sizeof(error),"Nested array '%s[%u]' exceeds declared size %u",token->primary,nested_index,item->array_bound);
+            jass_rterror(j,error); return jass_pushnull(j);
+        }
+        item = item && item->type && item->type->record ? ensure_array_value(j, item, nested_index) :
+            item ? (jassVar_t *)find_array_value(item, nested_index) : NULL;
         token = token->body;
     }
     /* A sparse numeric or boolean array has a value even when the cell
@@ -2123,7 +2322,9 @@ uint32_t VM_EvalArrayAccess(jass_t *j, token_t const *token) {
             default: break;
         }
     }
-    jass_pushvalue(j, item ? item : &null_value);
+    item = jass_apply_selector(j, item ? item : &null_value, token->selector, true);
+    if (!item) return jass_pushnull(j);
+    jass_pushvalue(j, item);
     return 1;
 }
 
@@ -2296,23 +2497,15 @@ static void jass_set_value(jass_t *j, jassVar_t *dest, token_t const *init, cstr
     }
 }
 
-static void jass_set_array_value(jass_t *j, jassVar_t *dest, token_t const *token, token_t const *init) {
-    /* Evaluate before asserting: NDEBUG previously skipped both expressions and copied an unrelated stack value. */
-    uint32_t count = jass_dotoken(j, token->index);
-    if (count != 1) { jass_pushnull(j); }
-    uint32_t index_val = jass_popinteger(j);
-    jassVar_t *index_dest = ensure_array_value(j, dest, index_val);
-    if (token->body) index_dest = jass_array_value(j, index_dest, token->body);
-    count = jass_assignment_value(j, index_dest, init, token->primary);
-    if (count != 1) { jass_pushnull(j); }
-    jass_copy(j, index_dest, j->stack + jass_top(j));
-    jass_discard(j, 1);
-}
-
 static jassdict_t *parse_dict(jass_t *j, token_t const *token) {
     jassdict_t *item = JASSALLOC(jassdict_t);
     item->value.constant = token->flags & TF_CONSTANT;
     item->value.array = token->flags & TF_ARRAY;
+    item->value.array_dims = token->array_dims ? token->array_dims : item->value.array ? 1 : 0;
+    if (token->index && jass_dotoken(j, token->index) == 1) {
+        int32_t bound = jass_popinteger(j);
+        if (bound > 0) item->value.array_bound = (uint32_t)bound;
+    }
     item->value.type = find_type(j, token->primary);
     item->key = token->secondary;
     if (token->init) {
@@ -2327,7 +2520,23 @@ TOKENFUNC(SINGLETOKEN);
 TOKENFUNC(TYPEDEF) {
     jassType_t *type = JASSALLOC(jassType_t);
     type->name = token->primary;
-    type->inherit = find_type(j, token->secondary);
+    if (token->body) {
+        type->record = true;
+        FOR_EACH_LIST(token_t, decl, token->body) {
+            jassarg_t *field = JASSALLOC(jassarg_t);
+            field->name = decl->secondary;
+            field->type = find_type(j, decl->primary);
+            field->array = (decl->flags & TF_ARRAY) != 0;
+            field->array_dims = decl->array_dims ? decl->array_dims : field->array ? 1 : 0;
+            if (decl->index && jass_dotoken(j, decl->index) == 1) {
+                int32_t bound = jass_popinteger(j);
+                if (bound > 0) field->array_bound = (uint32_t)bound;
+            }
+            PUSH_BACK(jassarg_t, field, type->fields);
+        }
+    } else {
+        type->inherit = find_type(j, token->secondary);
+    }
     ADD_TO_LIST(type, j->types);
 }
 
@@ -2369,25 +2578,42 @@ TOKENFUNC(IF) {
     }
 }
 
+static jassVar_t *jass_set_array_target(jass_t *j, token_t const *token, jassVar_t *v) {
+    if (!token->index) return v;
+    uint32_t count = jass_dotoken(j, token->index);
+    if (count != 1) jass_pushnull(j);
+    uint32_t index = jass_popinteger(j);
+    if (!v->array_dims || (v->array_bound && index >= v->array_bound)) {
+        char error[192];
+        snprintf(error,sizeof(error),"Array '%s[%u]' exceeds declared size %u",token->secondary,index,v->array_bound);
+        jass_rterror(j,error); return NULL;
+    }
+    v = ensure_array_value(j, v, index);
+    return token->body ? jass_array_value(j, v, token->body) : v;
+}
+
 TOKENFUNC(SET) {
     jassVar_t *v = NULL;
+    bool global = false;
     /* Locals first, matching VM_EvalIdentifier. */
     if ((v = find_dict(jass_stackvalue(j, 0)->env.locals, token->secondary))) {
-        if (token->index) {
-            return jass_set_array_value(j, v, token, token->init);
-        } else {
-            return jass_set_value(j, v, token->init, NULL, token->primary);
-        }
+        v = jass_set_array_target(j,token,v);
     } else if ((v = find_global(j, token->secondary))) {
-        if (token->index) {
-            return jass_set_array_value(j, v, token, token->init);
-        } else {
-            return jass_set_value(j, v, token->init, token->secondary, token->primary);
-        }
+        global = true;
+        v = jass_set_array_target(j,token,v);
     } else {
         fprintf(stderr, "Can't find variable %s\n",
                 token->secondary ? token->secondary : "(null)");
+        return;
     }
+    if (!v) return;
+    if (token->selector) {
+        v = jass_apply_selector(j, v, token->selector, true);
+        if (!v) { jass_rterror(j, "Invalid record member selector in assignment"); return; }
+    }
+    if (token->index || token->selector) return jass_set_value(j, v, token->init, NULL, token->primary);
+    return jass_set_value(j, v, token->init,
+        global ? token->secondary : NULL, token->primary);
 }
 
 TOKENFUNC(VARDECL) {
@@ -2754,6 +2980,7 @@ static uint32_t jass_snapshot_hashtokens(uint32_t hash, token_t const *token) {
          * It is not a source flag and must not invalidate same-script saves. */
         uint32_t const source_flags = item->type == TT_STRING ? item->flags & ~TF_JASS_NEWLINE : item->flags;
         hash = jass_snapshot_hashbytes(hash, &source_flags, sizeof(source_flags));
+        hash = jass_snapshot_hashbytes(hash, &item->array_dims, sizeof(item->array_dims));
         hash = jass_snapshot_hashstr(hash, item->primary);
         hash = jass_snapshot_hashstr(hash, item->secondary);
         hash = jass_snapshot_hashtokens(hash, item->init);
@@ -2960,12 +3187,15 @@ static bool jass_snapshot_writevar(jass_t *j, jassSnapshot_t *snapshot, jassVar_
     uint32_t present = var->value || var->_array, count = jass_snapshot_arraycount(var->_array);
     JASSTYPEID base;
     if (!var->type) { fprintf(stderr, "JASS snapshot: value has no declared type\n"); return false; }
+    if (var->type->record) { fprintf(stderr, "JASS snapshot: typed Galaxy record '%s' is unsupported\n", var->type->name); return false; }
+    if (var->array_dims > 1) { fprintf(stderr, "JASS snapshot: multidimensional arrays are unsupported\n"); return false; }
     base = jass_getvarbasetype(var);
     if (!jass_snapshot_writestr(snapshot, var->type ? var->type->name : NULL) ||
         !jass_snapshot_io(snapshot, &present, sizeof(present)) ||
         !jass_snapshot_io(snapshot, &count, sizeof(count))) return false;
     FOR_EACH_LIST(jassArray_t const, item, var->_array)
-        if (!jass_snapshot_io(snapshot, (void *)&item->index, sizeof(item->index)) ||
+        if ((var->array_bound && item->index >= var->array_bound) ||
+            !jass_snapshot_io(snapshot, (void *)&item->index, sizeof(item->index)) ||
             !jass_snapshot_writevar(j, snapshot, &item->value)) return false;
     if (!present || count) return true;
     switch (base) {
@@ -2979,7 +3209,7 @@ static bool jass_snapshot_writevar(jass_t *j, jassSnapshot_t *snapshot, jassVar_
     }
 }
 
-static bool jass_snapshot_readvar(jass_t *j, jassSnapshot_t *snapshot, jassVar_t *var) {
+static bool jass_snapshot_readvar(jass_t *j, jassSnapshot_t *snapshot, jassVar_t *var, bool allow_legacy_local_array) {
     string_t type = NULL, text = NULL;
     uint32_t present, count;
     jassType_t const *declared;
@@ -2989,11 +3219,19 @@ static bool jass_snapshot_readvar(jass_t *j, jassSnapshot_t *snapshot, jassVar_t
         SAFE_DELETE(type, jass_free); return false;
     }
     SAFE_DELETE(type, jass_free);
+    if (declared->record) { fprintf(stderr, "JASS snapshot: typed Galaxy records are unsupported\n"); return false; }
     var->type = declared;
+    /* Legacy snapshots encode sparse entries but not the array bit. Their only
+     * supported rank is one, so a nonzero entry count is an unambiguous array. */
+    if (count && !var->array_dims && !var->array) {
+        if (!allow_legacy_local_array) return false;
+        var->array=true; var->array_dims=1;
+    }
     FOR_LOOP(i, count) {
         uint32_t index;
         if (!jass_snapshot_io(snapshot, &index, sizeof(index)) ||
-            !jass_snapshot_readvar(j, snapshot, ensure_array_value(j, var, index))) return false;
+            (!var->array_dims && !var->array) || (var->array_bound && index >= var->array_bound) ||
+            !jass_snapshot_readvar(j, snapshot, ensure_array_value(j, var, index), false)) return false;
     }
     if (!present || count) return present == !!count;
     switch (jass_getvarbasetype(var)) {
@@ -3093,7 +3331,7 @@ static bool jass_snapshot_readdict(jass_t *j, jassSnapshot_t *snapshot, jassdict
             SAFE_DELETE(name, jass_free); jass_free(item); return false;
         }
         item->key = name;
-        if (!jass_snapshot_readvar(j, snapshot, &item->value)) { jass_deletedict(item); return false; }
+        if (!jass_snapshot_readvar(j, snapshot, &item->value, true)) { jass_deletedict(item); return false; }
         PUSH_BACK(jassdict_t, item, *dict);
     }
     return true;
@@ -3187,8 +3425,8 @@ static bool jass_snapshot_writecoroutines(jass_t *j, jassSnapshot_t *snapshot) {
     FOR_EACH_LIST(jasscoroutine_t const, co, j->coroutines) {
         uint32_t frames = 0, remaining = co->wake_time > now ? co->wake_time - now : 0;
         if (co->done) continue;
-        /* Predicate waits own live host state and cannot be restored from a snapshot. */
-        if (co->wait_predicate) return false;
+        /* Host-managed trigger tags, stop requests and predicate waits cannot be restored safely. */
+        if (co->wait_predicate || co->host_tag || co->stop_requested) return false;
         FOR_EACH_LIST(jassCoroutineframe_t const, frame, co->frames) frames++;
         if (!jass_snapshot_writecontext(snapshot, &co->state->context) ||
             !jass_snapshot_io(snapshot, &remaining, sizeof(remaining)) ||
@@ -3289,7 +3527,10 @@ bool jass_readsnapshot(jass_t *j, jassSnapshot_t *snapshot) {
             !(live = find_global(root, name)) || live->constant) { SAFE_DELETE(name, jass_free); goto done; }
         item = JASSALLOC(jassdict_t);
         item->key = name;
-        if (!jass_snapshot_readvar(root, snapshot, &item->value)) { jass_deletedict(item); goto done; }
+        item->value.array = live->array;
+        item->value.array_dims = live->array_dims;
+        item->value.array_bound = live->array_bound;
+        if (!jass_snapshot_readvar(root, snapshot, &item->value, false)) { jass_deletedict(item); goto done; }
         ADD_TO_LIST(item, staged);
     }
     if (!jass_snapshot_readcoroutines(root, snapshot, &coroutines) ||
@@ -3347,7 +3588,7 @@ void jass_close(jass_t *j) {
         jass_free(func);
         root->functions = next;
     }
-    DELETE_LIST(jassType_t, root->types, jass_free);
+    DELETE_LIST(jassType_t, root->types, jass_delete_type);
     while (root->programs) {
         jassprogram_t *program = root->programs, *next = program->next;
         JASS_FreeTokens(program->tokens);

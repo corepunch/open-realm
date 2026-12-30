@@ -31,7 +31,43 @@ TEST(sc2_retail_startup, selected_authored_initmap_finishes_cleanly) {
     T_ASSERT(sc2_retail_startup_vm_is_clean(sc2_level.vm));
 }
 
+TEST(sc2_retail_mapinit, selected_authored_callbacks_finish_cleanly) {
+    jass_t *vm = sc2_level.vm;
+    bool clean_before = sc2_retail_startup_vm_is_clean(vm);
+    T_ASSERT(clean_before);
+    if (!clean_before || !vm || !jass_hasfunction(vm, "InitMap")) return;
+
+    sc2GalaxyMapInitStatus_t status = galaxy_mapinit_status();
+    if (status.registered == 0) {
+        fprintf(stderr, "sc2_retail_mapinit: selected map registered no MapInit callbacks\n");
+        T_ASSERT(status.registered > 0);
+        return;
+    }
+
+    /* A completed normal client startup is valid coverage. Never fire a
+     * second time; validate the result that the host recorded. */
+    if (status.attempted) {
+        fprintf(stderr, "sc2_retail_mapinit: MapInit already attempted (%u/%u callbacks)\n",
+                status.fired, status.registered);
+    } else {
+        uint32_t missing_before = jass_missingcount(vm);
+        galaxy_fire_mapinit(vm);
+        T_EQ(jass_missingcount(vm), missing_before);
+        status = galaxy_mapinit_status();
+    }
+
+    T_EQ(status.fired, status.registered);
+    T_ASSERT(status.first_error[0] == '\0');
+    if (status.first_error[0])
+        fprintf(stderr, "sc2_retail_mapinit: first callback error: %s\n", status.first_error);
+    T_ASSERT(sc2_retail_startup_vm_is_clean(vm));
+}
+
 TEST(sc2_retail_startup, vm_faults_are_rejected) {
+    /* A failed selected-map load means no Galaxy host was installed. Preserve
+     * that failure in this test and avoid creating a VM without JASSHOST. */
+    T_NOT_NULL(sc2_level.vm);
+    if (!sc2_level.vm) return;
     jass_t *vm = jass_newstate();
     T_NOT_NULL(vm);
     if (!vm) return;

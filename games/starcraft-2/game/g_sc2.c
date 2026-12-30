@@ -855,6 +855,17 @@ static bool SC2_GalaxyCliffLevel(float x, float y, int32_t *level) {
 }
 
 static bool SC2_GalaxyServerCheatsEnabled(void);
+static uint32_t SC2_GalaxyRegionShapeCount(uint32_t id) { sc2MapRegion_t const *r=SC2_MapRegionById(id); return r ? r->shape_count : 0; }
+static bool SC2_GalaxyRegionShape(uint32_t id,uint32_t index,float *x1,float *y1,float *x2,float *y2,uint8_t *kind,bool *positive) {
+    sc2MapRegion_t const *r=SC2_MapRegionById(id); sc2Map_t const *m=SC2_MapCurrent();
+    if (!r || index>=r->shape_count || !x1 || !y1 || !x2 || !y2 || !kind || !positive) return false;
+    sc2MapRegionShape_t const *s=&m->region_shapes[r->first_shape+index];
+    *x1=s->x1; *y1=s->y1; *x2=s->x2; *y2=s->y2; *kind=s->kind; *positive=s->positive; return true;
+}
+static void *SC2_GalaxyDoodadFromId(uint32_t id) { return (void *)SC2_MapDoodadById(id); }
+static bool SC2_GalaxyMapBounds(float *x1,float *y1,float *x2,float *y2) { box2_t b=SC2_MapBounds(); if(!x1||!y1||!x2||!y2)return false;*x1=b.min.x;*y1=b.min.y;*x2=b.max.x;*y2=b.max.y;return b.max.x>b.min.x&&b.max.y>b.min.y; }
+static bool SC2_GalaxyRegionIdByName(cstring_t name,uint32_t *id) { sc2MapRegion_t const *r=SC2_MapRegionByName(name);if(!r||!id)return false;*id=r->id;return true; }
+
 static void SC2_InitGalaxyHost(void) {
     galaxy_set_server_cheat_query(SC2_GalaxyServerCheatsEnabled);
     sc2_galaxy_on_camera          = SC2_GalaxySetCamera;
@@ -895,6 +906,11 @@ static void SC2_InitGalaxyHost(void) {
     sc2_galaxy_unit_set_height = SC2_GalaxyUnitSetHeight;
     sc2_galaxy_unit_set_scale = SC2_GalaxyUnitSetScale;
     sc2_galaxy_unit_from_id = SC2_UnitFromId;
+    sc2_galaxy_region_shape_count = SC2_GalaxyRegionShapeCount;
+    sc2_galaxy_region_shape = SC2_GalaxyRegionShape;
+    sc2_galaxy_doodad_from_id = SC2_GalaxyDoodadFromId;
+    sc2_galaxy_map_bounds = SC2_GalaxyMapBounds;
+    sc2_galaxy_region_id_by_name = SC2_GalaxyRegionIdByName;
     sc2_galaxy_unit_remove = SC2_UnitRemove;
     sc2_galaxy_unit_set_owner = SC2_UnitSetOwner;
     sc2_galaxy_unit_select = SC2_UnitSelect;

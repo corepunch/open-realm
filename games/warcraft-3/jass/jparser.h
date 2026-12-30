@@ -26,6 +26,7 @@ typedef enum {
     TT_ELSE,
     TT_EXITWHEN,
     TT_RETURN,
+    TT_MEMBER,
 } TOKENTYPE;
 
 enum {
@@ -42,12 +43,13 @@ struct token {
     string_t secondary;
     TOKENTYPE type;
     uint32_t flags;
+    uint8_t array_dims;
     token_t *init;
     token_t *body;
     token_t *next;
     token_t *args;
     token_t *condition;
-    token_t *elseblock;
+    union { token_t *elseblock; token_t *selector; };
     token_t *index;
 };
 

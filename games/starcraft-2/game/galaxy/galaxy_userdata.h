@@ -1,6 +1,7 @@
 /* UserData natives backed by the merged CUser catalog owned by sc2_map. */
 
 #include "games/starcraft-2/common/sc2_presentation.h"
+#include "games/starcraft-2/common/sc2_userdata.h"
 
 static cstring_t sc2_ud_arg(jass_t *j, int index) {
     return jass_checkstring(j, index);
@@ -35,6 +36,25 @@ static bool sc2_ud_get(jass_t *j, string_t out, size_t capacity, int32_t expecte
         !sc2_galaxy_userdata.get(type, instance, field,
                                  (uint32_t)(one_based_index - 1), out,
                                  (uint32_t)capacity)) {
+        cstring_t expected_name = expected_type == SC2_USERDATA_ABILCMD ? "abilcmd" :
+            expected_type == SC2_USERDATA_ACTOR ? "actor" :
+            expected_type == SC2_USERDATA_COLOR ? "color" :
+            expected_type == SC2_USERDATA_COMPARE ? "compare" :
+            expected_type == SC2_USERDATA_FIXED ? "fixed" :
+            expected_type == SC2_USERDATA_GAMELINK ? "gamelink" :
+            expected_type == SC2_USERDATA_IMAGE ? "image" :
+            expected_type == SC2_USERDATA_INT ? "int" :
+            expected_type == SC2_USERDATA_MODEL ? "model" :
+            expected_type == SC2_USERDATA_MOVIE ? "movie" :
+            expected_type == SC2_USERDATA_SOUND ? "sound" :
+            expected_type == SC2_USERDATA_STRING ? "string" :
+            expected_type == SC2_USERDATA_TEXT ? "text" :
+            expected_type == SC2_USERDATA_UNIT ? "unit" :
+            expected_type == SC2_USERDATA_UPGRADE ? "upgrade" :
+            expected_type == SC2_USERDATA_USER ? "user" : "unknown";
+        fprintf(stderr, "SC2 UserData missing value: %s/%s.%s[%d] (expected %s)\n",
+                type ? type : "", instance ? instance : "", field ? field : "",
+                one_based_index, expected_name);
         jass_rterror(j, "UserData field value is absent");
         return false;
     }
@@ -455,24 +475,22 @@ static uint32_t sc2_UserDataResetAll(jass_t *j) {
 
 static uint32_t sc2_UserDataTypeFromReference(jass_t *j) {
     cstring_t reference = jass_checkstring(j, 1);
-    if (!reference) return jass_pushstring(j, "");
-    cstring_t separator = strchr(reference, ';');
-    if (!separator) {
+    char type[4096];
+    if (!sc2_userdata_reference_type(reference,type,sizeof(type))) {
         jass_rterror(j, "UserData reference has no type separator");
         return jass_pushstring(j, "");
     }
-    return jass_pushstringlen(j, reference, (uint32_t)(separator - reference));
+    return jass_pushstring(j,type);
 }
 
 static uint32_t sc2_UserDataInstanceFromReference(jass_t *j) {
     cstring_t reference = jass_checkstring(j, 1);
-    if (!reference) return jass_pushstring(j, "");
-    cstring_t separator = strchr(reference, ';');
-    if (!separator || !separator[1]) {
+    char instance[4096];
+    if (!sc2_userdata_reference_instance(reference,instance,sizeof(instance))) {
         jass_rterror(j, "UserData reference has no instance");
         return jass_pushstring(j, "");
     }
-    return jass_pushstring(j, separator + 1);
+    return jass_pushstring(j,instance);
 }
 
 static bool sc2_userdata_bank_store(jass_t *j, int bank, cstring_t type,

@@ -3,6 +3,17 @@
 
 #include "games/warcraft-3/jass/jass_api.h"
 
+#define SC2_GALAXY_HOST_PLAYERS 32
+#define SC2_GALAXY_PLAYER_ANY_LEGACY (-1)
+static inline int sc2_player_limit(jass_t *j) {
+    int32_t count;
+    if (!jass_globalinteger(j,"c_maxPlayers",&count)) return SC2_GALAXY_HOST_PLAYERS;
+    if (count < 1 || count > SC2_GALAXY_HOST_PLAYERS) {
+        jass_rterror(j,"c_maxPlayers is outside [1,32]"); return 0;
+    }
+    return count;
+}
+
 typedef struct {
     uint32_t (*instance_count)(cstring_t type);
     cstring_t (*instance)(cstring_t type,uint32_t index);
@@ -97,6 +108,14 @@ void galaxy_emit_event(jass_t *vm, sc2GalaxyEventType_t type, sc2GalaxyEvent_t c
 
 /* galaxy_fire_mapinit — fire the MapInit event; call after galaxy_start(). */
 void galaxy_fire_mapinit(jass_t *vm);
+typedef struct {
+    uint32_t registered;
+    uint32_t fired;
+    bool attempted;
+    char first_error[256];
+} sc2GalaxyMapInitStatus_t;
+sc2GalaxyMapInitStatus_t galaxy_mapinit_status(void);
+void galaxy_mapinit_note_error(cstring_t trigger, cstring_t message);
 
 /* galaxy_tick — pump pending coroutines; call once per server frame. */
 void galaxy_tick(jass_t *vm);
@@ -181,6 +200,11 @@ extern bool (*sc2_galaxy_unit_location)(void *ent, float *x, float *y, float *z,
 extern void (*sc2_galaxy_unit_set_height)(void *ent, float world_z, float duration);
 extern void (*sc2_galaxy_unit_set_scale)(void *ent, float scale);
 extern void *(*sc2_galaxy_unit_from_id)(uint32_t map_id);
+extern uint32_t (*sc2_galaxy_region_shape_count)(uint32_t id);
+extern bool (*sc2_galaxy_region_shape)(uint32_t id,uint32_t index,float *x1,float *y1,float *x2,float *y2,uint8_t *kind,bool *positive);
+extern void *(*sc2_galaxy_doodad_from_id)(uint32_t map_id);
+extern bool (*sc2_galaxy_map_bounds)(float *x1,float *y1,float *x2,float *y2);
+extern bool (*sc2_galaxy_region_id_by_name)(cstring_t name,uint32_t *id);
 extern void (*sc2_galaxy_unit_changed)(void *ent);
 extern void (*sc2_galaxy_unit_remove)(void *ent);
 extern void (*sc2_galaxy_unit_set_owner)(void *ent, int player, bool change_color);

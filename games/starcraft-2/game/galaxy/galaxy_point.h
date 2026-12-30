@@ -160,10 +160,3 @@ static uint32_t sc2_PointsInRange(jass_t *j) {
     return jass_pushboolean(j,r >= 0 && (a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y) <= r*r);
 }
 #include "galaxy_region.h"
-
-static uint32_t sc2_VisRevealArea(jass_t *j)         { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_VisExploreArea(jass_t *j)        { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_VisRevealerCreate(jass_t *j)     { return jass_pushnullhandle(j, "revealer"); }
-static uint32_t sc2_VisRevealerLastCreated(jass_t *j){ return jass_pushnullhandle(j, "revealer"); }
-static uint32_t sc2_VisRevealerDestroy(jass_t *j)    { (void)j; return jass_pushnull(j); }
-static uint32_t sc2_VisEnable(jass_t *j)             { (void)j; return jass_pushnull(j); }

@@ -31,6 +31,49 @@ TEST(galaxy, runtime_unit_group_handle_is_not_map_group_id) {
     galaxy_reset(); gal_destroy(&s); free(source); free(decl);
 }
 
+TEST(galaxy, player_group_all_uses_declared_limit_and_event_any_sentinel) {
+    gal_state_t s=gal_new(); galaxy_reset(); gal_use_natives();
+    T_ASSERT(gal_run(&s,
+        "const int c_maxPlayers=16; const int c_playerAny=16; native playergroup PlayerGroupAll(); native playergroup PlayerGroupSingle(int player);\n"
+        "native int PlayerGroupCount(playergroup g); native int PlayerGroupPlayer(playergroup g,int index);\n"
+        "native bool PlayerGroupHasPlayer(playergroup g,int player); native void TestFail(string msg); native trigger TriggerCreate(string name);\n"
+        "native void TriggerAddEventPlayerAllianceChange(trigger t,int player);\n"
+        "void main(){playergroup g=PlayerGroupAll(); if(PlayerGroupCount(g)!=16||PlayerGroupPlayer(g,16)!=15||!PlayerGroupHasPlayer(g,15)){TestFail(\"all concrete players\");}}\n"
+        "void wildcard(){TriggerAddEventPlayerAllianceChange(TriggerCreate(\"any\"),16);}\n"
+        "void invalid_group(){PlayerGroupSingle(16);}"));
+    jass_callbyname(s.j,"main",false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j,"wildcard",false); T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j,"invalid_group",false); T_ASSERT(jass_rterror_pending(s.j)); jass_rterror_clear(s.j);
+    galaxy_reset(); gal_destroy(&s);
+}
+
+TEST(galaxy, visibility_revealer_is_player_scoped_updated_and_invalidated) {
+    gal_state_t s=gal_new(); galaxy_reset(); gal_use_natives();
+    T_ASSERT(gal_run(&s,
+        "const int c_maxPlayers=16; const int c_playerAny=16; const int c_visTypeMask=0; const int c_visTypeFog=1;\n"
+        "native region RegionRect(fixed x1,fixed y1,fixed x2,fixed y2); native void RegionAddRect(region r,bool add,fixed x1,fixed y1,fixed x2,fixed y2);\n"
+        "native point Point(fixed x,fixed y); native revealer VisRevealerCreate(int player,region area); native revealer VisRevealerLastCreated();\n"
+        "native void VisRevealerDestroy(revealer r); native void VisRevealerEnable(revealer r,bool enable); native void VisRevealerUpdate(revealer r);\n"
+        "native void VisRevealArea(int player,region area,fixed duration,bool checkCliffLevel); native void VisExploreArea(int player,region area,bool explored,bool checkCliffLevel);\n"
+        "native bool VisIsVisibleForPlayer(int player,point pos); native void VisEnable(int visType,bool enable); native bool VisIsEnabled(int visType);\n"
+        "native void TestFail(string msg); region gv_area; revealer gv_old;\n"
+        "void main(){point inside=Point(5.0,5.0); point outside=Point(20.0,20.0); point unexplored=Point(35.0,35.0); gv_area=RegionRect(0.0,0.0,10.0,10.0);\n"
+        "gv_old=VisRevealerCreate(1,gv_area); if(VisRevealerLastCreated()!=gv_old||!VisIsVisibleForPlayer(1,inside)||VisIsVisibleForPlayer(2,inside)){TestFail(\"initial revealer\");}\n"
+        "VisRevealerEnable(gv_old,false); if(VisIsVisibleForPlayer(1,inside)){TestFail(\"disabled revealer\");}\n"
+        "RegionAddRect(gv_area,true,15.0,15.0,25.0,25.0); VisRevealerUpdate(gv_old); VisRevealerEnable(gv_old,true);\n"
+        "if(!VisIsVisibleForPlayer(1,outside)){TestFail(\"updated revealer\");} VisRevealerDestroy(gv_old); revealer newer=VisRevealerCreate(1,gv_area);\n"
+        "if(newer==gv_old){TestFail(\"revealer generation changed on reuse\");} VisRevealerDestroy(newer);\n"
+        "VisRevealArea(c_playerAny,gv_area,0.0,false); if(!VisIsVisibleForPlayer(2,outside)||VisRevealerLastCreated()!=null){TestFail(\"wildcard reveal or stale last created\");}\n"
+        "region exploredArea=RegionRect(30.0,30.0,40.0,40.0); VisExploreArea(1,exploredArea,true,false); VisEnable(c_visTypeFog,false); if(!VisIsVisibleForPlayer(1,unexplored)){TestFail(\"explored without fog\");}\n"
+        "VisEnable(c_visTypeFog,true); if(VisIsVisibleForPlayer(1,unexplored)||!VisIsEnabled(c_visTypeFog)){TestFail(\"exploration stays distinct\");}}\n"
+        "void stale(){VisRevealerEnable(gv_old,true);} void invalidCliff(){VisRevealArea(1,gv_area,1.0,true);} void resetQuery(){if(VisIsVisibleForPlayer(1,Point(5.0,5.0))){TestFail(\"visibility reset\");}} "));
+    T_ASSERT(!jass_rterror_pending(s.j));
+    jass_callbyname(s.j,"stale",false); T_ASSERT(jass_rterror_pending(s.j)); jass_rterror_clear(s.j);
+    jass_callbyname(s.j,"invalidCliff",false); T_ASSERT(jass_rterror_pending(s.j)); jass_rterror_clear(s.j);
+    galaxy_reset(); jass_callbyname(s.j,"resetQuery",false); T_ASSERT(!jass_rterror_pending(s.j));
+    gal_destroy(&s);
+}
+
 static bool gal_foundation_moving;
 static bool gal_foundation_is_moving(void *e) { (void)e; return gal_foundation_moving; }
 TEST(galaxy, retail_unit_idle_wait_resumes_on_state_change) {

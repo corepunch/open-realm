@@ -11,7 +11,10 @@ class GalaxyAuditPlaceholders(unittest.TestCase):
     def test_known_header_stubs_are_placeholders(self):
         found = galaxy_audit.placeholders()
         self.assertIn('sc2_SoundStop', found)  # `{ (void)j; return jass_pushnull(j); }` in galaxy_sound.h
-        self.assertIn('sc2_RegionPlayableMapSet', found)  # stub without `(void)j;`
+        # RegionPlayableMapSet now stores the handle. Keep its former bare stub as a parser fixture.
+        bare = 'static uint32_t sc2_RegionPlayableMapSet(jass_t *j) { return jass_pushnull(j); }'
+        self.assertEqual(galaxy_audit.PLACEHOLDER.findall(bare), ['sc2_RegionPlayableMapSet'])
+        self.assertNotIn('sc2_RegionPlayableMapSet', found)
         self.assertEqual(galaxy_audit.registry()['SoundStop'], 'sc2_SoundStop')
 
     def test_pointer_spacing_does_not_matter(self):

@@ -2676,6 +2676,7 @@ TEST(galaxy, vm_event_time_and_player) {
     galaxy_reset(); gal_destroy(&s);
 }
 
+#include "test_galaxy_catalogquery.h"
 #include "test_galaxy_foundations.h"
 #include "test_galaxy_iteration.h"
 #include "test_galaxy_groups.h"
@@ -2687,6 +2688,8 @@ TEST(galaxy, vm_event_time_and_player) {
 #include "test_galaxy_startup.h"
 #include "test_galaxy_techtree.h"
 #include "test_galaxy_eventcore.h"
+#include "test_galaxy_triggerlife.h"
+#include "test_galaxy_regions.h"
 
 
 #endif /* BZ_TESTS */
