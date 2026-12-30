@@ -527,7 +527,13 @@ static void CL_GamepadExecuteAction(cstring_t cvar, bool append_cursor_point) {
 }
 
 static void CL_GamepadAttackPoint(void) {
+    uint32_t entity;
     vec3_t point;
+    if (re.TraceEntity(&cl.viewDef, mouse.origin.x, mouse.origin.y, &entity)) {
+        MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
+        SZ_Printf(&cls.netchan.message, "attacktarget %u", entity);
+        return;
+    }
     if (!re.TraceLocation(&cl.viewDef, mouse.origin.x, mouse.origin.y, &point)) return;
     MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
     SZ_Printf(&cls.netchan.message, "attackpoint %d %d", (int)point.x, (int)point.y);
@@ -4283,6 +4289,7 @@ TEST(client_input, gamepad_lb_x_runs_attack_without_right_click_in_either_press_
     cls.state = ca_active; cls.key_dest = key_game;
     input.focus = true;
     re.GetWindowSize = CL_TestWindowSize;
+    re.TraceEntity = CL_TestNoEntityAtCursor;
     re.TraceLocation = CL_TestSmartLocation;
     cl.viewDef.viewport = (rect_t){0};
     cl.playerstate.client_ui_state = CLIENT_UI_GAME;
@@ -4341,6 +4348,44 @@ TEST(client_input, gamepad_lb_x_runs_attack_without_right_click_in_either_press_
     gamepad_a_cancel_release = old_cancel_release;
     if (old_radial_active) SCR_GamepadRadialOpen();
     cls.state = old_state; cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
+}
+
+TEST(client_input, gamepad_lb_x_targets_entity_under_cursor) {
+    uint8_t message_data[128];
+    sizeBuf_t old_message = cls.netchan.message;
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    viewDef_t old_view = cl.viewDef;
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+    char command[64];
+
+    gamepad = (__typeof__(gamepad)){0};
+    cls.state = ca_active; cls.key_dest = key_game;
+    input.focus = true;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.TraceEntity = CL_TestSelectEntity;
+    re.TraceLocation = CL_TestSmartLocation;
+    cl.viewDef.viewport = (rect_t){0};
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    SZ_Init(&cls.netchan.message, message_data, sizeof(message_data));
+
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_LEFTSHOULDER, true, 100);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, true, 110);
+    MSG_ReadByte(&cls.netchan.message);
+    MSG_ReadString(&cls.netchan.message, command);
+    T_STREQ(command, "attacktarget 7");
+
+    gamepad = old_gamepad;
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.viewDef = old_view;
+    cls.netchan.message = old_message;
+    cls.state = old_state;
+    cls.key_dest = old_dest;
     cl.playerstate.client_ui_state = old_ui;
 }
 

@@ -1229,6 +1229,21 @@ CLIENTCOMMAND(AttackPoint) {
     if (accepted && !queued) Get_Commands_f(clent);
 }
 
+/* Issue the normal Attack order against the entity under a controller cursor. */
+CLIENTCOMMAND(AttackTarget) {
+    gameClient_t *client = clent ? clent->client : NULL;
+    uint32_t number;
+    edict_t *target;
+
+    if (!client || argc < 2) return;
+    number = (uint32_t)atoi(argv[1]);
+    if (number >= globals.num_edicts) return;
+    target = &globals.edicts[number];
+    if (!target->inuse) return;
+    G_CancelTargetMode(clent);
+    if (attack_menu_selecttarget(clent, target)) Get_Commands_f(clent);
+}
+
 CLIENTCOMMAND(OrderQueueRelease) {
     gameClient_t *client = clent ? clent->client : NULL;
 
@@ -3733,6 +3748,7 @@ clientCommand_t clientCommands[] = {
     { "warpten", CMD_InstantBuild },
     { "button", CMD_Button },
     { "repeatlastspell", CMD_RepeatLastSpell },
+    { "attacktarget", CMD_AttackTarget },
     { "autocast", CMD_Autocast },
     { "research", CMD_Research },
     { "upgrade", CMD_Upgrade },

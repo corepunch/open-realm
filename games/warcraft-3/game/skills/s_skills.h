@@ -64,6 +64,7 @@ BZ_ABILITY_PROC(CAbilityRavenForm);
 BZ_ABILITY_PROC(CAbilityAttack);
 BZ_ABILITY_PROC(CAbilityAttackGround);
 bool S_AttackPointOrder(edict_t *clent, vec2_t const *location);
+bool attack_menu_selecttarget(edict_t *ent, edict_t *target);
 BZ_ABILITY_PROC(CAbilityBuild);
 BZ_ABILITY_PROC(CAbilityTrain);
 void TrainSetBuildMove(edict_t *producer);
