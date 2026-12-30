@@ -80,7 +80,7 @@ The option does **not** modify the OS/SDL button mapping database.
 | LB, tap while a selected building has a training queue | Enter build-queue cursor mode; D-pad or left stick moves between cancellable queue entries by direction, including down from the raised first entry |
 | A in build-queue cursor mode | Cancel the focused training queue entry and exit the mode |
 | B or LB in build-queue cursor mode | Exit the mode and recenter the cursor |
-| LB + Y | Repeat the cast for the focused unit type; for builds, open the Build menu or queue the previous building for the same unchanged selection with an active build order |
+| LB + Y | Repeat the cast for the focused unit type; the Build menu opens as a radial menu with Y tap/hold behavior, or queues the previous building for the same unchanged selection with an active build order |
 | Right stick up/down | Zoom in/out within existing Warcraft player camera limits |
 | Right-stick click | Reset camera to the game-selected default zoom |
 | A, tap | Normal left-click selection / HUD click; accept the focused radial command when it is open |
@@ -175,9 +175,11 @@ focused selected unit's type, when that unit has the ability. Each unit type
 keeps its own last cast, and the complete selection stays intact for the normal
 targeting path. If nothing is selected, the most recent caster is selected as
 a fallback. For builds, LB+Y opens the current builder's Build menu when the
-unit or selection changed. With the same unchanged selection and an existing
-build order, it opens placement for the previous building and queues the next
-placement after that order.
+unit or selection changed. The submenu uses the radial menu: a Y-style tap
+leaves it open, and a Y-style hold confirms the sector under the left stick
+when released. With the same unchanged selection and an existing build order,
+it opens placement for the previous building and queues the next placement
+after that order.
 
 **Current limitation:** The supplied OpenRealm baseline defines a `ChatDialog`
 FDF binding but does not expose a working gameplay `chat` game command or chat

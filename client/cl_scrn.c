@@ -595,6 +595,13 @@ void SCR_GamepadRadialOpen(void) {
 }
 void SCR_GamepadRadialCancel(void) { gamepad_radial_open = false; gamepad_radial_sector = -1; }
 bool SCR_GamepadRadialActive(void) { return gamepad_radial_open; }
+bool SCR_GamepadRadialHasOrderedItems(void) {
+    FOR_LOOP(page, GAMEPAD_RADIAL_PAGES) FOR_LOOP(slot, GAMEPAD_RADIAL_SLOTS) {
+        gamepadRadialItem_t const *item = &gamepad_radial[page][slot];
+        if (item->present && (item->frame.flagsvalue & UIFLAG_GAMEPAD_RADIAL_ORDERED)) return true;
+    }
+    return false;
+}
 void SCR_GamepadRadialNextPage(void) {
     if (!gamepad_radial_open) return;
     int pages = 1;
@@ -3138,5 +3145,18 @@ TEST(client_layout, radial_x_uses_inventory_right_click_command) {
     gamepad_radial_page = old_page;
     gamepad_radial_sector = old_sector;
     cls.netchan.message = old_message;
+}
+
+TEST(client_layout, radial_reports_ordered_build_items) {
+    __typeof__(gamepad_radial) old_items;
+    memcpy(old_items, gamepad_radial, sizeof(old_items));
+    memset(gamepad_radial, 0, sizeof(gamepad_radial));
+    T_ASSERT(!SCR_GamepadRadialHasOrderedItems());
+    gamepad_radial[0][0] = (gamepadRadialItem_t){
+        .frame.flagsvalue = UIFLAG_GAMEPAD_RADIAL_ORDERED,
+        .present = true,
+    };
+    T_ASSERT(SCR_GamepadRadialHasOrderedItems());
+    memcpy(gamepad_radial, old_items, sizeof(gamepad_radial));
 }
 #endif
