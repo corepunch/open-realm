@@ -370,6 +370,17 @@ const shader_desc_t sd_model = {
         UNIFORM(fogOfWar,                  UT_SAMPLER_2D, PRECISION_LOW),
         UNIFORM(layerAlpha,                UT_FLOAT,      PRECISION_LOW),
         UNIFORM(geosetColor,               UT_FLOAT_VEC4, PRECISION_LOW),
+#ifdef USE_MODEL_LAYER_EFFECTS
+        UNIFORM(eye,                       UT_FLOAT_VEC3, PRECISION_HIGH),
+        UNIFORM(fresnel,                   UT_FLOAT_VEC3, PRECISION_HIGH),
+        UNIFORM(specularMap,               UT_SAMPLER_2D, PRECISION_LOW),
+        UNIFORM(specularUV,                UT_FLOAT_MAT3, PRECISION_HIGH),
+        UNIFORM(specularColor,             UT_FLOAT_VEC4, PRECISION_HIGH),
+        UNIFORM(specularPower,             UT_FLOAT,      PRECISION_HIGH),
+        UNIFORM(opacityMap,                UT_SAMPLER_2D, PRECISION_LOW),
+        UNIFORM(opacityUV,                 UT_FLOAT_MAT3, PRECISION_HIGH),
+        UNIFORM(opacityParams,             UT_FLOAT_VEC4, PRECISION_HIGH),
+#endif
         UNIFORM(uvMatrix,                  UT_FLOAT_MAT3, PRECISION_HIGH),
         UNIFORM(alphaKey,                  UT_BOOL,       PRECISION_LOW),
         UNIFORM(alphaCutoff,               UT_FLOAT,      PRECISION_LOW),
@@ -383,6 +394,9 @@ const shader_desc_t sd_model = {
         ATTRIB(color,        attrib_color,        UT_COLOR),
         ATTRIB(texcoord,     attrib_texcoord,     UT_FLOAT_VEC2),
         ATTRIB(normal,       attrib_normal,       UT_FLOAT_VEC3),
+#ifdef USE_MODEL_LAYER_EFFECTS
+        ATTRIB(maskUV,       attrib_maskUV,       UT_FLOAT_VEC2),
+#endif
         ATTRIB(skin1,        attrib_skin1,        UT_FLOAT_VEC4),
         ATTRIB(boneWeight1,  attrib_boneWeight1,  UT_FLOAT_VEC4),
         ATTRIB(instance,     attrib_instance,     UT_FLOAT_MAT4),
@@ -393,6 +407,10 @@ const shader_desc_t sd_model = {
         SHARED(shadowlight, UT_FLOAT_VEC3),
         SHARED(texcoord,    UT_FLOAT_VEC2),
         SHARED(texcoord2,   UT_FLOAT_VEC2),
+#ifdef USE_MODEL_LAYER_EFFECTS
+        SHARED(maskUV,      UT_FLOAT_VEC2),
+        SHARED(specular,    UT_FLOAT),
+#endif
         SHARED(lighting,    UT_FLOAT_VEC3),
     },
     .VertexBody =
@@ -409,6 +427,15 @@ const shader_desc_t sd_model = {
         "    return clamp(color * max(dot(n, l), 0.0), vec3(0.0), vec3(1.0)) + ambient;\n"
         "  }\n"
         "  vec3 delta = light[0].xyz - worldPos;\n"
+#ifdef USE_MODEL_LAYER_EFFECTS
+        "  if (light[1].x > light[1].w) {\n"
+        "    float d2 = dot(delta, delta);\n"
+        "    if (d2 >= light[1].x * light[1].x) return vec3(0.0);\n"
+        "    float d = sqrt(d2);\n"
+        "    float gain = 1.0 - smoothstep(light[1].w, light[1].x, d);\n"
+        "    return color * gain * max(dot(n, delta) / max(d, 0.000001), 0.0);\n"
+        "  }\n"
+#endif
         "  vec3 l = normalize(delta);\n"
         "  float dist = length(delta) / 64.0 + 1.0;\n"
         "  float atten = 1.0 / (dist * dist);\n"
@@ -469,6 +496,21 @@ const shader_desc_t sd_model = {
         "  v_texcoord2 = (u_textureMatrix * u_model * position).xy;\n"
         "  vec3 worldNormal = normalize(u_normalMatrix * normal.xyz);\n"
         "  vec3 worldPos = (u_model * position).xyz;\n"
+#ifdef USE_MODEL_LAYER_EFFECTS
+        "  v_maskUV = a_maskUV;\n"
+        "  v_specular = 0.0;\n"
+        "  if (u_specularPower > 0.0) {\n"
+        "    vec3 toLight = normalize(-u_lights[0][1].xyz);\n"
+        "    vec3 halfDir = normalize(toLight + normalize(u_eye - worldPos));\n"
+        "    if (dot(worldNormal, toLight) > 0.0)\n"
+        "      v_specular = pow(max(dot(worldNormal, halfDir), 0.0), u_specularPower);\n"
+        "  }\n"
+        "  if (u_fresnel.x > 0.0) {\n"
+        "    float facing = abs(dot(worldNormal, normalize(u_eye - worldPos)));\n"
+        "    float rim = pow(max(1.0 - facing, 0.0), u_fresnel.x);\n"
+        "    v_color.rgb *= u_fresnel.y + u_fresnel.z * rim;\n"
+        "  }\n"
+#endif
         "  v_lighting = vertex_lighting(worldNormal, worldPos);\n"
         "#ifdef USE_SHADOWMAPS\n"
         "  v_shadow = u_lightMatrix * u_model * position;\n"
@@ -488,6 +530,17 @@ const shader_desc_t sd_model = {
         "vec4 frag() {\n"
         "  vec2 uv = (u_uvMatrix * vec3(v_texcoord, 1.0)).xy;\n"
         "  vec4 col = texture(u_texture, uv);\n"
+#ifdef USE_MODEL_LAYER_EFFECTS
+        "  if (u_opacityParams.x > 0.0) {\n"
+        "    vec2 st = (u_opacityUV * vec3(v_maskUV, 1.0)).xy;\n"
+        "    vec2 edge = u_opacityParams.zw;\n"
+        "    if (edge.x > 0.0) st.x = clamp(st.x, edge.x, 1.0 - edge.x);\n"
+        "    if (edge.y > 0.0) st.y = clamp(st.y, edge.y, 1.0 - edge.y);\n"
+        "    float mask = texture(u_opacityMap, st)[int(u_opacityParams.x) - 1];\n"
+        "    if (u_opacityParams.y < 0.0) mask = 1.0 - mask;\n"
+        "    col.a = clamp(mask * abs(u_opacityParams.y), 0.0, 1.0);\n"
+        "  }\n"
+#endif
         "  col *= u_geosetColor;\n"
         "  col *= u_layerAlpha;\n"
         "  col *= v_color;\n"
@@ -498,6 +551,14 @@ const shader_desc_t sd_model = {
         "#endif\n"
         "    light = min(light, vec3(1.0));\n"
         "    col.rgb *= light;\n"
+#ifdef USE_MODEL_LAYER_EFFECTS
+        "    if (u_specularPower > 0.0) {\n"
+        "      vec2 st = (u_specularUV * vec3(v_texcoord, 1.0)).xy;\n"
+        "      vec4 spec = texture(u_specularMap, st);\n"
+        "      if (u_specularColor.w > 0.0) spec.rgb = vec3(spec[int(u_specularColor.w) - 1]);\n"
+        "      col.rgb += spec.rgb * u_specularColor.rgb * v_specular;\n"
+        "    }\n"
+#endif
         "  }\n"
         "#ifdef USE_FOGOFWAR\n"
         "  float fog = get_fogofwar();\n"

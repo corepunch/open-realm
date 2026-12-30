@@ -1,0 +1,43 @@
+<Desc>
+    <Frame type="ScreenSingle" name="ScreenSingle">
+        <Width val="960"/><Height val="650"/>
+        <Anchor side="Left" relative="$parent" pos="Mid"/>
+        <Anchor side="Right" relative="$parent" pos="Mid"/>
+        <Anchor side="Top" relative="$parent" pos="Min" offset="140"/>
+        <Frame type="SkirmishPanel" name="SkirmishPanel">
+            <Anchor relative="$parent"/>
+            <Frame type="FileListBox" name="MapListBox" template="StandardTemplates/TestList">
+                <Width val="380"/><Height val="178"/>
+                <Anchor side="Left" relative="$parent" pos="Min"/>
+                <Anchor side="Top" relative="$parent" pos="Min"/>
+            </Frame>
+            <Frame type="MapInfoPanel" name="MapInfoPanel" template="MapInfoPanel/MapInfoPanelTemplate">
+                <Anchor side="Top" relative="$parent/MapListBox" pos="Min"/>
+                <Anchor side="Left" relative="$parent/MapListBox" pos="Max" offset="60"/>
+                <Width val="450"/><Height val="210"/>
+            </Frame>
+            <Frame type="Button" name="PlayButton" template="StandardTemplates/TestAction">
+                <Text val="Launch"/><Anchor side="Top" relative="$parent/MapListBox" pos="Max"/>
+                <Anchor side="Left" relative="$parent" pos="Min"/>
+            </Frame>
+            <Frame type="Button" name="BackButton" template="StandardTemplates/TestAction">
+                <Text val="Return"/><Anchor side="Top" relative="$parent/PlayButton" pos="Min"/>
+                <Anchor side="Left" relative="$parent/PlayButton" pos="Max"/>
+            </Frame>
+        </Frame>
+        <Frame type="CampaignPanel" name="CampaignPanel" template="CampaignPanel/CampaignPanel"><Anchor relative="$parent"/></Frame>
+        <Frame type="Frame" name="NavigationPanel">
+            <Anchor relative="$parent"/>
+            <Frame type="Button" name="CustomGameButton" template="StandardTemplates/TestAction">
+                <Text val="@UI/TestCustom"/>
+                <Anchor side="Left" relative="$parent" pos="Min" offset="310"/>
+                <Anchor side="Top" relative="$parent" pos="Min" offset="38"/>
+            </Frame>
+        </Frame>
+        <Frame type="Button" name="BackButton" template="StandardTemplates/TestAction">
+            <Text val="Back"/>
+            <Anchor side="Left" relative="$parent" pos="Min" offset="580"/>
+            <Anchor side="Top" relative="$parent" pos="Min" offset="38"/>
+        </Frame>
+    </Frame>
+</Desc>

@@ -611,6 +611,77 @@ static void assert_tiny_map_known_file_catalog_fallback(sc2Map_t *map) {
 
 TEST(sc2_map, campaign_object_capacity) { T_EQ(SC2_MAX_MAP_OBJECTS, 4096); }
 
+/* Version 3 CAM_ records carry their lens on disk and must reject short or unknown layouts. */
+TEST(sc2_map, m3_camera_v3_record_layout_and_lens) {
+    uint8_t bytes[80] = {0};
+    m3Camera_t camera;
+    uint32_t bone = 3, flags = 0;
+    Reference name = { .nEntries = 8, .ref = 12 };
+    memcpy(bytes + 0, &bone, sizeof(bone));
+    memcpy(bytes + 4, &name, sizeof(name));
+    memcpy(bytes + 16 + offsetof(m3Float32AnimRef_t, initValue), &(float){0.7853982f}, sizeof(float));
+    memcpy(bytes + 36, &flags, sizeof(flags));
+    memcpy(bytes + 40 + offsetof(m3Float32AnimRef_t, initValue), &(float){900.0f}, sizeof(float));
+    memcpy(bytes + 60 + offsetof(m3Float32AnimRef_t, initValue), &(float){0.25f}, sizeof(float));
+
+    T_EQ(sizeof(m3Camera_t), 80);
+    T_EQ(offsetof(m3Camera_t, bone_index), 0);
+    T_EQ(offsetof(m3Camera_t, name), 4);
+    T_EQ(offsetof(m3Camera_t, fov), 16);
+    T_EQ(offsetof(m3Camera_t, flags), 36);
+    T_EQ(offsetof(m3Camera_t, far_clip), 40);
+    T_EQ(offsetof(m3Camera_t, near_clip), 60);
+    T_ASSERT(!M3_ParseCameraRecord(bytes, sizeof(bytes) - 1, 3, &camera));
+    T_ASSERT(!M3_ParseCameraRecord(bytes, sizeof(bytes), 2, &camera));
+    T_ASSERT(M3_ParseCameraRecord(bytes, sizeof(bytes), 3, &camera));
+    T_EQ(camera.bone_index, 3);
+    T_EQ(camera.name.nEntries, 8);
+    T_FEQ(camera.fov.initValue, 0.7853982f, 0.000001f);
+    T_FEQ(camera.far_clip.initValue, 900.0f, 0.0001f);
+    T_FEQ(camera.near_clip.initValue, 0.25f, 0.0001f);
+}
+
+TEST(sc2_map, m3_ring_layer_coordinates) {
+    T_EQ(M3_MeshUVIndex(0), 0);
+    T_EQ(M3_MeshUVIndex(1), 1);
+    T_EQ(M3_MeshUVIndex(9), 2);
+    T_EQ(M3_MeshUVIndex(10), 3);
+    /* V runs around the mesh. The DDS bands run across it. */
+    mat3_t uv = M3_LayerUVMatrix((vec2_t){1, 1}, -(float)M_PI / 2, (vec2_t){-1, -4.5f});
+    T_FEQ(uv.v[0], 0, 0.00001f);
+    T_FEQ(uv.v[1], -1, 0.00001f);
+    T_FEQ(uv.v[3], 1, 0.00001f);
+    T_FEQ(uv.v[4], 0, 0.00001f);
+    T_FEQ(uv.v[6], -1, 0.00001f);
+    T_FEQ(uv.v[7], -4.5f, 0.00001f);
+    uv = M3_LayerUVMatrix((vec2_t){2, 6}, 0, (vec2_t){0});
+    T_FEQ(uv.v[0], 2, 0.00001f);
+    T_FEQ(uv.v[4], 6, 0.00001f);
+}
+
+TEST(sc2_map, m3_particle_record_and_pose) {
+    uint8_t bytes[1316] = {0};
+    memcpy(bytes, &(uint32_t){7}, 4);
+    memcpy(bytes + 4, &(uint32_t){9}, 4);
+    memcpy(bytes + 140, &(float){0.3f}, 4);
+    memcpy(bytes + 216, &(vec3_t){0.24f, 0.72f, 0.22f}, 12);
+    memcpy(bytes + 288, &(color32_t){12, 45, 98, 210}, 4);
+    memcpy(bytes + 404, &(float){9}, 4);
+    m3ParticleV12_t const *e = M3_ParticleRecords(bytes, sizeof(bytes), 12, 1);
+    T_ASSERT(e != NULL);
+    T_ASSERT(!M3_ParticleRecords(bytes, sizeof(bytes) - 1, 12, 1));
+    T_ASSERT(!M3_ParticleRecords(bytes, sizeof(bytes), 12, 2));
+    T_ASSERT(!M3_ParticleRecords(bytes, sizeof(bytes), 13, 1));
+    T_EQ(e->bone, 7);
+    T_EQ(e->material, 9);
+    T_FEQ(e->rate.initValue, 9, 0.0001f);
+    T_FEQ(e->lifetime.initValue, 0.3f, 0.0001f);
+    T_EQ(e->colors[0].initValue.a, 210);
+    mat4_t bone = { .v = {0, 0.5f, 0, 0, -0.5f, 0, 0, 0, 0, 0, 0.5f, 0, 3, 5, 7, 1} };
+    vec3_t sizes = M3_ParticleSizes(e, &bone);
+    T_FEQ(sizes.y, 0.36f, 0.0001f);
+}
+
 TEST(sc2_map, camera_pitch_converts_to_orbit_euler) {
     vec3_t euler = SC2_EulerFromCamera(56.0f, 180.0f);
     vec3_t native;

@@ -3202,6 +3202,12 @@ TEST(renderer_shader, environ_light_converts_to_model_lighting) {
     T_FEQ(lighting.lights[0].dir.x, 1.0f, 0.001f);
     T_FEQ(lighting.lights[0].color.y, 0.5f, 0.001f);
     T_FEQ(lighting.lights[0].ambient_intensity, 0.25f, 0.001f);
+    environLight_t rim = { .valid = true, .intensity = 0.375f, .type = R_MODEL_LIGHT_DIRECT };
+    env.next = &rim;
+    T_ASSERT(R_LightingFromEnviron(&env, &lighting));
+    T_EQ(lighting.count, 2);
+    T_FEQ(lighting.lights[1].intensity, 0.375f, 0.001f);
+    T_FEQ(lighting.lights[1].ambient_intensity, 0, 0.001f);
     T_ASSERT(!R_LightingFromEnviron(&empty, &lighting));
     T_EQ(lighting.count, 0);
     T_EQ(UI_PLAYERSTAT_ENV_PHASE, 16);
@@ -3221,6 +3227,17 @@ TEST(renderer_shader, directional_light_uses_array_schema) {
     T_EQ(packed[0].v[3], 1.0f); T_EQ(packed[0].v[4], -1.0f); T_EQ(packed[0].v[6], -3.0f);
     T_EQ(packed[0].v[8], 4.0f); T_EQ(packed[0].v[11], 0.5f);
     T_EQ(packed[0].v[12], 4.5f); T_EQ(packed[0].v[14], 5.5f); T_EQ(packed[0].v[15], 1.0f);
+}
+
+TEST(renderer_shader, point_light_packs_authored_range) {
+    mat4_t packed[BZ_MODEL_LIGHT_MAX];
+    modelLighting_t state = { .count = 1, .lights[0] = {
+        .type = R_MODEL_LIGHT_OMNI, .atten_start = 0.08f, .atten_end = 0.22f, .intensity = 4.5f,
+    }};
+    R_PackModelLighting(packed, &state);
+    T_EQ(packed[0].v[4], 0.22f);
+    T_EQ(packed[0].v[7], 0.08f);
+    T_EQ(packed[0].v[11], 4.5f);
 }
 
 TEST(renderer_shader, lighting_state_packs_all_sources) {

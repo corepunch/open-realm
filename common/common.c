@@ -109,6 +109,9 @@ const cstring_t WarcraftSheets[] = {
 
 static handle_t archives[MAX_ARCHIVES] = { 0 };
 static PATHSTR archiveNames[MAX_ARCHIVES];
+#ifdef HAVE_CASC
+static handle_t archiveParents[MAX_ARCHIVES];
+#endif
 static PATHSTR gameDirs[MAX_GAME_DIRS];
 static handle_t priority_archive; /* optional session overlay; searched before archives[] */
 
@@ -360,11 +363,14 @@ static bool FS_CollapseSC2MapPath(cstring_t path, string_t out, uint32_t out_siz
 }
 #endif
 
-handle_t FS_AddArchive(cstring_t filename) {
+static handle_t FS_AddArchiveView(cstring_t filename, handle_t parent) {
     if (!filename || !*filename) {
         return NULL;
     }
     FOR_LOOP(i, MAX_ARCHIVES) {
+#ifdef HAVE_CASC
+        if (archiveParents[i] != parent) continue;
+#endif
         if (archives[i] && !strcasecmp(archiveNames[i], filename)) {
             return archives[i];
         }
@@ -372,16 +378,27 @@ handle_t FS_AddArchive(cstring_t filename) {
     FOR_LOOP(i, MAX_ARCHIVES) {
         if (archives[i])
             continue;
-        SFileOpenArchive(filename, 0, 0, &archives[i]);
+#ifdef HAVE_CASC
+        if (parent) SFileOpenArchiveView(parent, filename, &archives[i]);
+        else
+#endif
+            SFileOpenArchive(filename, 0, 0, &archives[i]);
         if (!archives[i]) {
             fprintf(stderr, "Can't add archive %s\n", filename);
         } else {
+#ifdef HAVE_CASC
+            archiveParents[i] = parent;
+#endif
             snprintf(archiveNames[i], sizeof(archiveNames[i]), "%s", filename);
             fprintf(stderr, "Added archive '%s'.\n", filename);
         }
         return archives[i];
     }
     return NULL;
+}
+
+handle_t FS_AddArchive(cstring_t filename) {
+    return FS_AddArchiveView(filename, NULL);
 }
 
 bool FS_IsArchiveMounted(cstring_t archive_name) {
@@ -954,6 +971,21 @@ bool FS_AddDataDirectory(cstring_t dirname) {
     }
 
     FS_AddGameDirectory(dirname);
+#ifdef HAVE_CASC
+    PATHSTR info;
+    snprintf(info, sizeof(info), "%s/.build.info", dirname);
+    if (FS_FileOnDiskExists(info)) {
+        handle_t storage = FS_AddArchive(dirname);
+        if (!storage) return false;
+#ifdef CASC_MOUNT_PREFIXES
+        static cstring_t const prefixes[] = { CASC_MOUNT_PREFIXES };
+        FOR_LOOP(i, sizeof(prefixes) / sizeof(*prefixes)) {
+            if (!FS_AddArchiveView(prefixes[i], storage)) return false;
+        }
+#endif
+        return true;
+    }
+#endif
     FS_AddArchiveScanDirectory(dirname, &scan);
 
     qsort(archivePaths, scan.count, sizeof(archivePaths[0]), FS_ComparePaths);
@@ -1777,6 +1809,9 @@ void FS_Shutdown(void) {
     FOR_LOOP(i, MAX_ARCHIVES) {
         SFileCloseArchive(archives[i]);
         archives[i] = NULL;
+#ifdef HAVE_CASC
+        archiveParents[i] = NULL;
+#endif
         archiveNames[i][0] = '\0';
     }
     FOR_LOOP(i, MAX_GAME_DIRS) {

@@ -1,0 +1,18 @@
+UI/TestStart=<h/>Begin mission
+UI/TestCustom=Versus
+UI/GameMenu=Menu
+UI/GameMenuOptions_Control=Settings
+UI/GameMenuExitProgram_Control=Exit
+UI/ExitDialogTitle=<s val="ExitGameTitle">Check</s>
+UI/ExitDialogMessage=Finish now?
+UI/ExitDialog_Yes_Control=Confirm
+UI/ExitDialog_No_Control=Decline
+UI/Options=Settings
+UI/EnableSound=Audio
+UI/MouseScrollEnabled_Colon=Scrolling
+UI/Hotkey/Name/CameraCenter=Focus
+UI/On=On
+UI/Off=Off
+UI/Close=Close
+UI/Continue_Control=Next
+UI/FilePanelDateUnavailable=Unavailable

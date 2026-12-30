@@ -20,9 +20,15 @@ struct sc2Screen_s {
     bool (*scroll)(float x, float y, int delta);
 };
 
-extern sc2Screen_t sc2MainMenuScreen;
+extern sc2Screen_t sc2MainMenuScreen, sc2RetailScreen;
 
-void SC2_ShowMainMenu(void);
-void SC2_MainMenuShowQuit(void);
+/* Offline glue navigation. */
+typedef enum {
+    SC2_MENU_MAIN, SC2_MENU_CAMPAIGN, SC2_MENU_CUSTOM, SC2_MENU_OPTIONS, SC2_MENU_QUIT, SC2_MENU_SYSTEM,
+} sc2MenuPage_t;
+
+void SC2_MainMenuShow(sc2MenuPage_t page);
+void SC2_RetailShow(sc2MenuPage_t page);
+void SC2_RetailShowReplays(void);
 
 #endif

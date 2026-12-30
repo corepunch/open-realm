@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The unified browser replaced the original form. Arrange the installed
+     glue controls to match the supplied Wings of Liberty guest screen.
+     The account and password wells are images with no input handlers. -->
+<Desc>
+    <Frame type="Image" name="OfflineButtonGlow">
+        <Anchor side="Top" relative="$parent" pos="Min" offset="9"/>
+        <Anchor side="Bottom" relative="$parent" pos="Max" offset="-9"/>
+        <Anchor side="Left" relative="$parent" pos="Min" offset="9"/>
+        <Anchor side="Right" relative="$parent" pos="Max" offset="-9"/>
+        <Texture val="@UI/Glues_Battlenet_StandardButtons_Small_TextGlow"/>
+        <Color val="64,210,255"/>
+    </Frame>
+    <Frame type="Image" name="OfflineButtonBorder">
+        <Anchor relative="$parent"/>
+        <Texture val="@UI/Glues_Battlenet_StandardButtons_Small_Border_Glow"/>
+        <TextureType val="NineSlice"/>
+        <Color val="96,196,255"/><Alpha val="88"/>
+    </Frame>
+    <Frame type="Frame" name="OfflineLogin" template="ScreenLoginUnified/ScreenLoginUnified">
+        <Frame type="Image" name="LogoGlow">
+            <Anchor relative="$parent/Logo"/>
+            <Texture val="@UI/Glues_Battlenet_Home_Logo_SC_bg_glow"/>
+        </Frame>
+        <Frame type="Image" name="Logo">
+            <Anchor side="Top" relative="$parent" pos="Min" offset="56"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Anchor side="Right" relative="$parent" pos="Mid" offset="0"/>
+            <Width val="670"/><Height val="292"/>
+            <Texture val="Assets/Textures/UI_Glues_Logo_WoL_enUS.dds"/>
+        </Frame>
+        <Frame type="Label" name="ExpansionTitle">
+            <Anchor side="Top" relative="$parent/Logo" pos="Mid" offset="26"/>
+            <Anchor side="Left" relative="$parent/Logo" pos="Min" offset="0"/>
+            <Anchor side="Right" relative="$parent/Logo" pos="Max" offset="0"/>
+            <Height val="30"/><Style val="LadderBannerRankTitle"/>
+            <Text val="@UI/ExpansionLevel/WingsOfLiberty"/>
+        </Frame>
+        <Frame type="Frame" name="LoginPanel">
+            <Anchor side="Top" relative="$parent" pos="Mid" offset="-178"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+            <Anchor side="Right" relative="$parent" pos="Mid" offset="0"/>
+            <Width val="540"/><Height val="500"/>
+            <Frame type="Image" name="Background">
+                <Anchor relative="$parent"/>
+                <Texture val="@UI/Glues_Battlenet_DownloadPanel_BG"/>
+                <TextureType val="NineSlice"/>
+                <Alpha val="205"/>
+            </Frame>
+            <Frame type="Image" name="BorderImage">
+                <Anchor relative="$parent"/>
+                <Texture val="@UI/Glues_Battlenet_DialogBox_StandardBG"/>
+                <TextureType val="NineSlice"/><Alpha val="100"/>
+            </Frame>
+            <Frame type="Image" name="BackgroundGlow_Left">
+                <Anchor side="Top" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Bottom" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Right" relative="$parent" pos="Min" offset="10"/>
+                <Texture val="@UI/Glues_Battlenet_DialogBox_BackGlow"/>
+            </Frame>
+            <Frame type="Image" name="BackgroundGlow_Right">
+                <Anchor side="Top" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Bottom" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Left" relative="$parent" pos="Max" offset="-10"/>
+                <Texture val="@UI/Glues_Battlenet_DialogBox_BackGlow"/>
+                <TextureCoords left="1" right="0"/>
+            </Frame>
+            <Frame type="Label" name="AccountLabel">
+                <Anchor side="Top" relative="$parent" pos="Min" offset="38"/>
+                <Anchor side="Left" relative="$parent" pos="Min" offset="0"/>
+                <Anchor side="Right" relative="$parent" pos="Max" offset="0"/>
+                <Height val="32"/><Style val="BattlenetLoginLabel"/><Text val="Battle.net Account"/>
+            </Frame>
+            <Frame type="EditBox" name="Account" template="StandardBattlenetTemplates/BattlenetEditBoxTemplate">
+                <Anchor side="Top" relative="$parent/AccountLabel" pos="Max" offset="-3"/>
+                <Anchor side="Left" relative="$parent" pos="Mid" offset="-190"/>
+                <Width val="323"/><Height val="54"/>
+            </Frame>
+            <Frame type="Image" name="EditAccount">
+                <Anchor side="Top" relative="$parent/Account" pos="Min" offset="0"/>
+                <Anchor side="Left" relative="$parent/Account" pos="Max" offset="3"/>
+                <Width val="54"/><Height val="54"/>
+                <Texture val="@UI/Glues_Icons_Edit"/>
+            </Frame>
+            <Frame type="Label" name="PasswordLabel">
+                <Anchor side="Top" relative="$parent/Account" pos="Max" offset="29"/>
+                <Anchor side="Left" relative="$parent" pos="Min" offset="0"/>
+                <Anchor side="Right" relative="$parent" pos="Max" offset="0"/>
+                <Height val="32"/><Style val="BattlenetLoginLabel"/><Text val="@UI/ScreenLoginPassword"/>
+            </Frame>
+            <Frame type="EditBox" name="Password" template="StandardBattlenetTemplates/BattlenetEditBoxTemplate">
+                <Anchor side="Top" relative="$parent/PasswordLabel" pos="Max" offset="-3"/>
+                <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Right" relative="$parent" pos="Mid" offset="0"/>
+                <Width val="380"/><Height val="54"/>
+            </Frame>
+            <Frame type="Button" name="LoginButton" template="StandardBattlenetTemplates/BattlenetAlternateButtonTemplate">
+                <Anchor side="Top" relative="$parent/Password" pos="Max" offset="51"/>
+                <Anchor side="Left" relative="$parent" pos="Mid" offset="0"/>
+                <Anchor side="Right" relative="$parent" pos="Mid" offset="0"/>
+                <Width val="390"/><Text val="@UI/MenuPanelLogin"/>
+                <Frame type="Image" name="Glow" template="OfflineLogin/OfflineButtonGlow"><Color val="255,188,30"/></Frame>
+                <Frame type="Image" name="Border" template="OfflineLogin/OfflineButtonBorder"><Color val="255,188,30"/></Frame>
+                <Frame type="Label" name="Label"><Style val="BattlenetAlternateButton"/></Frame>
+            </Frame>
+            <Frame type="Image" name="AccountCheck">
+                <Anchor side="Top" relative="$parent/LoginButton" pos="Max" offset="12"/>
+                <Anchor side="Left" relative="$parent" pos="Min" offset="138"/>
+                <Texture val="@UI/StandardCheckBox"/><StateCount val="2"/>
+                <Width val="32"/><Height val="32"/>
+            </Frame>
+            <Frame type="Image" name="CheckMark">
+                <Anchor relative="$parent/AccountCheck"/><Texture val="@UI/Glues_Battlenet_PageAssets_CheckMark"/>
+            </Frame>
+            <Frame type="Label" name="RememberAccount">
+                <Anchor side="Top" relative="$parent/AccountCheck" pos="Mid" offset="0"/>
+                <Anchor side="Bottom" relative="$parent/AccountCheck" pos="Mid" offset="0"/>
+                <Anchor side="Left" relative="$parent/AccountCheck" pos="Max" offset="6"/>
+                <Style val="BattlenetLoginRememberLabel"/><Text val="@UI/ScreenLoginRememberAccount"/>
+            </Frame>
+            <Frame type="Image" name="PasswordCheck">
+                <Anchor side="Top" relative="$parent/AccountCheck" pos="Max" offset="13"/>
+                <Anchor side="Left" relative="$parent/AccountCheck" pos="Min" offset="0"/>
+                <Texture val="@UI/StandardCheckBox"/><StateCount val="2"/>
+                <Width val="32"/><Height val="32"/>
+            </Frame>
+            <Frame type="Label" name="RememberPassword">
+                <Anchor side="Top" relative="$parent/PasswordCheck" pos="Mid" offset="0"/>
+                <Anchor side="Bottom" relative="$parent/PasswordCheck" pos="Mid" offset="0"/>
+                <Anchor side="Left" relative="$parent/PasswordCheck" pos="Max" offset="6"/>
+                <Style val="BattlenetLoginRememberLabel"/><Text val="Remember Password"/>
+            </Frame>
+        </Frame>
+        <Frame type="Button" name="QuitButton">
+            <Anchor side="Bottom" relative="$parent" pos="Max" offset="-125"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="-612"/>
+            <Anchor side="Right" relative="$parent" pos="Mid" offset="-612"/>
+            <Frame type="Image" name="Glow" template="OfflineLogin/OfflineButtonGlow"/>
+            <Frame type="Image" name="Border" template="OfflineLogin/OfflineButtonBorder"/>
+            <Frame type="Label" name="Label"><Style val="BattlenetStandardButton"/></Frame>
+            <Width val="296"/>
+        </Frame>
+        <Frame type="GlueOptionsButton" name="OptionsButton">
+            <Anchor side="Bottom" relative="$parent/QuitButton" pos="Max" offset="0"/>
+            <Anchor side="Left" relative="$parent" pos="Mid" offset="612"/>
+            <Anchor side="Right" relative="$parent" pos="Mid" offset="612"/>
+            <Frame type="Image" name="Glow" template="OfflineLogin/OfflineButtonGlow"/>
+            <Frame type="Image" name="Border" template="OfflineLogin/OfflineButtonBorder"/>
+            <Frame type="Label" name="Label"><Style val="BattlenetStandardButton"/></Frame>
+            <Width val="296"/>
+        </Frame>
+        <Frame type="Button" name="ManageButton" template="StandardBattlenetTemplates/BattlenetStandardButtonTemplate">
+            <Anchor side="Bottom" relative="$parent/OptionsButton" pos="Min" offset="-5"/>
+            <Anchor side="Left" relative="$parent/OptionsButton" pos="Min" offset="0"/>
+            <Frame type="Image" name="Glow" template="OfflineLogin/OfflineButtonGlow"/>
+            <Frame type="Image" name="Border" template="OfflineLogin/OfflineButtonBorder"/>
+            <Frame type="Label" name="Label"><Style val="BattlenetStandardButton"/></Frame>
+            <Width val="296"/><Text val="Manage Account"/>
+        </Frame>
+        <Frame type="Button" name="GuestButton" template="StandardBattlenetTemplates/BattlenetStandardButtonTemplate">
+            <Anchor side="Bottom" relative="$parent/ManageButton" pos="Min" offset="-5"/>
+            <Anchor side="Left" relative="$parent/ManageButton" pos="Min" offset="0"/>
+            <Frame type="Image" name="Glow" template="OfflineLogin/OfflineButtonGlow"/>
+            <Frame type="Image" name="Border" template="OfflineLogin/OfflineButtonBorder"/>
+            <Frame type="Label" name="Label"><Style val="BattlenetStandardButton"/></Frame>
+            <Width val="296"/><Text val="Play as Guest"/>
+        </Frame>
+    </Frame>
+</Desc>

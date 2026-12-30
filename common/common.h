@@ -110,6 +110,7 @@ typedef enum t_attrib_id {
     attrib_boneWeight1,
     //attrib_boneWeight2,  /* removed: unified shader uses top-4 bones only */
     attrib_particleAxis,
+    attrib_maskUV = attrib_particleAxis, /* Model and particle shaders use separate VAOs. */
     attrib_particleSize,
     attrib_particleTail,
     attrib_particleQuadRight,
