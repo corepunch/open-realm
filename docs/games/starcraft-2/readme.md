@@ -65,7 +65,7 @@ make run-sc2 ARGS="+map Maps/Campaign/TRaynor01.SC2Map"
 
 ### Retail
 
-Build 5.0.17 uses a browser for account authentication. The local [OfflineLogin.SC2Layout](../../../games/starcraft-2/share/UI/Layout/Glue/OfflineLogin.SC2Layout) extends the installed `ScreenLoginUnified` template with a Wings of Liberty guest panel based on the original screen reference. It uses the installation's logo, buttons, text fields, styles, and background. The account fields are display-only. The client never accepts credentials or connects to Battle.net.
+Build 5.0.17 uses a browser for account authentication. The local [OfflineLogin.SC2Layout](https://github.com/corepunch/open-realm/blob/main/games/starcraft-2/share/UI/Layout/Glue/OfflineLogin.SC2Layout) extends the installed `ScreenLoginUnified` template with a Wings of Liberty guest panel based on the original screen reference. It uses the installation's logo, buttons, text fields, styles, and background. The account fields are display-only. The client never accepts credentials or connects to Battle.net.
 
 Choose **Play as Guest** or press Enter to open `ScreenNavigationSC2`. Use the number keys 1, 2, 5 and 7 for Home, Campaign, Custom and Replays. Custom lists local maps. The campaign selector and empty replay panel are for browsing. Online services, campaign progression, and replay playback are unavailable. Escape opens the system menu. Options controls sound, and Quit asks for confirmation.
 

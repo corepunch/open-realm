@@ -44,7 +44,7 @@ its next calls were `DialogControlLastCreated` and `DialogControlSetPosition`. C
 [Galaxy scripting](galaxy-scripting.md#traynor01-post-intro-failure-september-2026). The historical stop point does not describe
 the current MapInit regression or establish later full-campaign behavior.
 
-The reproducible read-only CASC staging and export process is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit). To run a fresh audit, export Galaxy sources while preserving their virtual paths into a fresh output directory, then pass that directory to both `--maps-root` and `--galaxy-root` and choose an output path. The exact current command is shown above.
+The reproducible read-only CASC staging and export process is documented in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-and-launch). To run a fresh audit, export Galaxy sources while preserving their virtual paths into a fresh output directory, then pass that directory to both `--maps-root` and `--galaxy-root` and choose an output path. The exact current command is shown above.
 
 For a fresh staging directory, the export step is:
 
@@ -86,7 +86,7 @@ python3 -B tools/sc2_galaxy_map_audit.py \
 
 From the repository root (local Blizzard assets are required only for this diagnostic, not for unit tests):
 
-Stage retail Galaxy sources with their virtual paths preserved as described in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-read-only-audit), then run the multi-map command above. Use the extracted `natives.galaxy` to inspect ABI declarations; do not copy retail source exports into the repository.
+Stage retail Galaxy sources with their virtual paths preserved as described in [map storage and loading](map-storage-and-loading.md#retail-casc-storage-and-launch), then run the multi-map command above. Use the extracted `natives.galaxy` to inspect ABI declarations; do not copy retail source exports into the repository.
 
 ## Proposed Implementation Order
 
