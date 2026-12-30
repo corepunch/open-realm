@@ -7081,6 +7081,30 @@ TEST(wc3_building, completed_repair_uses_repair_time_ratios_and_fractional_costs
     building_restore_repair_data(old_abilities, rows);
 }
 
+TEST(wc3_building, militia_blocks_build_and_harvest_until_inactive) {
+    UnitProfile_t profile = { .builds = "hbar" };
+    UnitAbilities_t abilities = { .abilList = "Ahar" };
+    edict_t *worker;
+    militia_t *militia;
+
+    setup_test_world();
+    worker = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 0, 0);
+    worker->data.UnitProfile = &profile;
+    worker->data.UnitAbilities = &abilities;
+    T_ASSERT(G_WorkerCanBuild(worker, MAKEFOURCC('h','b','a','r')));
+    T_ASSERT(S_HarvestCanLumber(worker));
+    T_ASSERT(S_HarvestCanGold(worker));
+    militia = G_AddMilitia(worker);
+    militia->active = true;
+    T_ASSERT(!G_WorkerCanBuild(worker, MAKEFOURCC('h','b','a','r')));
+    T_ASSERT(!S_HarvestCanLumber(worker));
+    T_ASSERT(!S_HarvestCanGold(worker));
+    militia->active = false;
+    T_ASSERT(G_WorkerCanBuild(worker, MAKEFOURCC('h','b','a','r')));
+    T_ASSERT(S_HarvestCanLumber(worker));
+    T_ASSERT(S_HarvestCanGold(worker));
+}
+
 TEST(wc3_building, roc_peasant_aliased_repair_order_repairs_damaged_structure) {
     static char const roc_repair_slk[] =
         "ID;PWXL;N;E\n"
@@ -7129,6 +7153,10 @@ TEST(wc3_building, roc_peasant_aliased_repair_order_repairs_damaged_structure) {
     client->ps.stats[PLAYERSTATE_RESOURCE_LUMBER] = 100;
 
     T_ASSERT(G_UnitHasHumanRepair(worker));
+    G_AddMilitia(worker)->active = true;
+    T_ASSERT(!S_OrderRepair(worker, building, MAKEFOURCC('A','h','r','p')));
+    T_NULL(G_GetBuildwork(worker));
+    G_GetMilitia(worker)->active = false;
     T_FEQ(G_AbilityData(MAKEFOURCC('A','h','r','p'))->level[0].data[0].number, 0.35f, 0.001f);
     T_FEQ(G_AbilityData(MAKEFOURCC('A','h','r','p'))->level[0].data[1].number, 1.5f, 0.001f);
 #if BZ_COMPAT_WORKAROUNDS

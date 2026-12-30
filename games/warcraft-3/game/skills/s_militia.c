@@ -2,6 +2,11 @@
 
 #define MILITIA_BUFF "Bmil"
 
+bool S_MilitiaIsActive(edict_t const *unit) {
+    militia_t const *state = unit ? G_GetMilitia((edict_t *)unit) : NULL;
+    return state && state->active;
+}
+
 static uint32_t militia_actor_ability_alias(edict_t *ent, uint32_t base_code) {
     char alias[5] = {0};
 

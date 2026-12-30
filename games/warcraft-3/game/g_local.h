@@ -4425,6 +4425,7 @@ uint32_t S_GoldMineCapacity(edict_t const *);
 bool S_GoldMineCanHarvest(edict_t const *);
 bool S_GoldMineWorkerIsInside(edict_t const *);
 bool S_MilitiaTargetOrder(edict_t *, cstring_t, edict_t *);
+bool S_MilitiaIsActive(edict_t const *);
 void S_CancelMilitiaPairing(edict_t *);
 void S_MilitiaExpire(edict_t *);
 bool S_StatusIsEnsnare(uint32_t);
