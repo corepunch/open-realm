@@ -44,11 +44,16 @@ typedef struct {
     uint32_t slots;
 } menuLanGame_t;
 
+typedef void (*menuReadFileLayerFn)(handle_t buf, uint32_t size, void *userdata);
+typedef void (*menuReadFileAllFn)(cstring_t fileName, menuReadFileLayerFn callback, void *userdata);
+
 /* Callbacks provided by the client to the menu library.
  * The UI imports file I/O, memory allocation, and command forwarding. */
 typedef struct {
     /* File system operations (archive-agnostic, Quake 3 pattern) */
     int (*FS_ReadFile)(cstring_t fileName, void **buf);  /* Returns file size, allocates buf */
+    menuReadFileAllFn FS_ReadFileAll;
+    bool (*FS_FileExists)(cstring_t fileName);
     void (*FS_FreeFile)(void *buf);
     bool (*FS_IsArchiveMounted)(cstring_t archiveName);
     int (*FS_GetFileList)(cstring_t path, cstring_t extension, char *listbuf, int bufsize);

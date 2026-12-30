@@ -7,6 +7,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "common.h"
@@ -14,8 +15,8 @@
 #include "games/starcraft-2/menu/menu_layout.h"
 #include "test.h"
 
-/* Define the SC2 layout host table */
-sc2LayoutImport_t sc2_layout_import;
+/* The production menu supplies the layout host table in this test binary. */
+extern sc2LayoutImport_t sc2_layout_import;
 
 #ifndef TEST_SC2_MPQ
 #define TEST_SC2_MPQ "build/tests/test-sc2.SC2Maps"
@@ -325,6 +326,92 @@ TEST(sc2_layout, layout_flatten_to_frames) {
     SC2_LayoutShutdown();
 }
 
+
+static cstring_t sc2_layout_native_controls_xml =
+    "<Desc>"
+    "<Frame type=\"FileListBox\" name=\"BaseList\">"
+    "<Width val=\"280\"/><Height val=\"140\"/><Alpha val=\"230\"/>"
+    "<Text val=\"@UI/LongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuString\"/><Style val=\"@@StandardListBox\"/>"
+    "<BackgroundImage val=\"$root/StandardTemplates/StandardListBoxBackground\"/>"
+    "<SelectedImage val=\"$root/StandardTemplates/StandardListBoxItemSelectedImage\"/>"
+    "<ItemHeight val=\"30\"/><ItemStyle val=\"@UI/MapItem\"/><LabelStyle val=\"@UI/MapLabel\"/>"
+    "<RequiredDefines val=\"Prot|Terr|Zerg\"/><Insets top=\"6\" left=\"16\" bottom=\"12\" right=\"22\"/>"
+    "<Frame type=\"Image\" name=\"NormalImage\"><Texture val=\"@UI/Base\" layer=\"0\"/>"
+    "<TextureType val=\"Border\" layer=\"0\"/></Frame>"
+    "<Frame type=\"Image\" name=\"HoverImage\"><Texture val=\"@UI/Hover\"/>"
+    "<TextureType val=\"HorizontalBorder\"/></Frame></Frame>"
+    "<Frame type=\"FileListBox\" name=\"MapList\" template=\"BaseList\">"
+    "<Frame type=\"Image\" name=\"NormalImage\"><Texture val=\"@UI/Override\" layer=\"1\"/>"
+    "<TextureType val=\"EndCap\" layer=\"1\"/><TextureCoords top=\"0.2\" left=\"0.1\" bottom=\"0.8\" right=\"0.9\" layer=\"1\"/>"
+    "</Frame></Frame></Desc>";
+
+static int sc2_layout_read_native_controls(cstring_t filename, void **buf) {
+    size_t size = strlen(sc2_layout_native_controls_xml);
+    (void)filename;
+    *buf = malloc(size + 1);
+    if (!*buf) return -1;
+    memcpy(*buf, sc2_layout_native_controls_xml, size + 1);
+    return (int)size;
+}
+
+static void sc2_layout_free_native_controls(void *buf) { free(buf); }
+static int sc2_layout_layer_image_index(cstring_t name) {
+    if (!strcmp(name, "@UI/Base")) return 21;
+    if (!strcmp(name, "@UI/Override")) return 22;
+    return test_image_index(name);
+}
+
+TEST(sc2_layout, native_control_properties_and_layered_template_override) {
+    setup_sc2_layout_tests();
+    sc2LayoutImport_t saved = sc2_layout_import;
+    SC2_LayoutInit();
+    sc2_layout_import.FS_ReadFile = sc2_layout_read_native_controls;
+    sc2_layout_import.FS_FreeFile = sc2_layout_free_native_controls;
+    sc2_layout_import.ImageIndex = sc2_layout_layer_image_index;
+    T_ASSERT(SC2_LayoutParseFile("synthetic-native-controls.SC2Layout"));
+    T_ASSERT(SC2_LayoutFlatten("MapList"));
+
+    sc2BaseFrame_t *list = SC2_LayoutFindFrameByName("MapList");
+    sc2BaseFrame_t *normal = SC2_LayoutFindFrameByName("NormalImage");
+    sc2BaseFrame_t *hover = SC2_LayoutFindFrameByName("HoverImage");
+    T_NOT_NULL(list); T_NOT_NULL(normal); T_NOT_NULL(hover);
+    T_STREQ(list->text, "@UI/LongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuStringLongLocalizedMenuString");
+    T_STREQ(list->style, "@@StandardListBox");
+    T_STREQ(list->item_style, "@UI/MapItem");
+    T_STREQ(list->label_style, "@UI/MapLabel");
+    T_STREQ(list->required_defines, "Prot|Terr|Zerg");
+    T_STREQ(list->background_image, "$root/StandardTemplates/StandardListBoxBackground");
+    T_STREQ(list->selected_image, "$root/StandardTemplates/StandardListBoxItemSelectedImage");
+    T_EQ(list->item_height, 30);
+    T_FEQ(list->size.width, 280.0f, 0.001f); T_FEQ(list->size.height, 140.0f, 0.001f);
+    T_FEQ(list->alpha, 230.0f / 255.0f, 0.001f);
+    T_FEQ(list->backdrop.insets[0], 6.0f, 0.001f); T_FEQ(list->backdrop.insets[1], 16.0f, 0.001f);
+    T_FEQ(list->backdrop.insets[2], 12.0f, 0.001f); T_FEQ(list->backdrop.insets[3], 22.0f, 0.001f);
+    sc2Frame_t *parsed = SC2_LayoutFindTemplate("MapList");
+    sc2Frame_t *parsed_normal = NULL;
+    FOR_LOOP(i, parsed->num_children)
+        if (!strcmp(parsed->children[i]->name, "NormalImage")) parsed_normal = parsed->children[i];
+    T_NOT_NULL(parsed_normal);
+    T_EQ(parsed_normal->num_textures, 2);
+    T_STREQ(parsed_normal->textures[0].resource, "@UI/Base");
+    T_STREQ(parsed_normal->textures[1].resource, "@UI/Override");
+    T_EQ(normal->image, 21u); T_ASSERT(normal->border); T_ASSERT(!normal->end_cap);
+    T_ASSERT(hover->horizontal_border);
+
+    sc2_layout_import.active_texture_layer = 1;
+    T_ASSERT(SC2_LayoutFlatten("MapList"));
+    normal = SC2_LayoutFindFrameByName("NormalImage");
+    T_EQ(normal->image, 22u); T_ASSERT(!normal->border); T_ASSERT(normal->end_cap);
+    T_FEQ(normal->texcoord.x, 0.1f, 0.001f); T_FEQ(normal->texcoord.y, 0.2f, 0.001f);
+    T_FEQ(normal->texcoord.w, 0.8f, 0.001f); T_FEQ(normal->texcoord.h, 0.6f, 0.001f);
+    parsed_normal->textures[1].flags |= SC2_TEX_LAYER_HIDDEN;
+    T_ASSERT(SC2_LayoutFlatten("MapList"));
+    normal = SC2_LayoutFindFrameByName("NormalImage");
+    T_EQ(normal->image, 21u); T_ASSERT(normal->border); T_ASSERT(!normal->end_cap);
+    SC2_LayoutShutdown();
+    sc2_layout_import = saved;
+}
+
 /* ---- Test: multiple parses accumulate templates ---- */
 TEST(sc2_layout, layout_multiple_parses) {
     setup_sc2_layout_tests();
@@ -443,11 +530,15 @@ TEST(sc2_layout, layout_find_by_type) {
 }
 
 
-/* ---- Test: SC2_LayoutBuildMainMenu loads glue frames ---- */
+/* The archive fixture exercises multi-file glue template inheritance independently of the shipped menu. */
 TEST(sc2_layout, layout_build_main_menu) {
     setup_sc2_layout_tests();
 
-    T_ASSERT(SC2_LayoutBuildMainMenu());
+    SC2_LayoutInit();
+    T_ASSERT(SC2_LayoutParseFile("UI/Layout/Common/StandardConstants.SC2Layout"));
+    T_ASSERT(SC2_LayoutParseFile("UI/Layout/Common/StandardTemplates.SC2Layout"));
+    T_ASSERT(SC2_LayoutParseFile("UI/Layout/Glue/GlueMainMenu.SC2Layout"));
+    T_ASSERT(SC2_LayoutFlatten("GlueMainMenu"));
 
     uint32_t count = 0;
     sc2BaseFrame_t *frames = SC2_LayoutGetFrames(&count);
@@ -539,4 +630,56 @@ TEST(sc2_layout, native_minimap_templates_merge_icons_and_center_atlas) {
     T_FEQ(normal->texcoord.h,0.5f,0.001f);
     T_ASSERT(normal->number<icon->number);
     SC2_LayoutShutdown();
+}
+
+static cstring_t sc2_layout_selected_xml =
+    "<Desc><!-- selection fixture -->"
+    "<Frame type='Button' Name='Navigation'>"
+    "menu text and non-element content should be ignored"
+    "<Frame type='Frame' Name='HitTestFrame'>"
+    "<Anchor side='Left' relative='$parent' pos='Min' offset='2'/>"
+    "</Frame>"
+    "<StateGroup name='AspectRatioState'><State name='Wide'>"
+    "<Action frame='$this/HitTestFrame' type='SetAnchor' side='Left' relative='$parent' pos='Max' offset='23'/>"
+    "<Action frame='$this/HitTestFrame' type='SetProperty' style='WideHitTarget'/>"
+    "</State></StateGroup></Frame>"
+    "<Frame type='Frame' Name='NotSelected'><Width val='999'/></Frame></Desc>";
+
+static int sc2_layout_read_selected(cstring_t filename, void **buf) {
+    size_t size = strlen(sc2_layout_selected_xml);
+    (void)filename;
+    *buf = malloc(size + 1);
+    if (!*buf) return -1;
+    memcpy(*buf, sc2_layout_selected_xml, size + 1);
+    return (int)size;
+}
+
+static void sc2_layout_free_selected(void *buf) { free(buf); }
+
+TEST(sc2_layout, parse_selected_aspect_state_and_non_element_content) {
+    setup_sc2_layout_tests();
+    sc2LayoutImport_t saved = sc2_layout_import;
+    static cstring_t const selected[] = { "Navigation", NULL };
+    SC2_LayoutInit();
+    sc2_layout_import.FS_ReadFile = sc2_layout_read_selected;
+    sc2_layout_import.FS_FreeFile = sc2_layout_free_selected;
+    sc2_layout_import.aspect_state = "Wide";
+
+    T_ASSERT(SC2_LayoutParseSelected("synthetic-selected.SC2Layout", selected));
+    sc2Frame_t *navigation = SC2_LayoutFindTemplate("Navigation");
+    T_NOT_NULL(navigation);
+    T_NULL(SC2_LayoutFindTemplate("NotSelected"));
+    T_EQ(navigation->num_children, 1);
+    sc2Frame_t *hit_test = navigation->children[0];
+    T_STREQ(hit_test->name, "HitTestFrame");
+    T_STREQ(hit_test->style, "WideHitTarget");
+    T_ASSERT(hit_test->flags & SC2_FRAME_HAS_STYLE);
+    T_EQ(hit_test->num_anchors, 1);
+    T_EQ(hit_test->anchors[0].side, SC2_SIDE_LEFT);
+    T_EQ(hit_test->anchors[0].pos, SC2_POS_MAX);
+    T_EQ(hit_test->anchors[0].offset, 23);
+    T_STREQ(hit_test->anchors[0].relative, "$parent");
+
+    SC2_LayoutShutdown();
+    sc2_layout_import = saved;
 }

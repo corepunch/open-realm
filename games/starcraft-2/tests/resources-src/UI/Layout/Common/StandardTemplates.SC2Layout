@@ -11,4 +11,19 @@
             <Anchor relative="$parent"/>
         </Frame>
     </Frame>
+    <Frame type="Button" name="TestAction">
+        <Width val="224"/><Height val="58"/><Style val="Fixture"/>
+        <Frame type="Image" name="NormalImage">
+            <Anchor relative="$parent"/><Texture val="@@UI/TestPlate"/>
+            <TextureType val="EndCap"/><StateCount val="2"/>
+        </Frame>
+        <Frame type="Label" name="Label"><Anchor relative="$parent"/></Frame>
+    </Frame>
+    <Frame type="Image" name="TestListBackground"><Texture val="@@UI/TestPlate"/><TextureType val="Border"/></Frame>
+    <Frame type="Image" name="TestListSelection"><Texture val="@@UI/TestPlate"/><TextureType val="Border"/></Frame>
+    <Frame type="FileListBox" name="TestList">
+        <BackgroundImage val="$root/StandardTemplates/TestListBackground"/>
+        <SelectedImage val="$root/StandardTemplates/TestListSelection"/>
+        <ItemHeight val="42"/><Style val="Fixture"/><Insets top="5" bottom="5" left="4" right="4"/>
+    </Frame>
 </Desc>

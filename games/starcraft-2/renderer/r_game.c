@@ -261,6 +261,8 @@ void R_RegisterMap(cstring_t mapFileName) {
 }
 
 void R_SetupEnvironmentLighting(void) {
+    /* A model-only view carries its own cutscene light, independent of the map. */
+    if (tr.viewDef.rdflags & RDF_NOWORLDMODEL) return;
     sc2Map_t const *map = SC2_MapCurrent();
     sc2MapLighting_t const *src = map ? &map->lighting : NULL;
     sc2DirectionalLight_t const *key = src && src->enabled ? &src->directional[SC2_LIGHT_KEY] : NULL;
@@ -486,6 +488,36 @@ bool R_ExtractEntityCamera(renderEntity_t const *entity, float aspect, viewDef_t
         return false;
 
     m3Model_t const *m3 = entity->model->m3;
+    if ((viewdef->rdflags & (RDF_UI_SPRITE | RDF_USE_ENTITY_CAMERA)) ==
+        (RDF_UI_SPRITE | RDF_USE_ENTITY_CAMERA)) {
+        m3Camera_t camera_record;
+        m3Camera_t const *camera = &camera_record;
+        mat4_t bone, entity_transform, camera_transform, proj, view;
+        vec3_t eye, target, up, direction, up_direction;
+        float fov;
+        if (!(aspect > 0.0f) || !M3_GetCamera(m3, 0, &camera_record)) return false;
+        fov = camera->fov.initValue * (180.0f / (float)M_PI);
+        if (!isfinite(fov) || !(fov > 0.0f && fov < 180.0f) ||
+            !isfinite(camera->near_clip.initValue) || !isfinite(camera->far_clip.initValue) ||
+            !(camera->near_clip.initValue > 0.0f) || !(camera->far_clip.initValue > camera->near_clip.initValue) ||
+            !M3_GetCameraTransformAtTime(m3, camera, entity->frame, &bone)) return false;
+        R_GetEntityMatrix(entity, &entity_transform);
+        Matrix4_multiply(&entity_transform, &bone, &camera_transform);
+        eye = Matrix4_multiply_vector3(&camera_transform, &(vec3_t){ 0.0f, 0.0f, 0.0f });
+        viewdef->camerastate[0].eye = eye;
+        target = Matrix4_multiply_vector3(&camera_transform, &(vec3_t){ 0.0f, 0.0f, -1.0f });
+        up = Matrix4_multiply_vector3(&camera_transform, &(vec3_t){ 0.0f, 1.0f, 0.0f });
+        direction = Vector3_sub(&target, &eye);
+        up_direction = Vector3_sub(&up, &eye);
+        if (!isfinite(Vector3_len(&direction)) || Vector3_len(&direction) < 0.0001f ||
+            !isfinite(Vector3_len(&up_direction)) || Vector3_len(&up_direction) < 0.0001f) return false;
+        Matrix4_perspective(&proj, fov, aspect, camera->near_clip.initValue, camera->far_clip.initValue);
+        Matrix4_lookAt(&view, &eye, &direction, &up_direction);
+        Matrix4_multiply(&proj, &view, &viewdef->viewProjectionMatrix);
+        Matrix4_identity(&viewdef->textureMatrix);
+        Matrix4_identity(&viewdef->lightMatrix);
+        return true;
+    }
     BoundingSphere const *bs = &m3->boundings;
     vec3_t center = {
         (bs->max.x + bs->min.x) * 0.5f,
@@ -539,9 +571,15 @@ bool R_SetEntityAnimFrame(model_t const *model, cstring_t anim, renderEntity_t *
 }
 
 bool R_GetModelAnimationDuration(model_t const *model, cstring_t anim, uint32_t *duration) {
-    (void)model;
-    (void)anim;
-    (void)duration;
+    if (!model || model->modeltype != ID_43DM || !model->m3 || !anim || !duration) return false;
+    m3Model_t const *m3 = model->m3;
+    FOR_LOOP(i, m3->sequencesNum) {
+        m3Sequence_t const *seq = &m3->sequences[i];
+        if (seq->name && !strcasecmp(seq->name, anim) && seq->interval[1]) {
+            *duration = seq->interval[1];
+            return true;
+        }
+    }
     return false;
 }
 

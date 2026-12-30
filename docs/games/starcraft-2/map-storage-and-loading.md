@@ -62,17 +62,18 @@ This is useful as a sanity check for future local parser work: if an OpenWarcraf
 - Keep dependency and catalog loading explicit. A map's XML may be meaningful only after base/mod catalogs have been loaded.
 
 
-## Retail CASC storage (read-only audit)
+## Retail CASC storage and launch
 
 Retail SC2 media uses a CASC storage, not a set of `Base.SC2Data` MPQ
 containers. The supplied retail ISO was a 26G `STARCRAFTII` ISO with
 `SC2Data/data/data.000` through `data.024`, hex `.idx` files, a separate
 `SC2Data/indices` directory and `.build.info` at the ISO root. Keep that layout
-separate from the older demo MPQs. The installed project MPQ reader does not
-open the retail CASC storage directly.
+separate from the older demo MPQs. Retail CASC access uses the explicit
+`opensc2-casc` backend linked to CascLib; the MPQ backend remains for MPQ maps
+and archive data.
 
-For a local, read-only inspection on macOS, mount the ISO read-only and stage
-the small metadata paths CascLib probes with read/write open flags. Keep the
+For local read-only inspection or launch on macOS, mount the ISO read-only and
+stage the small metadata paths CascLib probes with read/write open flags. Keep the
 large data and index trees on the mounted volume:
 
 ```sh
@@ -94,6 +95,21 @@ ISO. Upstream CascLib `FileStream_OpenFile(..., 0)` requests read/write access
 on macOS, so probing the original `.build.info` and config files on a read-only
 CD image fails. Copying these small files lets CascLib read the full local
 storage and index the large data segments through the read-only links.
+`make run-sc2` accepts either an ISO or a CASC storage directory. For an ISO it
+reuses an existing mount of that same image when available, otherwise mounts it
+read-only, stages the small metadata files, links the large trees, then removes
+its temporary stage on exit. For example:
+
+```sh
+make run-sc2 SC2_DATA=/Volumes/GAMES_128/StarCraft2.iso
+```
+
+The runtime dependency paths default to
+`build/sc2-retail-casc-audit-tool/CascLib` and
+`build/sc2-retail-casc-audit-tool/CascLib-build`. Override them with
+`CASCLIB_SRC` and `CASCLIB_BUILD` when the pinned CascLib checkout or build is
+stored elsewhere. The checkout must be at the pinned revision shown below;
+`make run-sc2` builds `opensc2-casc` against that static library.
 
 `tools/sc2_casc_tool.cpp` provides read-only `ls` and `cat` access, plus bounded
 `export-mask` and `export-list` extraction from a staged CASC root. Build CascLib locally from the pinned upstream revision
@@ -101,8 +117,8 @@ storage and index the large data segments through the read-only links.
 build the tool against its static library:
 
 ```sh
-export CASCLIB_SRC="$SC2_AUDIT_DIR/CascLib"
-export CASCLIB_BUILD="$SC2_AUDIT_DIR/CascLib-build"
+export CASCLIB_SRC="${CASCLIB_SRC:-build/sc2-retail-casc-audit-tool/CascLib}"
+export CASCLIB_BUILD="${CASCLIB_BUILD:-build/sc2-retail-casc-audit-tool/CascLib-build}"
 git clone https://github.com/ladislav-zezula/CascLib.git "$CASCLIB_SRC"
 git -C "$CASCLIB_SRC" checkout 52f2edcfad3bf8ba5d88154ae6a1b79348fbe779
 cmake -S "$CASCLIB_SRC" -B "$CASCLIB_BUILD" -DCASC_BUILD_STATIC_LIB=ON -DCASC_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
@@ -136,6 +152,43 @@ missing layers or file read/write errors. After the audit, unmount only the ISO
 mounted for this work with `hdiutil detach "$SC2_MOUNT"`. When you no longer
 need its audit inputs or the local CascLib build, remove only the unique
 staging directory created above with `rm -rf -- "$SC2_AUDIT_DIR"`.
+
+### Offline menu source findings
+
+Core's `UI/Layout/Glue/ScreenBackgroundSC2.SC2Layout` selects
+`Cutscenes/MainMenuSpace.SC2Cutscene` for the Planets scene. Its active
+camera belongs to the `MainMenuSpace` actor. The model inherits its file
+from the `UIGlue` parent in Core's `GameData/ModelData.xml`. Substituting
+the actor ID into both `##id##` tokens selects Liberty's
+`Assets\UI\Glues\MainMenuSpace\MainMenuSpace.m3`. This model contains the
+Hyperion flyby and an embedded camera. The separate low-detail model omits
+the ship. The [retail menu](readme.md#retail) reads the active light from
+the same cutscene. The `GlueBackground` entry in `GameData/LightData.xml`
+supplies the ambient color and the Key, Fill and Back lights. The key's
+specular color and multipliers control the highlights on the ring material.
+The camera, model and billboard emission rates share the looping `Stand`
+timeline. The renderer evaluates the point billboards attached to the
+Hyperion’s engine bones from the model’s v12 `PAR_` records. The v7 `LITE`
+point lights illuminate the opaque hull using their animated intensity and
+attenuation distances. They share the eight-light budget with the scene.
+The additional `GLstand` tracks, spotlights, ribbons and area emitters remain
+unsupported.
+
+The rings use the first mesh UV set, a quarter-turn from the `LAYR` record
+and a separately animated highlight layer. The shadow has its own mask
+and material priority. The Hyperion uses different mesh UV sets for the
+hull, engine mask and emission. For record fields and source identifiers
+see the [M3 structure definitions](https://github.com/SC2Mapster/m3addon/blob/master/structures.xml)
+and [layer source definitions](https://github.com/SC2Mapster/m3addon/blob/master/shared.py).
+The local login layout references the installation’s standard button
+border and text glow textures. Label halos use the resolved font style’s
+`Glow` flag and `glowcolor` value.
+
+The archive adapter and engine exchange `sfileFindData_t` records. Their
+filename field has a fixed capacity because CascLib and the engine define
+`MAX_PATH` differently on macOS.
+
+### Retail model overlay
 
 To reproduce the broad retail model overlay, first run
 `make test-sc2-retail-unit-audit SC2_ROSTER_DATA=/path/to/retail-data`; it writes

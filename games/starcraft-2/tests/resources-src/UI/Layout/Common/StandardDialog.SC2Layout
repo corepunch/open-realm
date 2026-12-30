@@ -1,0 +1,16 @@
+<Desc>
+    <Frame type="StandardDialog" name="StandardDialog">
+        <Anchor relative="$parent"/>
+        <Frame type="Label" name="TitleLabel"><Style val="Fixture"/></Frame>
+        <Frame type="Label" name="MessageLabel"><Style val="Fixture"/></Frame>
+        <Frame type="Button" name="LeftButton" template="StandardTemplates/TestAction">
+            <Anchor side="Left" relative="$parent" pos="Min" offset="300"/>
+            <Anchor side="Top" relative="$parent" pos="Min" offset="300"/>
+        </Frame>
+        <Frame type="Button" name="RightButton" template="StandardTemplates/TestAction">
+            <Anchor side="Left" relative="$parent/LeftButton" pos="Max" offset="80"/>
+            <Anchor side="Top" relative="$parent/LeftButton" pos="Min" offset="0"/>
+        </Frame>
+    </Frame>
+    <Frame type="ExitDialog" name="ExitDialog" template="StandardDialog/StandardDialog"/>
+</Desc>

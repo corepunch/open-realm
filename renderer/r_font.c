@@ -296,9 +296,7 @@ typedef struct {
 } textBatch_t;
 
 static void flush_text_batch(textBatch_t *batch, drawText_t const *arg) {
-    if (!batch->count) {
-        return;
-    }
+    if (!batch->count) return;
     R_DrawImageBatch(batch->texture,
                      SHADER_UI,
                      BLEND_MODE_BLEND,
@@ -320,9 +318,22 @@ static void add_text_glyph(textBatch_t *batch,
                            rect_t const *uv,
                            color32_t color)
 {
-    if (batch->texture != texture || batch->count + 6 > TEXT_BATCH_VERTICES) {
+    static vec2_t const halo[] = { {-1, 0}, {1, 0}, {0, -1}, {0, 1} };
+    unsigned const passes = arg->glow_color.a ? sizeof(halo) / sizeof(*halo) : 0;
+    if (batch->texture != texture || batch->count + 6 * (1 + passes) > TEXT_BATCH_VERTICES) {
         flush_text_batch(batch, arg);
         batch->texture = texture;
+    }
+    if (passes) {
+        color32_t tint = arg->glow_color;
+        tint.a = (uint8_t)((unsigned)tint.a * color.a / (255 * passes));
+        FOR_LOOP(i, passes) {
+            rect_t r = *screen;
+            r.x += halo[i].x;
+            r.y += halo[i].y;
+            R_AddQuad(batch->vertices + batch->count, &r, uv, tint, 0);
+            batch->count += 6;
+        }
     }
     R_AddQuad(batch->vertices + batch->count, screen, uv, color, 0);
     batch->count += 6;

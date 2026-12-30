@@ -50,7 +50,7 @@ typedef enum {
 
 typedef struct rmodellight_s {
     vec3_t pos, dir, color, ambient;
-    float atten_start, intensity, ambient_intensity;
+    float atten_start, intensity, ambient_intensity, atten_end;
     RMODELLIGHTTYPE type;
 } rModelLight_t;
 
@@ -80,7 +80,9 @@ static inline void R_PackModelLighting(mat4_t *out, modelLighting_t const *in) {
         rModelLight_t const *light = &in->lights[i];
         out[i] = (mat4_t){ .v = {
             light->pos.x, light->pos.y, light->pos.z, (float)light->type,
-            -light->dir.x, -light->dir.y, -light->dir.z, light->atten_start,
+            /* A point source has no direction. Its first component holds its range. */
+            light->type == R_MODEL_LIGHT_OMNI ? light->atten_end : -light->dir.x,
+            -light->dir.y, -light->dir.z, light->atten_start,
             light->color.x, light->color.y, light->color.z, light->intensity,
             light->ambient.x, light->ambient.y, light->ambient.z, light->ambient_intensity,
         }};
@@ -113,12 +115,13 @@ static inline bool R_LightingFromEnviron(environLight_t const *in, modelLighting
     if (!out) return false;
     *out = (modelLighting_t){0};
     if (!in || !in->valid) return false;
-    out->count = 1;
-    out->lights[0] = (rModelLight_t){
-        .dir = in->dir, .color = in->color, .ambient = in->ambient,
-        .intensity = in->intensity, .ambient_intensity = in->ambient_intensity,
-        .type = (RMODELLIGHTTYPE)in->type,
-    };
+    for (; in && in->valid && out->count < BZ_MODEL_LIGHT_MAX; in = in->next) {
+        out->lights[out->count++] = (rModelLight_t){
+            .dir = in->dir, .color = in->color, .ambient = in->ambient,
+            .intensity = in->intensity, .ambient_intensity = in->ambient_intensity,
+            .type = (RMODELLIGHTTYPE)in->type,
+        };
+    }
     return true;
 }
 

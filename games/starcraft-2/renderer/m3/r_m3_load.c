@@ -1,5 +1,6 @@
 #include "renderer/r_local.h"
 #include "renderer/r_shader.h"
+#include "renderer/r_emit.h"
 #include "games/starcraft-2/common/sc2_map.h"
 #include "r_m3.h"
 
@@ -42,10 +43,19 @@ M3_READER(TYPE##SequenceData) { \
 static mat4_t bonemats[BZ_BONE_PALETTE_MAX];
 static mat4_t tmp[M3_MAX_NODES];
 
+typedef struct {
+    m3ParticleV12_t const *emitter;
+    texture_t const *texture;
+    mat4_t transform;
+    float gain;
+} m3PointSource_t;
+
 m3Model_t *currentmodel;
 
 static struct {
     modelProg_t *shader;
+    m3SequenceTimeline_t const *timeline;
+    uint32_t time;
     uint32_t uDiffuseMap;
     uint32_t indexofs;
 } m3 = { 0 };
@@ -216,6 +226,32 @@ static void M3_ReadVertexReference(m3Model_t *model, m3Reader_t *sb) {
         M3_ReadVertex(model, &reader, &model->vertices[n]);
 }
 
+/* Decode only the camera requested by a UI sprite; unrelated M3 camera versions stay opaque. */
+bool M3_GetCamera(m3Model_t const *model, uint32_t index, m3Camera_t *camera) {
+    Reference ref;
+    struct ReferenceEntry const *entry;
+    uint32_t end, stride;
+    uint8_t const *data;
+    if (!model || !camera || !model->head || !model->refs) return false;
+    ref = model->cameras;
+    if (!ref.nEntries || index >= ref.nEntries || ref.ref >= model->head->nRefs) return false;
+    entry = &model->refs[ref.ref];
+    if (memcmp(entry->id, "_MAC", 4) || entry->version != 3 || entry->nEntries != ref.nEntries ||
+        entry->offset >= model->size) return false;
+    end = model->size;
+    FOR_LOOP(i, model->head->nRefs) {
+        uint32_t offset = model->refs[i].offset;
+        if (offset > entry->offset && offset < end) end = offset;
+    }
+    if (end <= entry->offset || ref.nEntries > (end - entry->offset) / sizeof(m3Camera_t)) return false;
+    if ((end - entry->offset) % ref.nEntries) return false;
+    stride = (end - entry->offset) / ref.nEntries;
+    if (stride < sizeof(m3Camera_t)) return false;
+    data = (uint8_t const *)model->buffer + entry->offset;
+    return M3_ParseCameraRecord(data + (size_t)index * stride, stride, entry->version, camera) &&
+           camera->bone_index < model->bonesNum;
+}
+
 M3_READER(MaterialReference) {
     M3_READ(sb, data->materialType, 0);
     M3_READ(sb, data->materialIndex, 0);
@@ -383,8 +419,34 @@ M3_READER(Bone) {
 /* Converts M3 vertex data (int16_t UV ÷ 2048, ubyte normal ×2−1) to the unified
    float layout expected by the shared model shader. Uploads a VERTEX array so
    M3 uses the same VAO layout as MDX/M2. */
+static int32_t M3_BatchPriority(m3Model_t const *model, m3Batch_t const *batch) {
+    if (batch->materialReferenceIndex >= model->materialReferencesNum) return 0;
+    m3MaterialReference_t const *ref = model->materialReferences + batch->materialReferenceIndex;
+    if (ref->materialType != kMaterialStandard || ref->materialIndex >= model->materialStandardNum) return 0;
+    return model->materialStandard[ref->materialIndex].priority;
+}
+
+/* Within a priority, preserve the order of the authored draw calls. */
+static void M3_SortBatches(m3Model_t const *model, m3Divisions_t const *div) {
+    for (uint32_t i = 1; i < div->batchesNum; ++i) {
+        m3Batch_t batch = div->batches[i];
+        int32_t priority = M3_BatchPriority(model, &batch);
+        uint32_t j = i;
+        while (j && M3_BatchPriority(model, div->batches + j - 1) > priority) {
+            div->batches[j] = div->batches[j - 1];
+            --j;
+        }
+        div->batches[j] = batch;
+    }
+}
+
 void M3_MakeBuffer(m3Model_t *model) {
-    vertex_t *verts = model->verticesNum ? ri.MemAlloc(model->verticesNum * sizeof(vertex_t)) : NULL;
+    /* Append the extra UV planes in their original signed fixed-point format.
+     * The ordinary vertex layout stays usable by generated geometry. */
+    unsigned uv_count = M3_VertexUVCount(model->vertexFlags);
+    size_t bytes = model->verticesNum * (sizeof(vertex_t) + (uv_count - 1) * sizeof(int16_t[2]));
+    vertex_t *verts = bytes ? ri.MemAlloc(bytes) : NULL;
+    int16_t *extra = verts ? (int16_t *)(verts + model->verticesNum) : NULL;
     uint32_t elems = 0;
 
     FOR_LOOP(i, model->verticesNum) {
@@ -392,6 +454,8 @@ void M3_MakeBuffer(m3Model_t *model) {
         vertex_t *dst = &verts[i];
         dst->position = src->pos;
         dst->texcoord = (vec2_t){ src->uv[0][0] / 2048.0f, src->uv[0][1] / 2048.0f };
+        for (unsigned j = 1; j < uv_count; ++j)
+            memcpy(extra + 2 * ((j - 1) * model->verticesNum + i), src->uv[j], sizeof(src->uv[j]));
         dst->normal = (vec3_t){
             src->normal[0] / 127.5f - 1.0f,
             src->normal[1] / 127.5f - 1.0f,
@@ -402,10 +466,14 @@ void M3_MakeBuffer(m3Model_t *model) {
         memcpy(dst->boneWeight, src->boneWeight, 4);
     }
 
-    M3_FOR_EACH(Divisions, div, model->divisions) elems += div->facesNum;
+    M3_FOR_EACH(Divisions, div, model->divisions) {
+        M3_SortBatches(model, div);
+        elems += div->facesNum;
+    }
     uint16_t *indices = elems ? ri.MemAlloc(elems * sizeof(*indices)) : NULL;
     m3_pack_division_faces(model->divisions, model->divisionsNum, indices);
-    model->renbuf = R_MakeVertexArrayObject(verts, model->verticesNum);
+    model->renbuf = R_MakeVertexArrayObject(NULL, 0);
+    R_Call(glBufferData, GL_ARRAY_BUFFER, bytes, verts, GL_STATIC_DRAW);
     R_Call(glBindVertexArray, model->renbuf->vao);
     R_Call(glGenBuffers, 1, &model->renbuf->ibo);
     R_Call(glBindBuffer, GL_ELEMENT_ARRAY_BUFFER, model->renbuf->ibo);
@@ -432,7 +500,7 @@ void M3_InitMODL(m3Model_t *model, m3Reader_t sb) {
     M3_READ(&sb, model->unknown4, 0);
     M3_READ(&sb, model->attachmentPoints, 0);
     M3_READ(&sb, model->attachmentPointAddons, 0);
-    M3_READ(&sb, model->ligts, 0);
+    M3_READ(&sb, model->lights, 0);
     M3_READ(&sb, model->shbxData, 0);
     M3_READ(&sb, model->cameras, 0);
     M3_READ(&sb, model->unknown21, 0);
@@ -508,7 +576,8 @@ uint32_t M3_FindKeyAtTime(m3Uint32_t const *keys, uint32_t numkeys, uint32_t tim
 
 #define M3_GET_POINTER(model_t, REF, TYPE) ((m3##TYPE##_t const *)M3_MakeSizeBuf(model_t, REF).data)
 
-#define M3_GET_ANIM_VALUE(ANIMREF, DATATYPE) \
+#define M3_EVAL(TYPE) R_EvalKeyframeValue(values+key-1, values+key, t, TYPE, TRACK_LINEAR, &output)
+#define M3_GET_ANIM_VALUE(ANIMREF, EVAL) \
 M3_Get##ANIMREF##AnimValue(m3Model_t const *model, \
                            m3SequenceTimeline_t const *timeline, \
                            m3##ANIMREF##AnimRef_t const *animref, \
@@ -530,20 +599,23 @@ M3_Get##ANIMREF##AnimValue(m3Model_t const *model, \
     if (key > 0) { \
         m3##ANIMREF##_t const *values = M3_GET_POINTER(model, sd->values, ANIMREF); \
         if (!values || key >= sd->values.nEntries) return animref->initValue; \
-        R_EvalKeyframeValue(values+key-1, values+key, t, DATATYPE, TRACK_LINEAR, &output); \
+        EVAL; \
         return output; \
     } else { \
         return animref->initValue; \
     } \
 }
 
-uint32_t   M3_GET_ANIM_VALUE(Uint32,  TDATA_INT1);
-float   M3_GET_ANIM_VALUE(Float32, TDATA_FLOAT1);
-vec3_t M3_GET_ANIM_VALUE(Vector3, TDATA_FLOAT3);
-vec4_t M3_GET_ANIM_VALUE(Vector4, TDATA_FLOAT4);
+uint32_t M3_GET_ANIM_VALUE(Uint32, M3_EVAL(TDATA_INT1));
+float M3_GET_ANIM_VALUE(Float32, M3_EVAL(TDATA_FLOAT1));
+static vec2_t M3_GET_ANIM_VALUE(Vector2, output = Vector2_lerp(values + key - 1, values + key, t));
+vec3_t M3_GET_ANIM_VALUE(Vector3, M3_EVAL(TDATA_FLOAT3));
+vec4_t M3_GET_ANIM_VALUE(Vector4, M3_EVAL(TDATA_FLOAT4));
+#undef M3_EVAL
+#undef M3_GET_ANIM_VALUE
 
 static bool M3_MaterialIsBlended(m3Material_t const *material) {
-    return material && material->blendMode >= BLEND_MODE_BLEND;
+    return material && material->blendMode != 0;
 }
 
 static bool M3_MaterialHasAlphaMask(m3Material_t const *material) {
@@ -565,67 +637,98 @@ static float M3_MaterialAlphaCutoff(m3Material_t const *material) {
     return -1.0f;
 }
 
-static color32_t M3_LayerColor(m3Layer_t const *layer) {
-    color32_t color;
-
-    if (!layer)
-        return COLOR32_WHITE;
-    color = layer->color.initValue;
+static vec4_t M3_LayerColor(m3Model_t const *model, m3Layer_t const *layer, float gain, float alpha) {
+    color32_t color = layer->color.initValue;
     if (!color.r && !color.g && !color.b && !color.a)
-        return COLOR32_WHITE;
-    return color;
+        color = COLOR32_WHITE;
+    float brightness = layer->brightMult.animFlags
+        ? M3_GetFloat32AnimValue(model, m3.timeline, &layer->brightMult, m3.time)
+        : layer->brightMult.initValue;
+    float scale = gain * brightness * layer->brightness.initValue / 255.0f;
+    return (vec4_t){ color.r * scale, color.g * scale, color.b * scale, color.a / 255.0f * alpha };
+}
+
+static mat3_t M3_LayerUV(m3Model_t const *model, m3Layer_t const *layer, unsigned attrib) {
+    unsigned index = M3_MeshUVIndex(layer->uvSource1);
+    vec2_t scale = layer->uv.Tiling.initValue;
+    if (index && model->verticesNum && index < M3_VertexUVCount(model->vertexFlags)) {
+        uintptr_t start = model->verticesNum * (sizeof(vertex_t) + (index - 1) * sizeof(int16_t[2]));
+        if (attrib) { R_Call(glVertexAttribPointer, attrib, 2, GL_SHORT, GL_FALSE, 0, (void *)start); }
+        scale.x /= 2048;
+        scale.y /= 2048;
+    } else if (attrib) {
+        R_Call(glVertexAttribPointer, attrib, 2, GL_FLOAT, GL_FALSE, sizeof(vertex_t), (void *)offsetof(vertex_t, texcoord));
+    }
+    vec2_t offset = layer->uv.Offset.animFlags
+        ? M3_GetVector2AnimValue(model, m3.timeline, &layer->uv.Offset, m3.time)
+        : layer->uv.Offset.initValue;
+    return M3_LayerUVMatrix(scale, layer->uv.Angle.initValue.z, offset);
+}
+
+static vec3_t M3_LayerFresnel(m3Layer_t const *layer) {
+    float base = layer->fresnel.Min, range = layer->fresnel.MaxOffset;
+    switch (layer->fresnel.Type) {
+        case 1: return (vec3_t){ layer->fresnel.Exponent, base, range };
+        case 2: return (vec3_t){ layer->fresnel.Exponent, base + range, -range };
+        default: return (vec3_t){0};
+    }
+}
+
+static void M3_SetOpacityMap(m3Model_t const *model, m3Layer_t const *layer) {
+    /* LAYR channel modes RGB, RGBA, alpha, red, green, blue.
+     * The mask has its own UV animation, even if it shares a DDS with diffuse. */
+    static uint8_t const channels[] = {1, 4, 4, 1, 2, 3};
+    modelState_t *state = &m3.shader->state;
+    state->opacityParams = (vec4_t){0};
+    if (!layer || !layer->texture || layer->colorChannelSetting >= sizeof(channels)) return;
+    texture_t const *texture = layer->texture;
+    float gain = M3_GetFloat32AnimValue(model, m3.timeline, &layer->brightMult, m3.time);
+    state->opacityParams = (vec4_t){
+        channels[layer->colorChannelSetting], layer->flags & 0x10 ? -gain : gain,
+        layer->flags & 4 ? 0 : 0.5f / texture->width,
+        layer->flags & 8 ? 0 : 0.5f / texture->height,
+    };
+    state->opacityUV = M3_LayerUV(model, layer, attrib_maskUV);
+    R_BindTexture(texture, state->opacityMap);
+}
+
+/* The specular layer shares the diffuse vertex stream, with its own
+ * tiling and animation. Only the cutscene key supplies specular light. */
+static void M3_SetSpecular(m3Model_t const *model, m3Material_t const *material, m3Layer_t const *diffuse) {
+    static uint8_t const channels[] = {0, 0, 4, 1, 2, 3};
+    modelState_t *state = &m3.shader->state;
+    environLight_t const *key = &tr.viewDef.entityLight;
+    m3Layer_t const *layer = material->specularLayer;
+    state->specularPower = 0;
+    if (state->unshaded || tr.render_phase == RENDER_PHASE_LIGHTS || !key->valid ||
+        (!key->specular.x && !key->specular.y && !key->specular.z) ||
+        !layer || !layer->texture || layer->colorChannelSetting >= sizeof(channels) ||
+        layer->uvSource1 != diffuse->uvSource1 || material->specularity <= 0 || !material->specMult) return;
+    vec4_t tint = M3_LayerColor(model, layer, material->specMult, 1);
+    state->specularPower = material->specularity;
+    state->specularColor = (vec4_t){ key->specular.x * tint.x, key->specular.y * tint.y,
+                                    key->specular.z * tint.z, channels[layer->colorChannelSetting] };
+    state->specularUV = M3_LayerUV(model, layer, 0);
+    R_BindTexture(layer->texture, state->specularMap);
+    R_ActiveTexture(GL_TEXTURE0);
 }
 
 static bool M3_SetMaterialBlendMode(m3Material_t const *material) {
+    /* M3 stores alpha cutout separately from blend mode. Its first
+     * transparent mode is 1, so it cannot be cast to the engine enum. */
+    static const struct { GLenum src, dst; } modes[] = {
+        { GL_ONE, GL_ZERO }, { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA },
+        { GL_ONE, GL_ONE }, { GL_SRC_ALPHA, GL_ONE },
+        { GL_DST_COLOR, GL_ZERO }, { GL_DST_COLOR, GL_SRC_COLOR },
+    };
+    uint32_t mode = material ? material->blendMode : 0;
     R_SetAlphaKeyState(false);
-#ifdef USE_SHADOWMAPS
-    switch (tr.render_phase == RENDER_PHASE_LIGHTS ? (int)(material ? material->blendMode : BLEND_MODE_NONE) : -1) {
-        case BLEND_MODE_BLEND:
-        case BLEND_MODE_ADD:
-        case BLEND_MODE_ADDALPHA:
-        case BLEND_MODE_MODULATE:
-        case BLEND_MODE_MODULATE_2X:
-            return false;
-    }
-#endif
-    switch (material ? material->blendMode : BLEND_MODE_NONE) {
-        case BLEND_MODE_NONE:
-        case BLEND_MODE_ALPHAKEY:
-            R_Call(glDisable, GL_BLEND);
-            R_Call(glBlendFunc, GL_ONE, GL_ZERO);
-            R_Call(glDepthMask, GL_TRUE);
-            break;
-        case BLEND_MODE_BLEND:
-            R_Call(glEnable, GL_BLEND);
-            R_Call(glBlendFunc, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            R_Call(glDepthMask, GL_FALSE);
-            break;
-        case BLEND_MODE_ADD:
-            R_Call(glEnable, GL_BLEND);
-            R_Call(glBlendFunc, GL_ONE, GL_ONE);
-            R_Call(glDepthMask, GL_FALSE);
-            break;
-        case BLEND_MODE_ADDALPHA:
-            R_Call(glEnable, GL_BLEND);
-            R_Call(glBlendFunc, GL_SRC_ALPHA, GL_ONE);
-            R_Call(glDepthMask, GL_FALSE);
-            break;
-        case BLEND_MODE_MODULATE:
-            R_Call(glEnable, GL_BLEND);
-            R_Call(glBlendFunc, GL_DST_COLOR, GL_ZERO);
-            R_Call(glDepthMask, GL_FALSE);
-            break;
-        case BLEND_MODE_MODULATE_2X:
-            R_Call(glEnable, GL_BLEND);
-            R_Call(glBlendFunc, GL_DST_COLOR, GL_SRC_COLOR);
-            R_Call(glDepthMask, GL_FALSE);
-            break;
-        default:
-            R_Call(glDisable, GL_BLEND);
-            R_Call(glBlendFunc, GL_ONE, GL_ZERO);
-            R_Call(glDepthMask, GL_TRUE);
-            break;
-    }
+    if (mode >= sizeof(modes) / sizeof(*modes)) return false;
+    if (mode && tr.render_phase == RENDER_PHASE_LIGHTS) return false;
+    if (mode) { R_Call(glEnable, GL_BLEND); }
+    else { R_Call(glDisable, GL_BLEND); }
+    R_Call(glBlendFunc, modes[mode].src, modes[mode].dst);
+    R_Call(glDepthMask, mode ? GL_FALSE : GL_TRUE);
     return true;
 }
 
@@ -664,18 +767,22 @@ m3Model_t *R_LoadModelM3(void *data, uint32_t size) {
    layer.  Mirrors Quake 3's glow stage (GLS_SRCBLEND_ONE|GLS_DSTBLEND_ONE): the
    diffuse stage already wrote depth, so this only reads it — no separate scene
    pass and no second bone-palette rebuild. */
-static void M3_DrawEmissiveLayer(m3Region_t const *region, m3Material_t const *material, float alpha) {
+static void M3_DrawEmissiveLayer(m3Model_t const *model, m3Region_t const *region, m3Material_t const *material, float alpha) {
     m3Layer_t const *emissive = material->emissiveLayer;
     if (!emissive || !emissive->texture)
         return;
-    color32_t ec = M3_LayerColor(emissive);
+    vec4_t tint = M3_LayerColor(model, emissive, material->emisMult * alpha, 1);
+    if (!tint.x && !tint.y && !tint.z) return;
     bool prev_unshaded = m3.shader->state.unshaded;
     R_Call(glEnable, GL_BLEND);
-    R_Call(glBlendFunc, GL_ONE, GL_ONE);
+    R_Call(glBlendFunc, M3_MaterialHasAlphaMask(material) || material->blendMode == 3 ? GL_SRC_ALPHA : GL_ONE, GL_ONE);
     R_Call(glDepthMask, GL_FALSE);
     m3.shader->state.unshaded = 1;
     m3.shader->state.alphaKey = 0;
-    m3.shader->state.geosetColor = (vec4_t){ ec.r / 255.0f, ec.g / 255.0f, ec.b / 255.0f, ec.a / 255.0f * alpha };
+    m3.shader->state.specularPower = 0;
+    m3.shader->state.fresnel = M3_LayerFresnel(emissive);
+    m3.shader->state.geosetColor = tint;
+    m3.shader->state.uvMatrix = M3_LayerUV(model, emissive, attrib_texcoord);
     m3.shader->state.firstBoneLookupIndex = (float)region->firstBoneLookupIndex;
     R_ActiveTexture(GL_TEXTURE0);
     R_BindGLTexture(GL_TEXTURE_2D, emissive->texture->texid);
@@ -686,11 +793,10 @@ static void M3_DrawEmissiveLayer(m3Region_t const *region, m3Material_t const *m
            (handle_t)(uintptr_t)(m3.indexofs + sizeof(uint16_t) * region->firstTriangleIndex), region->firstVertexIndex);
 #endif
     m3.shader->state.unshaded = prev_unshaded;
+    m3.shader->state.fresnel = (vec3_t){0};
 }
 
-static void M3_DrawRegionMaterial(m3Region_t const *region, m3Material_t const *material, float alpha) {
-    texture_t const *diffuse = material->diffuseLayer && material->diffuseLayer->texture ? material->diffuseLayer->texture : tr.texture[TEX_WHITE];
-    color32_t diffuse_color = M3_LayerColor(material->diffuseLayer);
+static void M3_DrawRegionMaterial(m3Model_t const *model, m3Region_t const *region, m3Material_t const *material, float alpha) {
 #ifndef __linux__
     uint32_t const num_indices = region->triangleIndicesCount;
     uint32_t const first_vertex = region->firstVertexIndex;
@@ -700,7 +806,13 @@ static void M3_DrawRegionMaterial(m3Region_t const *region, m3Material_t const *
     if (!M3_SetMaterialBlendMode(material)) {
         return;
     }
-    m3.shader->state.geosetColor = (vec4_t){ diffuse_color.r / 255.0f, diffuse_color.g / 255.0f, diffuse_color.b / 255.0f, diffuse_color.a / 255.0f * alpha };
+    /* Two-sided surfaces are explicitly marked in MAT_. A translucent
+     * sphere otherwise accumulates its far side a second time. */
+    if (material->flags & 0x08) { R_Call(glDisable, GL_CULL_FACE); }
+    else { R_Call(glEnable, GL_CULL_FACE); }
+    bool unshaded = m3.shader->state.unshaded;
+    if (material->flags & 0x10) m3.shader->state.unshaded = true;
+    M3_SetOpacityMap(model, material->alphaMaskLayer);
     {
         float cutoff = M3_MaterialAlphaCutoff(material);
         bool alpha_key = cutoff >= 0.0f;
@@ -710,10 +822,15 @@ static void M3_DrawRegionMaterial(m3Region_t const *region, m3Material_t const *
     }
     m3.shader->state.firstBoneLookupIndex = (float)region->firstBoneLookupIndex;
     R_ActiveTexture(GL_TEXTURE0);
-    R_BindGLTexture(GL_TEXTURE_2D, diffuse->texid);
     M3_FOR_EACH(Layer, layer, material->diffuseLayer) {
-        if (!layer->texture)
-            continue;
+        if (!layer->texture && !(layer->flags & 0x400)) continue;
+        vec4_t tint = M3_LayerColor(model, layer, 1, alpha);
+        if (material->blendMode == 2 && !tint.x && !tint.y && !tint.z) continue;
+        M3_SetSpecular(model, material, layer);
+        m3.shader->state.fresnel = M3_LayerFresnel(layer);
+        m3.shader->state.geosetColor = tint;
+        m3.shader->state.uvMatrix = M3_LayerUV(model, layer, attrib_texcoord);
+        R_BindGLTexture(GL_TEXTURE_2D, layer->texture ? layer->texture->texid : tr.texture[TEX_WHITE]->texid);
 #ifndef __linux__
         R_StatsDraw(GL_TRIANGLES, num_indices, 1);
         R_ApplyShader(m3.shader);
@@ -722,7 +839,8 @@ static void M3_DrawRegionMaterial(m3Region_t const *region, m3Material_t const *
     }
     /* Shadow-map pass only fills depth; glow belongs to the lit color pass. */
     if (tr.render_phase != RENDER_PHASE_LIGHTS)
-        M3_DrawEmissiveLayer(region, material, alpha);
+        M3_DrawEmissiveLayer(model, region, material, alpha);
+    m3.shader->state.unshaded = unshaded;
 }
 
 static void M3_DrawRegionMaterialReference(m3Model_t const *model,
@@ -738,7 +856,7 @@ static void M3_DrawRegionMaterialReference(m3Model_t const *model,
             if (mref->materialIndex < model->materialStandardNum) {
                 m3Material_t const *material = model->materialStandard+mref->materialIndex;
                 if (M3_MaterialIsBlended(material) == blendedPass)
-                    M3_DrawRegionMaterial(region, material, alpha);
+                    M3_DrawRegionMaterial(model, region, material, alpha);
             }
             break;
         case kMaterialComposite:
@@ -785,6 +903,42 @@ void M3_MakeBoneMatrix(vec3_t const *p, vec4_t const *r, vec3_t const *s, mat4_t
     Matrix4_multiply(par, &matrix, m);
 }
 
+/* Sample the camera's parent chain on the same timeline as its model.
+ * The animation readers use the rest value for an unkeyed channel. */
+bool M3_GetCameraTransformAtTime(m3Model_t const *model, m3Camera_t const *camera,
+                                 uint32_t time, mat4_t *transform) {
+    uint16_t chain[M3_MAX_NODES];
+    uint32_t count = 0, localtime = 0;
+    m3SequenceTimeline_t const *timeline;
+    int32_t index;
+    if (!model || !camera || !transform || !model->bones ||
+        camera->bone_index >= model->bonesNum || model->bonesNum > M3_MAX_NODES) return false;
+    timeline = M3_FindAnimationAtTime(model, time, &localtime);
+    index = (int32_t)camera->bone_index;
+    for (;;) {
+        m3Bone_t const *bone;
+        if (index < 0 || (uint32_t)index >= model->bonesNum || count >= M3_MAX_NODES) return false;
+        FOR_LOOP(i, count) if (chain[i] == (uint16_t)index) return false;
+        chain[count++] = (uint16_t)index;
+        bone = &model->bones[index];
+        if (bone->parent == -1) break;
+        if (bone->parent < 0 || (uint32_t)bone->parent >= model->bonesNum) return false;
+        index = bone->parent;
+    }
+    Matrix4_identity(transform);
+    while (count) {
+        m3Bone_t const *bone = &model->bones[chain[--count]];
+        vec3_t position = M3_GetVector3AnimValue(model, timeline, &bone->position, localtime);
+        vec4_t rotation = M3_GetVector4AnimValue(model, timeline, &bone->rotation, localtime);
+        vec3_t scale = M3_GetVector3AnimValue(model, timeline, &bone->scale, localtime);
+        mat4_t parent = *transform;
+        FOR_LOOP(i, 3) if (!isfinite(((float const *)&position)[i]) || !isfinite(((float const *)&scale)[i])) return false;
+        FOR_LOOP(i, 4) if (!isfinite(((float const *)&rotation)[i])) return false;
+        M3_MakeBoneMatrix(&position, &rotation, &scale, &parent, transform);
+    }
+    return true;
+}
+
 //m3Sequence_t const *
 //M3_FindSequenceByName(m3Model_t const *model,
 //                      cstring_t name)
@@ -823,19 +977,107 @@ m3SequenceTimeline_t const *M3_FindAnimationAtTime(m3Model_t const *model,
     return NULL;
 }
 
+static void M3_SpawnBillboard(void *context) {
+    m3PointSource_t const *src = context;
+    m3ParticleV12_t const *emitter = src->emitter;
+    cparticle_t *particle = R_SpawnParticle();
+    if (!particle) return;
+    float const *m = src->transform.v;
+    vec3_t sizes = M3_ParticleSizes(emitter, &src->transform);
+    particle->texture = src->texture;
+    particle->org = (vec3_t){m[12], m[13], m[14]};
+    particle->vel = Vector3_scale(&(vec3_t){m[8], m[9], m[10]}, emitter->speed.initValue);
+    particle->accel = (vec3_t){0};
+    particle->time = 0;
+    particle->lifespan = emitter->lifetime.initValue;
+    particle->midtime = (uint8_t)(255 * MIN(1, MAX(0, emitter->size_mid)));
+    R_EncodeParticleSize(particle, (float[]){sizes.x, sizes.y, sizes.z});
+    particle->columns = particle->rows = 1;
+    particle->blend_mode = BLEND_MODE_ADD;
+    FOR_LOOP(i, 3) {
+        /* M3 stores BGRA. Only emitters with the vertex-alpha bit fade. */
+        color32_t c = emitter->colors[i].initValue;
+        uint8_t alpha = (emitter->flags & 0x200000) ? c.a : 255;
+        particle->color[i] = (color32_t){c.b, c.g, c.r, (uint8_t)MIN(255, alpha * src->gain)};
+    }
+}
+
+/* Point billboards in a model-camera scene share the renderer's isolated
+ * particle list. The emitting joint uses the current pose, before inverse bind. */
+static void M3_EmitBillboards(m3Model_t const *model, mat4_t const *transform) {
+    uint32_t delta = MIN(tr.viewDef.deltaTime, m3.time);
+    if (!delta || !model->particleEmitters.nEntries) return;
+    m3Reader_t block = M3_MakeSizeBuf(model, model->particleEmitters);
+    m3ParticleV12_t const *records = M3_ParticleRecords(block.data, block.length, block.ent.version, model->particleEmitters.nEntries);
+    if (!records) return;
+    FOR_LOOP(i, model->particleEmitters.nEntries) {
+        m3ParticleV12_t const *e = &records[i];
+        if (e->area_type || e->particle_type || e->bone >= model->bonesNum ||
+            e->material >= model->materialReferencesNum || !(e->lifetime.initValue > 0)) continue;
+        m3MaterialReference_t const *ref = &model->materialReferences[e->material];
+        if (ref->materialType != kMaterialStandard || ref->materialIndex >= model->materialStandardNum) continue;
+        m3Material_t const *mat = &model->materialStandard[ref->materialIndex];
+        if (mat->blendMode != 2) continue;
+        float rate = M3_GetFloat32AnimValue(model, m3.timeline, &e->rate, m3.time);
+        if (!(rate > 0) || !isfinite(rate)) continue;
+        bool emissive = mat->emissiveLayer && mat->emissiveLayer->texture;
+        m3Layer_t const *layer = emissive ? mat->emissiveLayer : mat->diffuseLayer;
+        if (!layer || !layer->texture) continue;
+        float gain = M3_GetFloat32AnimValue(model, m3.timeline, &layer->brightMult, m3.time);
+        if (emissive) gain *= mat->emisMult;
+        if (!(gain > 0)) continue;
+        m3PointSource_t src = { .emitter = e, .texture = layer->texture, .gain = gain };
+        Matrix4_multiply_affine(transform, tmp + e->bone, &src.transform);
+        rate = MIN(rate, e->max_particles / e->lifetime.initValue);
+        /* Derive the fractional start from the model clock. The shared
+         * emitter caps elapsed time and bounds work for high rates. */
+        float phase = (float)fmod((double)(m3.time - delta) * rate / 1000.0, 1.0);
+        R_EmitParticles(rate, &phase, delta, M3_SpawnBillboard, &src);
+    }
+}
+
+/* Keep the model's opaque-only point lights out of the translucent passes.
+ * Evaluate only the records that fit alongside the scene's directional lights. */
+static void M3_AddPointLights(m3Model_t const *model, mat4_t const *transform, modelLighting_t *scene) {
+    if (!model->lights.nEntries) return;
+    m3Reader_t block = M3_MakeSizeBuf(model, model->lights);
+    m3LightV7_t const *lights = block.data;
+    if (!block.valid || block.ent.version != 7 || model->lights.nEntries > block.length / sizeof(*lights)) return;
+    FOR_LOOP(i, model->lights.nEntries) {
+        m3LightV7_t const *light = lights + i;
+        if (scene->count == BZ_MODEL_LIGHT_MAX) break;
+        if (light->type != 1 || !(light->flags & 8) || light->bone >= model->bonesNum) continue;
+        float gain = M3_GetFloat32AnimValue(model, m3.timeline, &light->intensity, m3.time);
+        if (!(gain > 0)) continue;
+        mat4_t joint;
+        Matrix4_multiply_affine(transform, tmp + light->bone, &joint);
+        float scale = Vector3_len(&(vec3_t){joint.v[0], joint.v[1], joint.v[2]});
+        float start = M3_GetFloat32AnimValue(model, m3.timeline, &light->near_attenuation, m3.time) * scale;
+        float end = M3_GetFloat32AnimValue(model, m3.timeline, &light->far_attenuation, m3.time) * scale;
+        if (!(end > start) || start < 0) continue;
+        scene->lights[scene->count++] = (rModelLight_t){
+            .type = R_MODEL_LIGHT_OMNI, .pos = {joint.v[12], joint.v[13], joint.v[14]},
+            .color = M3_GetVector3AnimValue(model, m3.timeline, &light->color, m3.time),
+            .intensity = gain, .atten_start = start, .atten_end = end,
+        };
+    }
+}
+
 void M3_RenderModel(renderEntity_t const *entity, m3Model_t const *model, mat4_t const *transform) {
     mat4_t identity;
-    if (!entity || !model || !model->renbuf || !model->bones || !model->absoluteInverseBoneRestPositions)
+    if (!entity || !model || !model->renbuf || !model->bones || model->bonesNum > M3_MAX_NODES || !model->absoluteInverseBoneRestPositions)
         return;
     Matrix4_identity(&identity);
     
     struct {
         m3SequenceTimeline_t const *stc;
         uint32_t time;
-    } a, b;
+    } a = {0}, b = {0};
     
     a.stc = M3_FindAnimationAtTime(model, entity->oldframe, &a.time);
     b.stc = M3_FindAnimationAtTime(model, entity->frame, &b.time);
+    m3.timeline = b.stc;
+    m3.time = b.time;
 
     M3_FOR_EACH(Bone, bone, model->bones) {
         mat4_t const *parent = bone->parent >= 0 && bone->parent < (int16_t)model->bonesNum ? tmp+bone->parent : &identity;
@@ -856,6 +1098,10 @@ void M3_RenderModel(renderEntity_t const *entity, m3Model_t const *model, mat4_t
             M3_RotateTurret(tmp+(bone-model->bones),delta);
         }
     }
+
+    if ((tr.viewDef.rdflags & (RDF_ISOLATED_PARTICLES | RDF_NOPARTICLES)) == RDF_ISOLATED_PARTICLES &&
+        tr.render_phase == RENDER_PHASE_SOLID)
+        M3_EmitBillboards(model, transform);
 
     /* Build a full 128-entry bone palette indexed by boneLookup[i].
        Vertex boneIndex values are boneLookup-relative so we pre-multiply
@@ -899,23 +1145,35 @@ void M3_RenderModel(renderEntity_t const *entity, m3Model_t const *model, mat4_t
     m3.shader->state.textureMatrix = tr.viewDef.textureMatrix;
     m3.shader->state.model = mScaledMatrix;
     m3.shader->state.normalMatrix = mNormalMatrix;
+    m3.shader->state.eye = tr.viewDef.camerastate[0].eye;
     memcpy(&m3.shader->state.bones, bonemats->v, (MIN(model->boneLookupNum, BZ_BONE_PALETTE_MAX)) * sizeof(mat4_t));
     m3.shader->state.boneCount = MAX(1, MIN(model->boneLookupNum, BZ_BONE_PALETTE_MAX));
-    M3_SetLighting(m3.shader, entity);
-    /* The unified model shader requires identity defaults for uniforms that
-       M3 does not animate (texture UV transform, layer alpha, geoset colour). */
+    modelLighting_t scene;
+    uint32_t base_lights;
+    if ((tr.viewDef.rdflags & RDF_NOWORLDMODEL) && R_LightingFromEnviron(&tr.viewDef.entityLight, &scene)) {
+        base_lights = scene.count;
+        M3_AddPointLights(model, transform, &scene);
+        R_SetModelLighting(m3.shader, &scene);
+    } else {
+        M3_SetLighting(m3.shader, entity);
+        base_lights = m3.shader->state.lightCount;
+    }
+    /* Each texture pass supplies its own UV transform and tint. */
     m3.shader->state.geosetColor = (vec4_t){ 1.0f, 1.0f, 1.0f, 1.0f };
     m3.shader->state.layerAlpha = 1.0f;
-    { GLfloat m[9] = { 1,0,0, 0,1,0, 0,0,1 }; memcpy(&m3.shader->state.uvMatrix, m, (1) * sizeof(mat3_t)); }
     m3.shader->state.alphaKey = 0;
     m3.shader->state.alphaCutoff = 0.5f;
     /* Portrait/HUD chrome renders at full texture brightness; lighting is cosmetic there. */
-    m3.shader->state.unshaded = entity && (entity->flags & RF_PORTRAIT_LIGHTING) ? 1 : 0;
+    m3.shader->state.unshaded = (entity->flags & RF_PORTRAIT_LIGHTING) && !tr.viewDef.entityLight.valid;
     m3.shader->state.fogEnable = 0;
     m3.shader->state.firstBoneLookupIndex = 0.0f;
     R_Call(glBindVertexArray, model->renbuf->vao);
     R_Call(glBindBuffer, GL_ARRAY_BUFFER, model->renbuf->vbo);
     
+    R_Call(glEnableVertexAttribArray, attrib_maskUV);
+    R_Call(glVertexAttribPointer, attrib_maskUV, 2, GL_FLOAT, GL_FALSE, sizeof(vertex_t), (void *)offsetof(vertex_t, texcoord));
+    R_BindTexture(tr.texture[TEX_WHITE], m3.shader->state.specularMap);
+    R_BindTexture(tr.texture[TEX_WHITE], m3.shader->state.opacityMap);
     R_BindTexture(tr.texture[TEX_WHITE], 0);
     /* Terrain owns units 0..4; restore the model's shadow binding and avoid depth-target feedback. */
     R_ActiveTexture(GL_TEXTURE1);
@@ -926,11 +1184,14 @@ void M3_RenderModel(renderEntity_t const *entity, m3Model_t const *model, mat4_t
     M3_FOR_EACH(Divisions, div, model->divisions) {
         M3_DrawDivisions(model, div, false);
     }
+    m3.shader->state.lightCount = base_lights;
     M3_FOR_EACH(Divisions, div, model->divisions) {
         M3_DrawDivisions(model, div, true);
     }
     
+    R_Call(glDisableVertexAttribArray, attrib_maskUV);
     R_ActiveTexture(GL_TEXTURE0);
+    R_Call(glDisable, GL_CULL_FACE);
     R_SetAlphaKeyState(false);
     R_Call(glDepthMask, GL_TRUE);
     R_Call(glEnable, GL_BLEND);
@@ -949,6 +1210,7 @@ void M3_RenderBuffer(renderEntity_t const *entity, m3Model_t const *model, buffe
     view = *model; batch.materialReferenceIndex = model->divisions[0].batches[0].materialReferenceIndex;
     div.regions = &region; div.regionsNum = 1;
     div.batches = &batch; div.batchesNum = 1;
+    view.verticesNum = 0; /* The supplied buffer has only the ordinary UV stream. */
     view.renbuf = (buffer_t *)buffer; view.divisions = &div; view.divisionsNum = 1;
     Matrix4_identity(&identity); M3_RenderModel(entity, &view, &identity);
 }

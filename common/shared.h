@@ -625,6 +625,8 @@ typedef struct environlight_s {
     float intensity, ambient_intensity;
     uint32_t type;
     bool valid;
+    vec3_t specular; /* Evaluated highlight color, including light intensity. */
+    struct environlight_s const *next; /* Optional additional lights, borrowed for this view. */
 } environLight_t;
 
 
