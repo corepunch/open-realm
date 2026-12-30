@@ -1957,13 +1957,6 @@ static sc2CatalogModel_t const *sc2_catalog_model(sc2Catalog_t const *catalog, c
     return NULL;
 }
 
-static sc2CatalogSound_t const *sc2_catalog_sound(sc2Catalog_t const *catalog, cstring_t id) {
-    if (!catalog || !id || !*id) return NULL;
-    FOR_LOOP(i, catalog->sounds_count)
-        if (!strcasecmp(catalog->sounds[i].id, id)) return &catalog->sounds[i];
-    return NULL;
-}
-
 static bool sc2_append_text(string_t out, uint32_t out_size, uint32_t *pos, cstring_t text) {
     uint32_t len;
 
@@ -5026,47 +5019,96 @@ bool SC2_MapCombatEffectGraphForWeapon(cstring_t root_id,cstring_t weapon_id,sc2
     return valid;
 }
 
-static bool sc2_catalog_sound_path_r(sc2Catalog_t const *catalog, sc2CatalogSound_t const *sound,
-                                     cstring_t id, string_t path, uint32_t path_size, uint32_t depth) {
-    static cstring_t const races[] = { "Terran", "Protoss", "Zerg" };
-    if (!sound || depth > SC2_MAX_CATALOG_PARENT_DEPTH) return false;
-    if (sound->path[0]) {
-        if (!strstr(sound->path, "##Race##"))
-            return sc2_catalog_expand_model_path(sound->path, id, NULL, path, path_size);
-        FOR_LOOP(i, SC2_ARRAY_LEN(races))
-            if (sc2_catalog_expand_model_path(sound->path, id, races[i], path, path_size) && sc2_file_exists(path)) return true;
-        return false;
-    }
-    return sc2_catalog_sound_path_r(catalog, sc2_catalog_sound(catalog, sound->parent), id, path, path_size, depth + 1);
-}
-
 cstring_t SC2_MapResolveSound(cstring_t sound_id, int asset) {
     static char path[MAX_PATHLEN];
-    sc2CatalogSound_t const *sound;
-    (void)asset;
-    if (!sc2_persistent_catalog || !sound_id || !*sound_id) return "";
-    sound = sc2_catalog_sound(sc2_persistent_catalog, sound_id);
-    if (sc2_catalog_sound_path_r(sc2_persistent_catalog, sound, sound_id, path, sizeof(path), 0)) return path;
-    fprintf(stderr, "SC2 sound: unresolved CSound '%s'\n", sound_id);
-    return "";
+    enum { SC2_SOUND_CATALOG = 74 };
+    if (!sc2_persistent_catalog || !sound_id || !*sound_id || asset < -1) return "";
+    sc2CatalogQueryStore_t *store = sc2_catalog_query_store(SC2_SOUND_CATALOG);
+    if (!store) return "";
+    uint32_t count = sc2_catalog_query_field_value_count(&store->query, SC2_SOUND_CATALOG,
+        sound_id, "AssetArray", SC2_CATALOG_QUERY_ANY_PLAYER);
+    uint32_t selected = asset < 0 ? 0u : (uint32_t)asset;
+    if (selected >= count) return "";
+    char field[64];
+    snprintf(field, sizeof(field), "AssetArray[%u].File", selected);
+    cstring_t file = sc2_catalog_query_field_value(&store->query, SC2_SOUND_CATALOG,
+        sound_id, field, SC2_CATALOG_QUERY_ANY_PLAYER);
+    file = sc2_cq_substitute_id(store, file, sound_id);
+    if (!file || !*file) return "";
+    if (strstr(file, "##Race##")) {
+        static cstring_t const races[] = { "Terran", "Protoss", "Zerg" };
+        for (size_t i = 0; i < SC2_ARRAY_LEN(races); i++)
+            if (sc2_catalog_expand_model_path(file, sound_id, races[i], path, sizeof(path)) && sc2_file_exists(path)) return path;
+        return "";
+    }
+    return sc2_catalog_expand_model_path(file, sound_id, NULL, path, sizeof(path)) ? path : "";
 }
 
-/* Sound duration is the Vorbis final PCM granule divided by the identification-header sample rate. */
+static uint32_t sc2_sound_u32le(uint8_t const *data) {
+    return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+static uint64_t sc2_sound_u64le(uint8_t const *data) {
+    return (uint64_t)sc2_sound_u32le(data) | ((uint64_t)sc2_sound_u32le(data + 4) << 32);
+}
+
+static bool sc2_sound_wav_length(uint8_t const *data, uint32_t size, float *length) {
+    if (!data || !length || size < 12 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4)) return false;
+    uint32_t byte_rate = 0, offset = 12;
+    uint64_t data_bytes = 0;
+    while (offset <= size && size - offset >= 8) {
+        uint8_t const *chunk = data + offset;
+        uint32_t chunk_size = sc2_sound_u32le(chunk + 4);
+        uint32_t payload = offset + 8;
+        if (chunk_size > size - payload) return false;
+        if (!memcmp(chunk, "fmt ", 4)) {
+            if (chunk_size < 16) return false;
+            byte_rate = sc2_sound_u32le(data + payload + 8);
+        } else if (!memcmp(chunk, "data", 4)) {
+            if (UINT64_MAX - data_bytes < chunk_size) return false;
+            data_bytes += chunk_size;
+        }
+        uint64_t next = (uint64_t)payload + chunk_size + (chunk_size & 1u);
+        if (next > size) return false;
+        offset = (uint32_t)next;
+    }
+    if (!byte_rate || !data_bytes) return false;
+    *length = (float)((double)data_bytes / (double)byte_rate);
+    return isfinite(*length) && *length > 0.0f;
+}
+
+static bool sc2_sound_ogg_length(uint8_t const *data, uint32_t size, float *length) {
+    if (!data || !length || size < 27) return false;
+    uint32_t rate = 0;
+    uint64_t granule = 0;
+    for (uint32_t i = 0; i + 16 <= size; i++)
+        if (data[i] == 1 && !memcmp(data + i + 1, "vorbis", 6)) {
+            rate = sc2_sound_u32le(data + i + 12);
+            break;
+        }
+    for (uint32_t i = size - 14;; i--) {
+        if (!memcmp(data + i, "OggS", 4)) { granule = sc2_sound_u64le(data + i + 6); break; }
+        if (!i) break;
+    }
+    if (!rate || !granule || granule == UINT64_MAX) return false;
+    *length = (float)((double)granule / (double)rate);
+    return isfinite(*length) && *length > 0.0f;
+}
+
+/* WAV byte-rate/data chunks and the Ogg Vorbis final PCM granule provide exact durations. */
 float SC2_MapSoundLength(cstring_t sound_id, int asset) {
     cstring_t path = SC2_MapResolveSound(sound_id, asset);
     uint8_t *data;
-    uint32_t size = 0, rate = 0;
-    uint64_t granule = 0;
+    uint32_t size = 0;
+    float length = 0.0f;
     if (!path || !*path) return 0.0f;
     data = sc2_read_file(path, &size);
-    if (!data) { fprintf(stderr, "SC2 sound: missing asset '%s' for '%s'\n", path, sound_id); return 0.0f; }
-    FOR_LOOP(i, size > 16 ? size - 16 : 0)
-        if (data[i] == 1 && !memcmp(data + i + 1, "vorbis", 6)) { memcpy(&rate, data + i + 12, sizeof(rate)); break; }
-    for (uint32_t i = size > 14 ? size - 14 : 0; i > 0; i--)
-        if (!memcmp(data + i, "OggS", 4)) { memcpy(&granule, data + i + 6, sizeof(granule)); break; }
+    if (!data) { fprintf(stderr, "SC2 sound: missing asset '%s' for '%s'[%d]\n", path, sound_id, asset); return 0.0f; }
+    bool valid = size >= 4 && !memcmp(data, "RIFF", 4)
+        ? sc2_sound_wav_length(data, size, &length)
+        : sc2_sound_ogg_length(data, size, &length);
     sc2_free_file(data);
-    if (!rate || !granule) { fprintf(stderr, "SC2 sound: invalid OGG timing '%s'\n", path); return 0.0f; }
-    return (float)((double)granule / (double)rate);
+    if (!valid) { fprintf(stderr, "SC2 sound: invalid WAV/OGG timing '%s' for '%s'[%d]\n", path, sound_id, asset); return 0.0f; }
+    return length;
 }
 
 static bool sc2_mapinfo_fourcc(sc2MapInfo_t const *mapInfo) {
@@ -5472,7 +5514,6 @@ void SC2_MapShutdown(void) {
 sc2Map_t *SC2_MapCurrent(void) {
     return &sc2_map;
 }
-
 sc2MapRegion_t const *SC2_MapRegionById(uint32_t id) {
     FOR_LOOP(i, sc2_map.num_regions) if (sc2_map.regions[i].id == id) return &sc2_map.regions[i];
     return NULL;

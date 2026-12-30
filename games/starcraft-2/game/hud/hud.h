@@ -106,6 +106,9 @@ void SC2_HUD_ReserveDialogControls(sc2BaseFrame_t const *frames, uint32_t count)
 int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor, int32_t x, int32_t y, bool modal);
 int32_t SC2_HUD_DialogControlCreate(int32_t dialog, int32_t type);
 int32_t SC2_HUD_DialogControlCreateInPanel(int32_t panel, int32_t type);
+int32_t SC2_HUD_DialogControlCreateFromTemplate(int32_t dialog, int32_t type, cstring_t template_path);
+int32_t SC2_HUD_DialogControlCreateInPanelFromTemplate(int32_t panel, int32_t type, cstring_t template_path);
+bool SC2_HUD_DialogControlHookupInPanel(int32_t panel, int32_t type, cstring_t path, int32_t *control);
 bool SC2_HUD_DialogDestroy(int32_t dialog);
 bool SC2_HUD_DialogControlDestroy(int32_t control);
 bool SC2_HUD_DialogControlDestroyAll(int32_t dialog);

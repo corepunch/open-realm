@@ -1296,6 +1296,9 @@ static void SC2_ParseFrameChildren(void *node, sc2Frame_t *frame) {
 static void SC2_ParseTopLevelFrame(void *node) {
     sc2Frame_t *frame = SC2_AddTemplate();
     if (!frame) return;
+    xmlNode const *xml_frame = node;
+    cstring_t source_file = xml_frame && xml_frame->doc ? xml_frame->doc->URL : NULL;
+    SC2_Strncpyz(frame->source_file, source_file, sizeof(frame->source_file));
     SC2_ParseFrameAttrs(node, frame);
     SC2_ParseFrameChildren(node, frame);
 }
@@ -1628,7 +1631,7 @@ bool SC2_LayoutParseSelected(cstring_t filename, cstring_t const *names) {
         return false;
     }
 
-    xmlDoc *doc = xmlParseMemory(buf, len);
+    xmlDoc *doc = xmlParseMemoryWithURL(buf, len, filename);
     sc2_layout_import.FS_FreeFile(buf);
     if (!doc) {
         fprintf(stderr, "SC2_Layout: failed to parse '%s'\n", filename);

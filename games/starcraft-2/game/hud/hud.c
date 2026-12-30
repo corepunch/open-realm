@@ -216,12 +216,15 @@ static uint32_t challenge_score_label, challenge_name_label;
 static bool profile_gameui_extension_attempted;
 typedef struct {
     char paths[32][MAX_PATHLEN];
+    char wanted_filename[128];
     uint32_t count;
     bool loaded;
 } sc2ProfileLayoutLoad_t;
 static void sc2_hud_parse_profile_layout(cstring_t path, void *context);
+static void sc2_hud_parse_profile_template_layout(cstring_t path, void *context);
 static bool sc2_hud_load_challenge_layout(void);
 static bool sc2_hud_load_profile_gameui_extension(void);
+static bool sc2_hud_load_profile_template(cstring_t template_path);
 enum { SC2_SYNC_FRAME_COUNT = 40, SC2_SYNC_FRAME_PLAYERS = 32 };
 static int8_t sync_frame_visible[SC2_SYNC_FRAME_PLAYERS][SC2_SYNC_FRAME_COUNT];
 static bool sync_frame_visible_set[SC2_SYNC_FRAME_PLAYERS][SC2_SYNC_FRAME_COUNT];
@@ -590,7 +593,7 @@ typedef struct {
 } sc2DynamicDialogControl_t;
 typedef struct sc2DynamicPlayerState_s {
     uint32_t player;
-    bool visible, position_set, color_set, value_set, enabled_set, enabled;
+    bool visible, position_set, size_set, color_set, value_set, enabled_set, enabled;
     int32_t width, height, anchor, relative_anchor, offset_x, offset_y;
     uint32_t relative_frame;
     float value, min_value, max_value, transparency_from, transparency_to;
@@ -723,7 +726,7 @@ int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor,
     uint32_t layout_count = 0;
     sc2BaseFrame_t *frames = SC2_HUD_EnsureLayout(&layout_count);
     if (!frames || !layout_count) return 0;
-    if (dynamic_frame_base==0) dynamic_frame_base=layout_count;
+    if (dynamic_frame_base==0) dynamic_frame_base=SC2_MAX_FRAMES-SC2_MAX_DIALOGS-SC2_MAX_DIALOG_CONTROLS;
     if (dynamic_frame_base + SC2_MAX_DIALOGS + SC2_MAX_DIALOG_CONTROLS > SC2_MAX_FRAMES) return 0;
     int32_t slot=-1;
     for(int32_t i=0;i<SC2_MAX_DIALOGS;i++) if(!dialogs[i].live){slot=i;break;}
@@ -754,7 +757,7 @@ int32_t SC2_HUD_DialogCreate(int32_t width, int32_t height, int32_t anchor,
 static int32_t sc2_hud_dialog_control_create(int32_t dialog, uint32_t parent_frame,
                                               int32_t parent_control, int32_t type) {
     int32_t dialog_slot=sc2_dialog_slot(dialog);
-    if (dialog_slot<0 || (type!=1 && type!=2 && type!=3 && type!=5 && type!=12)) return 0;
+    if (dialog_slot<0 || (type!=1 && type!=2 && type!=3 && type!=5 && type!=10 && type!=12 && type!=16 && type!=33)) return 0;
     uint32_t i;
     for (i=0; i<SC2_MAX_DIALOG_CONTROLS; i++) if (!dynamic_dialog_controls[i].live) break;
     if (i == SC2_MAX_DIALOG_CONTROLS || dialog_control_handle_next>=INT32_MAX-SC2_DYNAMIC_CONTROL_HANDLE_BASE) return 0;
@@ -765,11 +768,153 @@ static int32_t sc2_hud_dialog_control_create(int32_t dialog, uint32_t parent_fra
     c->frame.parent_index=parent_frame;
     c->frame.name="GalaxyDialogControl"; c->frame.alpha=1.0f;
     c->frame.color=(color32_t){255,255,255,255}; c->frame.size.width=100; c->frame.size.height=24;
-    c->frame.type=type == 1 ? FT_TEXT : type == 2 ? FT_TEXTURE : type == 5 ? FT_LISTBOX : FT_FRAME;
-    c->frame.sc2_type=type == 1 ? SC2_FRAMETYPE_LABEL : type == 2 ? SC2_FRAMETYPE_IMAGE : SC2_FRAMETYPE_FRAME;
+    c->frame.type=type == 1 ? FT_TEXT : type == 2 ? FT_TEXTURE : type == 5 ? FT_LISTBOX :
+        type == 16 ? FT_PORTRAIT : FT_FRAME;
+    c->frame.sc2_type=type == 1 ? SC2_FRAMETYPE_LABEL : type == 2 ? SC2_FRAMETYPE_IMAGE :
+        type == 3 ? SC2_FRAMETYPE_BUTTON : type == 10 ? SC2_FRAMETYPE_FLASH_FRAME :
+        type == 16 ? SC2_FRAMETYPE_PORTRAIT : type == 33 ? SC2_FRAMETYPE_PORTRAIT_PANEL : SC2_FRAMETYPE_FRAME;
     dialog_control_last = c->handle;
     sc2_hud_invalidate_player(UINT32_MAX);
     return c->handle;
+}
+
+static int32_t sc2_hud_template_control_type(sc2FrameType type) {
+    switch (type) {
+        case SC2_FRAMETYPE_LABEL: return 1;
+        case SC2_FRAMETYPE_IMAGE: return 2;
+        case SC2_FRAMETYPE_BUTTON: return 3;
+        case SC2_FRAMETYPE_FRAME: return 12;
+        case SC2_FRAMETYPE_PORTRAIT: return 16;
+        case SC2_FRAMETYPE_FLASH_FRAME: return 10;
+        case SC2_FRAMETYPE_PORTRAIT_PANEL: return 33;
+        default: return 0;
+    }
+}
+
+static bool sc2_hud_collect_template(sc2Frame_t *frame, sc2Frame_t **nodes,
+                                     uint32_t *count, uint32_t capacity, uint32_t depth) {
+    if (!frame || depth > 32 || *count >= capacity || !sc2_hud_template_control_type(frame->type))
+        return false;
+    nodes[(*count)++] = frame;
+    for (int32_t i = 0; i < frame->num_children; i++)
+        if (!sc2_hud_collect_template(frame->children[i], nodes, count, capacity, depth + 1)) return false;
+    return true;
+}
+
+static sc2Frame_t *sc2_hud_find_template(cstring_t template_path) {
+    if (!template_path) return NULL;
+    cstring_t slash = strrchr(template_path, '/');
+    if (!slash) slash = strrchr(template_path, '\\');
+    if (!slash || slash == template_path) return NULL;
+    size_t const family_length = (size_t)(slash - template_path);
+    char wanted_file[128];
+    if (family_length + sizeof(".SC2Layout") > sizeof(wanted_file)) return NULL;
+    memcpy(wanted_file, template_path, family_length);
+    strcpy(wanted_file + family_length, ".SC2Layout");
+    for (int i = 0; i < SC2_LayoutNumTemplates(); i++) {
+        sc2Frame_t *frame = SC2_LayoutGetTemplate(i);
+        if (!frame || strcasecmp(frame->name, slash + 1)) continue;
+        cstring_t source = strrchr(frame->source_file, '/');
+        if (!source) source = strrchr(frame->source_file, '\\');
+        source = source ? source + 1 : frame->source_file;
+        if (source && !strcasecmp(source, wanted_file)) return frame;
+    }
+    return NULL;
+}
+
+/* Materializes a complete authored subtree only after type, frame, and control capacity checks pass. */
+static int32_t sc2_hud_dialog_control_create_template(int32_t dialog, uint32_t parent_frame,
+                                                       int32_t parent_control, int32_t type,
+                                                       cstring_t template_path) {
+    sc2Frame_t *root = sc2_hud_find_template(template_path);
+    if (!root && sc2_hud_load_profile_template(template_path)) root = sc2_hud_find_template(template_path);
+    if (!root || sc2_hud_template_control_type(root->type) != type) return 0;
+
+    sc2Frame_t *definitions[SC2_MAX_DIALOG_CONTROLS];
+    uint32_t node_count = 0;
+    if (!sc2_hud_collect_template(root, definitions, &node_count,
+                                  SC2_MAX_DIALOG_CONTROLS, 0)) return 0;
+    uint32_t free_controls = 0;
+    for (uint32_t i = 0; i < SC2_MAX_DIALOG_CONTROLS; i++)
+        if (!dynamic_dialog_controls[i].live) free_controls++;
+    if (node_count > free_controls || dialog_control_handle_next > INT32_MAX - SC2_DYNAMIC_CONTROL_HANDLE_BASE - (int32_t)node_count)
+        return 0;
+
+    uint32_t layout_count = (uint32_t)sc2_layout.num_frames;
+    if (layout_count + node_count + 1 > dynamic_frame_base) return 0;
+    sc2BaseFrame_t *clone = calloc(node_count, sizeof(*clone));
+    int32_t *handles = calloc(node_count, sizeof(*handles));
+    sc2BaseFrame_t **saved_resolved = calloc(node_count, sizeof(*saved_resolved));
+    if (!clone || !handles || !saved_resolved) {
+        free(clone); free(handles); free(saved_resolved);
+        return 0;
+    }
+    for (uint32_t i = 0; i < node_count; i++) saved_resolved[i] = definitions[i]->resolved_frame;
+
+    sc2BaseFrame_t host = {0};
+    host.number = layout_count;
+    host.parent_index = UINT32_MAX;
+    host.name = "GalaxyTemplateHost";
+    host.type = FT_FRAME;
+    host.sc2_type = SC2_FRAMETYPE_FRAME;
+    host.color = (color32_t){255, 255, 255, 255};
+    host.alpha = 1.0f;
+    sc2_layout.frames[layout_count] = host;
+    sc2_layout.num_frames++;
+    SC2_FlattenFrame(root, (int)layout_count);
+    uint32_t const flattened_count = (uint32_t)sc2_layout.num_frames - layout_count - 1;
+    if (flattened_count == node_count) {
+        SC2_ResolveNamedRelatives();
+        memcpy(clone, &sc2_layout.frames[layout_count + 1], node_count * sizeof(*clone));
+    }
+    for (uint32_t i = 0; i < node_count; i++) definitions[i]->resolved_frame = saved_resolved[i];
+    sc2_layout.num_frames = (int32_t)layout_count;
+    free(saved_resolved);
+    if (flattened_count != node_count) { free(clone); free(handles); return 0; }
+
+    int32_t const root_handle = sc2_hud_dialog_control_create(dialog, parent_frame, parent_control, type);
+    if (!root_handle) { free(clone); free(handles); return 0; }
+    handles[0] = root_handle;
+    for (uint32_t i = 1; i < node_count; i++) {
+        uint32_t const parent_node = clone[i].parent_index - (layout_count + 1);
+        if (parent_node >= i) goto rollback;
+        int32_t const parent_handle = handles[parent_node];
+        int32_t const parent_slot = sc2_dynamic_control_slot(parent_handle);
+        if (parent_slot < 0) goto rollback;
+        handles[i] = sc2_hud_dialog_control_create(dialog,
+            dynamic_dialog_controls[parent_slot].frame.number, parent_handle,
+            sc2_hud_template_control_type(definitions[i]->type));
+        if (!handles[i]) goto rollback;
+    }
+    for (uint32_t i = 0; i < node_count; i++) {
+        int32_t const slot = sc2_dynamic_control_slot(handles[i]);
+        if (slot < 0) goto rollback;
+        sc2BaseFrame_t const source = clone[i];
+        sc2BaseFrame_t *destination = &dynamic_dialog_controls[slot].frame;
+        uint32_t const frame_number = destination->number;
+        *destination = source;
+        destination->number = frame_number;
+        if (i == 0) destination->parent_index = parent_frame;
+        else destination->parent_index = dynamic_dialog_controls[sc2_dynamic_control_slot(handles[clone[i].parent_index - (layout_count + 1)])].frame.number;
+        sc2BaseFramePoint_t *axes[] = { destination->points.x, destination->points.y };
+        for (uint32_t axis = 0; axis < 2; axis++) for (uint32_t point = 0; point < FPP_COUNT; point++) {
+            sc2BaseFramePoint_t *anchor = &axes[axis][point];
+            if (!anchor->used || anchor->relative_index == UINT32_MAX) continue;
+            if (anchor->relative_index == layout_count) anchor->relative_index = parent_frame;
+            else if (anchor->relative_index > layout_count && anchor->relative_index < layout_count + 1 + node_count)
+                anchor->relative_index = dynamic_dialog_controls[sc2_dynamic_control_slot(handles[anchor->relative_index - (layout_count + 1)])].frame.number;
+        }
+    }
+    dialog_control_last = root_handle;
+    sc2_hud_invalidate_player(UINT32_MAX);
+    free(clone); free(handles);
+    return root_handle;
+
+rollback:
+    for (uint32_t i = 0; i < node_count; i++)
+        if (handles[i]) SC2_HUD_DialogControlDestroy(handles[i]);
+    free(clone); free(handles);
+    return 0;
 }
 
 int32_t SC2_HUD_DialogControlCreate(int32_t dialog, int32_t type) {
@@ -783,6 +928,22 @@ int32_t SC2_HUD_DialogControlCreateInPanel(int32_t panel, int32_t type) {
     if (slot < 0 || dynamic_dialog_controls[slot].type != 12) return 0;
     sc2DynamicDialogControl_t const *parent = &dynamic_dialog_controls[slot];
     return sc2_hud_dialog_control_create(parent->dialog, parent->frame.number, panel, type);
+}
+
+int32_t SC2_HUD_DialogControlCreateFromTemplate(int32_t dialog, int32_t type, cstring_t template_path) {
+    int32_t const slot = sc2_dialog_slot(dialog);
+    if (slot < 0) return 0;
+    return sc2_hud_dialog_control_create_template(dialog,
+        (uint32_t)dialogs[slot].frame_number, 0, type, template_path);
+}
+
+int32_t SC2_HUD_DialogControlCreateInPanelFromTemplate(int32_t panel, int32_t type,
+                                                        cstring_t template_path) {
+    int32_t const slot = sc2_dynamic_control_slot(panel);
+    if (slot < 0 || dynamic_dialog_controls[slot].type != 12) return 0;
+    sc2DynamicDialogControl_t const *parent = &dynamic_dialog_controls[slot];
+    return sc2_hud_dialog_control_create_template(parent->dialog,
+        parent->frame.number, panel, type, template_path);
 }
 
 bool SC2_HUD_DialogDestroy(int32_t dialog) {
@@ -880,7 +1041,7 @@ bool SC2_HUD_DialogControlSetSize(int32_t control,uint32_t player,int32_t width,
         sc2_hud_invalidate_player(player);return true;
     }
     sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[i],player,true);
-    if(!state)return false;state->width=width;state->height=height;sc2_hud_invalidate_player(player);return true;
+    if(!state)return false;state->width=width;state->height=height;state->size_set=true;sc2_hud_invalidate_player(player);return true;
 }
 bool SC2_HUD_DialogControlSetWidth(int32_t control,uint32_t player,int32_t width) {
     if(control==0)return player<SC2_DIALOG_PLAYER_MAX&&width>=0;
@@ -888,7 +1049,7 @@ bool SC2_HUD_DialogControlSetWidth(int32_t control,uint32_t player,int32_t width
     if(player>=SC2_DIALOG_PLAYER_MAX||width<0)return false;
     if(i<0) { int32_t index=control-1; if(index<0||index>=dialog_control_n)return false; dialog_controls[index].width_set[player]=true;dialog_controls[index].width[player]=width;sc2_hud_invalidate_player(player);return true; }
     sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[i],player,true);
-    if(!state)return false;state->width=width;sc2_hud_invalidate_player(player);return true;
+    if(!state)return false;state->width=width;state->size_set=true;sc2_hud_invalidate_player(player);return true;
 }
 bool SC2_HUD_DialogControlSetHeight(int32_t control,uint32_t player,int32_t height) {
     if(control==0)return player<SC2_DIALOG_PLAYER_MAX&&height>=0;
@@ -896,7 +1057,7 @@ bool SC2_HUD_DialogControlSetHeight(int32_t control,uint32_t player,int32_t heig
     if(player>=SC2_DIALOG_PLAYER_MAX||height<0)return false;
     if(i<0) { int32_t index=control-1; if(index<0||index>=dialog_control_n)return false; dialog_controls[index].height_set[player]=true;dialog_controls[index].height[player]=height;sc2_hud_invalidate_player(player);return true; }
     sc2DynamicPlayerState_t *state=sc2_dynamic_player_state(&dynamic_dialog_controls[i],player,true);
-    if(!state)return false;state->height=height;sc2_hud_invalidate_player(player);return true;
+    if(!state)return false;state->height=height;state->size_set=true;sc2_hud_invalidate_player(player);return true;
 }
 bool SC2_HUD_DialogControlSetText(int32_t control,uint32_t player,cstring_t text) {
     if(control==0)return player<SC2_DIALOG_PLAYER_MAX&&text!=NULL;
@@ -1484,6 +1645,75 @@ resolve_path:
     return true;
 }
 
+bool SC2_HUD_DialogControlHookupInPanel(int32_t panel, int32_t type,
+                                       cstring_t path, int32_t *control) {
+    if (!path || !*path || type < 1 || type > 33) return false;
+    char copy[512];
+    size_t const length = strlen(path);
+    if (length >= sizeof(copy) || path[length - 1] == '/' || path[length - 1] == '\\') return false;
+    memcpy(copy, path, length + 1);
+    for (size_t i = 0; i < length; i++) if (copy[i] == '\\') copy[i] = '/';
+    if (copy[0] == '/' || strstr(copy, "//")) return false;
+    char *parts[64];
+    uint32_t part_count = 0;
+    char *part = copy;
+    while (part) {
+        if (part_count == sizeof(parts) / sizeof(*parts)) return false;
+        parts[part_count++] = part;
+        char *separator = strchr(part, '/');
+        if (separator) { *separator = '\0'; part = separator + 1; }
+        else part = NULL;
+    }
+    int32_t const dynamic_parent = sc2_dynamic_control_slot(panel);
+    if (dynamic_parent >= 0) {
+        if (dynamic_dialog_controls[dynamic_parent].type != 12) return false;
+        int32_t parent = panel;
+        for (uint32_t p = 0; p < part_count; p++) {
+            int32_t found = 0;
+            for (uint32_t i = 0; i < SC2_MAX_DIALOG_CONTROLS; i++) {
+                sc2DynamicDialogControl_t const *candidate = &dynamic_dialog_controls[i];
+                if (!candidate->live || candidate->parent_control != parent || !candidate->frame.name ||
+                    strcasecmp(candidate->frame.name, parts[p])) continue;
+                if (found) return false;
+                found = candidate->handle;
+            }
+            if (!found) return false;
+            parent = found;
+        }
+        int32_t const slot = sc2_dynamic_control_slot(parent);
+        if (slot < 0 || dynamic_dialog_controls[slot].type != type) return false;
+        dialog_control_last = parent;
+        if (control) *control = parent;
+        return true;
+    }
+    if (panel <= 0 || (uint32_t)panel > dialog_control_n || dialog_controls[panel - 1].type != 12)
+        return false;
+    uint32_t frame_count = 0;
+    sc2BaseFrame_t *frames = SC2_HUD_EnsureLayout(&frame_count);
+    uint32_t const parent_frame = dialog_controls[panel - 1].frame_number;
+    if (!frames || parent_frame >= frame_count) return false;
+    sc2BaseFrame_t *frame = sc2_hud_find_path_from(frames, frame_count, parent_frame,
+                                                    parts, 0, part_count);
+    if (!frame || sc2_hud_template_control_type((sc2FrameType)frame->sc2_type) != type ||
+        frame->number >= SC2_MAX_FRAMES) return false;
+    for (uint32_t i = 0; i < dialog_control_n; i++) if (dialog_controls[i].frame_number == frame->number) {
+        if (dialog_controls[i].type != type) return false;
+        dialog_control_last = (int32_t)i + 1;
+        if (control) *control = dialog_control_last;
+        return true;
+    }
+    if (dialog_control_n >= SC2_MAX_DIALOG_CONTROLS) return false;
+    dialog_controls[dialog_control_n].frame_number = frame->number;
+    dialog_controls[dialog_control_n].type = type;
+    dialog_control_by_frame[frame->number] = (uint16_t)(dialog_control_n + 1);
+    dialog_control_last = (int32_t)++dialog_control_n;
+    dialog_last_created = dialog_control_last;
+    for (uint32_t i = 0; i < globals.max_clients; i++)
+        if (sc2_edicts[i].client) sc2_edicts[i].client->hud_hash = 0;
+    if (control) *control = dialog_control_last;
+    return true;
+}
+
 int32_t SC2_HUD_DialogControlLastCreated(void) { return dialog_control_last ? dialog_control_last : dialog_last_created; }
 
 bool SC2_HUD_DialogControlSetPosition(int32_t control, uint32_t player,
@@ -1625,9 +1855,12 @@ void SC2_HUD_WriteDialogControls(edict_t *ent, sc2BaseFrame_t const *frames, uin
             }
             if(state&&state->position_set)sc2_dialog_anchor_relative(&child,state->anchor,state->relative_anchor,
                 state->offset_x,state->offset_y,state->relative_frame);
-            if(state){child.size.width=(float)state->width;child.size.height=(float)state->height;}
-            child.text = c->type == 5 ? list_text : sc2_dialog_text_get(c->texts,hud_active_player,false);
-            child.tooltip=sc2_dialog_text_get(c->texts,hud_active_player,true);
+            if(state&&state->size_set){child.size.width=(float)state->width;child.size.height=(float)state->height;}
+            cstring_t text_override = sc2_dialog_text_get(c->texts,hud_active_player,false);
+            cstring_t tooltip_override = sc2_dialog_text_get(c->texts,hud_active_player,true);
+            if (c->type == 5) child.text = list_text;
+            else if (text_override) child.text = text_override;
+            if (tooltip_override) child.tooltip = tooltip_override;
             if(state&&state->color_set)child.color=state->color;
             if(state&&state->image) { child.type=FT_TEXTURE;child.sc2_type=SC2_FRAMETYPE_IMAGE;child.image=state->image; }
             if(state&&state->transparency_set)
@@ -1724,6 +1957,21 @@ static bool sc2_hud_load_profile_gameui_extension(void) {
     return appended;
 }
 
+/* Loads only the active-profile layout file that owns a requested template family. */
+static bool sc2_hud_load_profile_template(cstring_t template_path) {
+    if (!template_path || !layout_ok) return false;
+    cstring_t slash = strpbrk(template_path, "/\\");
+    if (!slash || slash == template_path) return false;
+    size_t family_length = (size_t)(slash - template_path);
+    sc2ProfileLayoutLoad_t loaded = {0};
+    if (family_length + sizeof(".SC2Layout") > sizeof(loaded.wanted_filename)) return false;
+    memcpy(loaded.wanted_filename, template_path, family_length);
+    strcpy(loaded.wanted_filename + family_length, ".SC2Layout");
+    SC2_MapCatalogLayoutIncludes("UI/Layout/DescIndex.SC2Layout",
+                                 sc2_hud_parse_profile_template_layout, &loaded);
+    return loaded.loaded;
+}
+
 static void sc2_hud_parse_profile_layout(cstring_t path, void *context) {
     sc2ProfileLayoutLoad_t *loaded = context;
     if (!loaded || !path || !*path) return;
@@ -1741,6 +1989,26 @@ static void sc2_hud_parse_profile_layout(cstring_t path, void *context) {
     if (length < suffix || strcmp(normalized + length - suffix, "gameui.sc2layout") ||
         (length >= sizeof("/ui/gameui.sc2layout") - 1 &&
          !strcmp(normalized + length - (sizeof("/ui/gameui.sc2layout") - 1), "/ui/gameui.sc2layout"))) return;
+    for (uint32_t i = 0; i < loaded->count; i++)
+        if (!strcasecmp(loaded->paths[i], normalized)) return;
+    if (loaded->count >= sizeof(loaded->paths) / sizeof(*loaded->paths) || !Game_FileExists(clean_path)) return;
+    strlcpy(loaded->paths[loaded->count], normalized, sizeof(loaded->paths[loaded->count]));
+    loaded->count++;
+    if (SC2_LayoutParseFile(clean_path)) loaded->loaded = true;
+}
+
+static void sc2_hud_parse_profile_template_layout(cstring_t path, void *context) {
+    sc2ProfileLayoutLoad_t *loaded = context;
+    if (!loaded || !loaded->wanted_filename[0] || !path || !*path) return;
+    char clean_path[MAX_PATHLEN];
+    SC2_Strncpyz(clean_path, path, sizeof(clean_path));
+    for (size_t i = 0; clean_path[i]; i++) if (clean_path[i] == '\\') clean_path[i] = '/';
+    cstring_t basename = strrchr(clean_path, '/');
+    basename = basename ? basename + 1 : clean_path;
+    if (strcasecmp(basename, loaded->wanted_filename)) return;
+    char normalized[MAX_PATHLEN];
+    SC2_Strncpyz(normalized, clean_path, sizeof(normalized));
+    for (size_t i = 0; normalized[i]; i++) normalized[i] = (char)tolower((unsigned char)normalized[i]);
     for (uint32_t i = 0; i < loaded->count; i++)
         if (!strcasecmp(loaded->paths[i], normalized)) return;
     if (loaded->count >= sizeof(loaded->paths) / sizeof(*loaded->paths) || !Game_FileExists(clean_path)) return;

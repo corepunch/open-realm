@@ -87,6 +87,7 @@ struct xml_arena_block {
 
 struct _xmlDoc {
     xmlNode *root;
+    char *URL;
     xml_arena_block *blocks;
     char *cur;
     size_t left;
@@ -349,6 +350,15 @@ static xmlDoc *xmlReadMemory(char const *buf, int size, char const *url, char co
 
 static xmlDoc *xmlParseMemory(char const *buf, int size) {
     return xml_read_memory(buf, size, 0);
+}
+
+static xmlDoc *xmlParseMemoryWithURL(char const *buf, int size, char const *url) {
+    xmlDoc *doc = xmlParseMemory(buf, size);
+    if (!doc || !url) return doc;
+    size_t const length = strlen(url) + 1;
+    doc->URL = xml_arena_alloc(doc, length);
+    if (doc->URL) memcpy(doc->URL, url, length);
+    return doc;
 }
 
 static xmlNode *xmlDocGetRootElement(xmlDoc *doc) {
