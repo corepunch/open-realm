@@ -50,7 +50,7 @@ bool S_HarvestCanLumber(edict_t const *ent) {
     uint32_t const alias = harvest_lumber_alias(ent);
     AbilityData_t const *data;
 
-    if (!alias) return false;
+    if (!alias || S_MilitiaIsActive(ent)) return false;
     data = G_AbilityData(alias);
     if (data->id == alias) return data->level[0].data[1].number > 0.0f;
     /* Ahar predates per-worker tuning; legacy order callers may only need its
@@ -63,7 +63,7 @@ bool S_HarvestCanGold(edict_t const *ent) {
     uint32_t const alias = harvest_actor_ability_alias(ent, MAKEFOURCC('A','h','a','r'));
     AbilityData_t const *data;
 
-    if (!alias) return false;
+    if (!alias || S_MilitiaIsActive(ent)) return false;
     data = G_AbilityData(alias);
     if (data->id == alias) return data->level[0].data[2].number > 0.0f;
     /* Ahar predates per-worker tuning; legacy order callers may only need its
@@ -1004,6 +1004,7 @@ void harvest_walkback(edict_t *ent) {
 void CMD_Harvest(edict_t *ent);
 
 void harvest_start(edict_t *self, edict_t *target) {
+    if (!self || S_MilitiaIsActive(self)) return;
     /* Plan ahead instead of waiting for the crowd: if the clicked tree already
      * has enough workers, this worker goes straight to a nearby tree. */
     if (target && target->targtype == TARG_TREE && !M_IsDead(target) &&

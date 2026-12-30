@@ -994,7 +994,7 @@ static bool G_ProducerContains(cstring_t list, uint32_t type_id) {
 }
 
 bool G_WorkerCanBuild(edict_t *worker, uint32_t building_id) {
-    return worker && worker->data.UnitProfile &&
+    return worker && !S_MilitiaIsActive(worker) && worker->data.UnitProfile &&
         G_ProducerContains(worker->data.UnitProfile->builds, building_id);
 }
 

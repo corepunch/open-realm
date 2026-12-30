@@ -619,6 +619,7 @@ void harvestgold_wait(edict_t *ent) {
 }
 
 void harvest_gold_start(edict_t *self, edict_t *target) {
+    if (!self || S_MilitiaIsActive(self)) return;
     if (goldmine_path_debug_level() >= 1) {
         fprintf(stderr,
                 "WC3_GOLD_PATH start worker=%d rawcode=%.4s pos=(%.1f,%.1f) "

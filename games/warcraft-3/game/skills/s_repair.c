@@ -700,7 +700,7 @@ bool S_RepairWorkerAdvancingHumanConstruction(edict_t const *worker, edict_t con
 }
 
 static bool repair_begin(edict_t *ent, edict_t *building, uint32_t code, bool primary) {
-    if (!ent || !building || !code || !repair_target_valid(ent, building, code, primary)) return false;
+    if (!ent || S_MilitiaIsActive(ent) || !building || !code || !repair_target_valid(ent, building, code, primary)) return false;
 #ifdef WC3_DEBUG_BUILD
     fprintf(stderr, "WC3_BUILD repair-begin worker=%ld building=%ld id=%.4s primary=%d origin=(%.1f,%.1f)\n",
             (long)(ent - g_edicts), (long)(building - g_edicts), (cstring_t)&building->class_id, primary,
@@ -760,7 +760,7 @@ void repair_build_primary(edict_t *ent, edict_t *building) {
 }
 
 void repair_build_legacy(edict_t *ent, edict_t *building) {
-    if (!ent || !building) return;
+    if (!ent || S_MilitiaIsActive(ent) || !building) return;
     /* Legacy construction keeps the worker at the accepted build site; it must
      * not teleport (custom/unknown workers walked here through the build
      * order).  The building's own build clock still advances. */
@@ -781,7 +781,7 @@ bool S_OrderRepair(edict_t *ent, edict_t *target, uint32_t preferred) {
     uint32_t code;
     bool primary = false;
 
-    if (!ent || !target) return false;
+    if (!ent || S_MilitiaIsActive(ent) || !target) return false;
     if (preferred) {
         wanted = repair_handler(preferred);
         if (wanted != CAbilityRepair && wanted != CAbilityRepairGeneric) return false;
@@ -863,7 +863,7 @@ static float repair_autocast_distance(edict_t const *ent, edict_t const *target)
 }
 
 bool S_SetRepairAutocast(edict_t *ent, bool enabled) {
-    if (!ent) return false;
+    if (!ent || S_MilitiaIsActive(ent)) return false;
     return G_SetUnitAutocast(ent, repair_find_code(ent, NULL, 0), enabled);
 }
 
@@ -879,7 +879,7 @@ static bool repair_autocast_acquire(edict_t *ent) {
     box2_t area;
     uint32_t count;
 
-    if (!ent) return false;
+    if (!ent || S_MilitiaIsActive(ent)) return false;
     if (M_IsDead(ent) || S_GoldMineWorkerIsInside(ent)) {
 #ifdef WC3_DEBUG_AUTOCAST
         if (G_AutocastDebugLevel() >= 1) {
