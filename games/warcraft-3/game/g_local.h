@@ -1283,6 +1283,11 @@ _Static_assert(EVENT_TOKEN_SLOT_BITS - 2 + EVENT_HANDLE_ID_GENERATION_BITS <= 28
 
 /* Focused diagnostics for the Orc campaign's Rexxar/Misha summon path. */
 #define WC3_MISHA_DEBUG_ENABLED() (gi.CvarString && atoi(gi.CvarString("wc3_misha_debug", "0")) != 0)
+/* Runtime-gated spawn tracing keeps candidate and nearby-footprint logs opt-in. */
+#define WC3_UNIT_SPAWN_DEBUG_ENABLED() (gi.CvarString && atoi(gi.CvarString("wc3_unit_spawn_debug", "0")) != 0)
+#define WC3_UNIT_SPAWN_LOG(...) do { \
+    if (WC3_UNIT_SPAWN_DEBUG_ENABLED()) fprintf(stderr, "WC3_UNIT_SPAWN " __VA_ARGS__); \
+} while (0)
 
 /* Focused diagnostics for UndeadX07c's periodic flame damage and texttags. */
 

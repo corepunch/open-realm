@@ -23,6 +23,7 @@
  */
 
 #include <math.h>
+#include <unistd.h>
 #include "test.h"
 #include "../g_local.h"
 #include "../hud/hud_local.h"
@@ -3594,6 +3595,75 @@ TEST(wc3_movement, trained_unit_exit_skips_dynamic_blocker) {
     T_ASSERT(SP_FindUnitExitPosition(producer, trained, &exit, &angle));
     T_ASSERT(Vector2_distance(&blocker->s.origin2, &exit) >=
              trained->collision + blocker->collision);
+}
+
+static cstring_t movement_spawn_debug_test_cvar(cstring_t name, cstring_t fallback) {
+    (void)fallback;
+    return strcmp(name, "wc3_unit_spawn_debug") == 0 ? "1" : "0";
+}
+
+static cstring_t movement_spawn_debug_test_cvar_disabled(cstring_t name, cstring_t fallback) {
+    (void)name;
+    (void)fallback;
+    return "0";
+}
+
+TEST(wc3_movement, trained_unit_exit_diagnostics_capture_footprints_and_blockers) {
+    edict_t *producer;
+    edict_t *trained;
+    edict_t *blocker;
+    cstring_t (*saved_cvar)(cstring_t, cstring_t) = gi.CvarString;
+    FILE *capture = tmpfile();
+    int saved_stderr = dup(STDERR_FILENO);
+    char diagnostic[4096] = {0};
+    vec2_t exit;
+    float angle;
+    bool redirected;
+
+    setup_test_world();
+    producer = make_moving_unit(0.0f, 0.0f);
+    trained = alloc_test_unit(MAKEFOURCC('h','p','e','a'), 0.0f, 0.0f);
+    blocker = alloc_test_unit(MAKEFOURCC('h','f','o','o'), -64.0f, -64.0f);
+    producer->class_id = MAKEFOURCC('h','b','a','r');
+    producer->movetype = MOVETYPE_NONE;
+    trained->collision = blocker->collision = 16.0f;
+    blocker->movetype = MOVETYPE_STEP;
+    blocker->svflags |= SVF_MONSTER;
+    blocker->s.model = 1;
+    T_NOT_NULL(capture);
+    T_ASSERT(saved_stderr >= 0);
+    if (!capture || saved_stderr < 0) {
+        if (capture) fclose(capture);
+        if (saved_stderr >= 0) close(saved_stderr);
+        gi.CvarString = saved_cvar;
+        return;
+    }
+
+    fflush(stderr);
+    redirected = dup2(fileno(capture), STDERR_FILENO) == STDERR_FILENO;
+    if (redirected) {
+        gi.CvarString = movement_spawn_debug_test_cvar;
+        T_ASSERT(SP_FindUnitExitPosition(producer, trained, &exit, &angle));
+        fflush(stderr);
+        gi.CvarString = movement_spawn_debug_test_cvar_disabled;
+        T_ASSERT(SP_FindUnitExitPosition(producer, trained, &exit, &angle));
+        fflush(stderr);
+    }
+    int const restored = dup2(saved_stderr, STDERR_FILENO);
+    close(saved_stderr);
+    gi.CvarString = saved_cvar;
+    if (redirected) {
+        rewind(capture);
+        diagnostic[fread(diagnostic, 1, sizeof(diagnostic) - 1, capture)] = '\0';
+    }
+    fclose(capture);
+    T_ASSERT(redirected);
+    T_EQ(restored, STDERR_FILENO);
+    T_ASSERT(strstr(diagnostic, "WC3_UNIT_SPAWN search begin") != NULL);
+    T_ASSERT(strstr(diagnostic, "producer-footprint entity=") != NULL);
+    T_ASSERT(strstr(diagnostic, "nearby entity=") != NULL);
+    T_ASSERT(strstr(diagnostic, "rejected=unit-overlap blocker=") != NULL);
+    T_ASSERT(strstr(diagnostic, "selected at=") != NULL);
 }
 
 /* Completing the head of a multi-unit queue must preserve the next link.

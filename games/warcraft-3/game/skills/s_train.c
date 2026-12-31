@@ -381,7 +381,14 @@ static bool ShowTrainedUnit(edict_t *townhall, edict_t *unit) {
     vec2_t origin;
     float angle;
 
+    WC3_UNIT_SPAWN_LOG("training-release begin producer=%ld type=%.4s unit=%ld type=%.4s current=(%.1f,%.1f) hidden=%d\n",
+                       (long)(townhall - g_edicts), (cstring_t)&townhall->class_id,
+                       (long)(unit - g_edicts), (cstring_t)&unit->class_id,
+                       unit->s.origin2.x, unit->s.origin2.y, !!(unit->s.renderfx & RF_HIDDEN));
     if (!SP_FindUnitExitPosition(townhall, unit, &origin, &angle)) {
+        WC3_UNIT_SPAWN_LOG("training-release blocked producer=%ld unit=%ld remains-hidden=1 current=(%.1f,%.1f)\n",
+                           (long)(townhall - g_edicts), (long)(unit - g_edicts),
+                           unit->s.origin2.x, unit->s.origin2.y);
         return false;
     }
     unit->s.origin2 = origin;
@@ -389,6 +396,10 @@ static bool ShowTrainedUnit(edict_t *townhall, edict_t *unit) {
     G_SetUnitFlag(unit, UNIT_FLAG_TRAINING, false);
     G_SetUnitFlag(unit, UNIT_FLAG_TRAINING_FOOD_WAIT_NOTIFIED, false);
     unit->s.renderfx &= ~RF_HIDDEN;
+    WC3_UNIT_SPAWN_LOG("training-release visible producer=%ld unit=%ld at=(%.1f,%.1f) angle=%.3f hidden=%d\n",
+                       (long)(townhall - g_edicts), (long)(unit - g_edicts),
+                       unit->s.origin2.x, unit->s.origin2.y, unit->s.angle,
+                       !!(unit->s.renderfx & RF_HIDDEN));
     /* Food Used was already reserved on this queue entity. Completion only
      * activates Food Made; it must not charge Food Used a second time. */
     G_SetUnitFoodMade(unit, unit->data.UnitBalance->foodMade);
@@ -536,7 +547,11 @@ void ai_train_build(edict_t *ent) {
             G_PlayerScoreUnitTrained(completed);
             G_PublishEvent(completed, EVENT_PLAYER_UNIT_TRAIN_FINISH);
             G_BotUnitReady(completed);
-            G_ApplyRallyOrder(ent, completed);
+            bool const rally_applied = G_ApplyRallyOrder(ent, completed);
+            WC3_UNIT_SPAWN_LOG("training-rally producer=%ld unit=%ld applied=%d position=(%.1f,%.1f) goal=%ld\n",
+                               (long)(ent - g_edicts), (long)(completed - g_edicts), rally_applied,
+                               completed->s.origin2.x, completed->s.origin2.y,
+                               completed->goalentity ? (long)(completed->goalentity - g_edicts) : -1L);
 #ifdef WC3_DEBUG_AI
             fprintf(stderr, "WC3_DEBUG_AI training complete producer=%ld unit=%ld id=%.4s player=%u\n",
                 (long)(ent - g_edicts), (long)(completed - g_edicts), (cstring_t)&completed->class_id, completed->s.player);
@@ -666,6 +681,10 @@ void unit_build(edict_t *self, uint32_t class_id) {
     G_SetHealth(ent, 0);
     /* SP_SpawnAtLocation already ran birth; calling it twice reset the trained unit and crashed sparse fixtures. */
     ent->s.renderfx |= RF_HIDDEN;
+    WC3_UNIT_SPAWN_LOG("training-queue producer=%ld type=%.4s trainee=%ld type=%.4s center=(%.1f,%.1f) hidden=1\n",
+                       (long)(self - g_edicts), (cstring_t)&self->class_id,
+                       (long)(ent - g_edicts), (cstring_t)&ent->class_id,
+                       ent->s.origin2.x, ent->s.origin2.y);
     unit_add_build_queue(self, ent);
     /* Warcraft publishes TRAIN_START when an accepted trainee enters the
      * producer queue.  The producer is the triggering unit; the hidden queued
