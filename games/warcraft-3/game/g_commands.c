@@ -1807,15 +1807,20 @@ CLIENTCOMMAND(Give) {
 
 /* RTS controllers are not actors: unit cheats act on the primary controllable selection. */
 CLIENTCOMMAND(God) {
-    edict_t *unit = G_GetMainControllableUnit(clent->client);
+    gameClient_t *client = clent ? clent->client : NULL;
+    uint32_t affected = 0;
+
     if (!G_CheatsEnabled()) {
         G_CheatPrintf(clent, "WC3: cheats are disabled; set sv_cheats 1");
         return;
     }
-    if (!unit) { G_CheatPrintf(clent, "WC3: god requires a selected controllable unit"); return; }
-    /* The former controller flag could never protect the selected actor in T_Damage. */
-    G_SetUnitFlag(unit, UNIT_FLAG_INVULNERABLE, !G_UnitHasFlag(unit, UNIT_FLAG_INVULNERABLE));
-    G_CheatPrintf(clent, "WC3: god %s", G_UnitHasFlag(unit, UNIT_FLAG_INVULNERABLE) ? "on" : "off");
+    FOR_CONTROLLABLE_SELECTED_UNITS(client, unit) {
+        /* The former controller flag could never protect selected actors in T_Damage. */
+        G_SetUnitFlag(unit, UNIT_FLAG_INVULNERABLE, !G_UnitHasFlag(unit, UNIT_FLAG_INVULNERABLE));
+        affected++;
+    }
+    if (!affected) { G_CheatPrintf(clent, "WC3: god requires a selected controllable unit"); return; }
+    G_CheatPrintf(clent, "WC3: god toggled for %u selected unit%s", affected, affected == 1 ? "" : "s");
 }
 
 /* Suicide must execute the same death callback as combat, including food, selection and trigger cleanup. */

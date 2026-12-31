@@ -274,7 +274,7 @@ static void leaderboard_test_write(pfWriteType_t type, void const *data) {
 TEST(wc3_game, selected_unit_cheats_preserve_controller_and_run_death) {
     cstring_t (*old_cvar)(cstring_t, cstring_t) = gi.CvarString;
     cstring_t god[] = { "god" }, kill[] = { "kill" };
-    edict_t *unit, *clent;
+    edict_t *unit, *second, *clent;
 
     setup_test_world();
     clent = &g_edicts[0];
@@ -283,18 +283,26 @@ TEST(wc3_game, selected_unit_cheats_preserve_controller_and_run_death) {
     unit->s.player = 0;
     unit->svflags |= SVF_MONSTER;
     unit->die = unit_die;
+    second = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 96, 64);
+    second->s.player = 0;
+    second->svflags |= SVF_MONSTER;
     G_SelectEntity(clent->client, unit);
+    G_SelectEntity(clent->client, second);
     gi.CvarString = give_resources_cheat_cvar;
     G_ClientCommand(clent, 1, god);
     T_ASSERT(G_UnitHasFlag(unit, UNIT_FLAG_INVULNERABLE));
+    T_ASSERT(G_UnitHasFlag(second, UNIT_FLAG_INVULNERABLE));
     T_ASSERT(!G_UnitHasFlag(clent, UNIT_FLAG_INVULNERABLE));
     T_Damage(unit, unit, 10);
+    T_Damage(second, second, 10);
     T_EQ(unit->health.value, unit->health.max_value);
+    T_EQ(second->health.value, second->health.max_value);
     G_ClientCommand(clent, 1, kill);
     T_ASSERT(!G_UnitHasFlag(clent, UNIT_FLAG_INVULNERABLE));
     T_ASSERT(unit->svflags & SVF_DEADMONSTER);
     T_EQ(unit->health.value, 0);
     T_ASSERT(!unit->selected);
+    T_ASSERT(!(second->svflags & SVF_DEADMONSTER));
     gi.CvarString = old_cvar;
 }
 
