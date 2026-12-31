@@ -6298,6 +6298,42 @@ TEST(wc3_spell, priest_support_spells_start_spell_animation) {
     free_slk_rows(rows);
 }
 
+TEST(wc3_spell, sorceress_spells_start_spell_animation) {
+    const char slk[] =
+        "ID;PWXL;N;EBB;Y4;X10\n"
+        "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"targs\"\n"
+        "C;Y1;X4;K\"Rng1\"\nC;Y1;X5;K\"Dur1\"\nC;Y1;X6;K\"HeroDur1\"\n"
+        "C;Y1;X7;K\"DataA1\"\nC;Y1;X8;K\"DataB1\"\nC;Y1;X9;K\"BuffID1\"\n"
+        "C;Y2;X1;K\"Aslo\"\nC;Y2;X2;K\"Aslo\"\nC;Y2;X3;K\"ground,enemy\"\n"
+        "C;Y2;X4;K\"700\"\nC;Y2;X5;K\"60\"\nC;Y2;X7;K\"0.6\"\nC;Y2;X9;K\"Bslo\"\n"
+        "C;Y3;X1;K\"Aivs\"\nC;Y3;X2;K\"Aivs\"\nC;Y3;X3;K\"ground,friend\"\n"
+        "C;Y3;X4;K\"500\"\nC;Y3;X5;K\"60\"\nC;Y3;X6;K\"60\"\nC;Y3;X9;K\"Bivs\"\n"
+        "C;Y4;X1;K\"Aply\"\nC;Y4;X2;K\"Aply\"\nC;Y4;X3;K\"ground,enemy\"\n"
+        "C;Y4;X4;K\"500\"\nC;Y4;X5;K\"60\"\nC;Y4;X7;K\"10\"\n"
+        "C;Y4;X8;K\"hfoo\"\nC;Y4;X9;K\"Bply\"\nE\n";
+    slkTestData_t *rows = parse_slk_string(slk), *old = G_SetSLKRows("AbilityData", rows);
+    edict_t *caster = make_hero(MAKEFOURCC('h','s','o','r'), 300, 300, 0, 0);
+    edict_t *ally = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 40, 0);
+    edict_t *enemy = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 80, 0);
+    caster->s.player = ally->s.player = 0;
+    enemy->s.player = 1;
+    ally->svflags = enemy->svflags = SVF_MONSTER;
+    ally->targtype = enemy->targtype = TARG_GROUND;
+    caster->unit_state->ranks[0] = MAKE(heroability_t, .code = MAKEFOURCC('A','s','l','o'), .level = 1);
+    caster->unit_state->ranks[1] = MAKE(heroability_t, .code = MAKEFOURCC('A','i','v','s'), .level = 1);
+    caster->unit_state->ranks[2] = MAKE(heroability_t, .code = MAKEFOURCC('A','p','l','y'), .level = 1);
+
+    T_ASSERT(S_CastUnitTargetSpell(caster, FS_SLKKey("Aslo"), enemy));
+    T_ASSERT(caster->currentmove && !strcmp(caster->currentmove->animation, "spell"));
+    T_ASSERT(S_CastUnitTargetSpell(caster, FS_SLKKey("Aivs"), ally));
+    T_ASSERT(caster->currentmove && !strcmp(caster->currentmove->animation, "spell"));
+    T_ASSERT(S_CastUnitTargetSpell(caster, FS_SLKKey("Aply"), enemy));
+    T_ASSERT(caster->currentmove && !strcmp(caster->currentmove->animation, "spell"));
+
+    G_SetSLKRows("AbilityData", old);
+    free_slk_rows(rows);
+}
+
 TEST(wc3_spell, creep_healing_wave_bounces_to_four_distinct_units_with_falling_heal) {
     const char slk[] =
         "ID;PWXL;N;EBB;Y2;X12\n"
