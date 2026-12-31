@@ -2223,6 +2223,8 @@ void spell_cmd(edict_t *clent) {
         spell_no_target_execute(clent);
         break;
     case SPELL_TARGET_UNIT:
+        clent->client->menu.on_entity_selected = NULL;
+        clent->client->menu.on_location_selected = NULL;
         UI_AddCancelButton(clent);
         clent->client->menu.on_entity_selected = spell_unit_target_selected;
         break;
@@ -2235,6 +2237,8 @@ void spell_cmd(edict_t *clent) {
             fprintf(stderr, "spell_cmd: Tiny Structure '%.4s' has no buildable UnitID\n", (cstring_t)&code);
             return;
         }
+        clent->client->menu.on_entity_selected = NULL;
+        clent->client->menu.on_location_selected = NULL;
         UI_AddCancelButton(clent);
         clent->client->menu.ability_code = code;
         abilityCall_t target_mode = MAKE(abilityCall_t, .item = &item);
@@ -2257,6 +2261,8 @@ void spell_cmd(edict_t *clent) {
         /* Clicking a unit targets it; clicking the ground targets the point
          * (Carrion Swarm, Shockwave, Channel with DataB 3). */
         uint32_t const level = S_SpellLevel(caster, code);
+        clent->client->menu.on_entity_selected = NULL;
+        clent->client->menu.on_location_selected = NULL;
         UI_AddCancelButton(clent);
         clent->client->menu.ability_code = code;
         clent->client->menu.on_entity_selected = spell_unit_target_selected;

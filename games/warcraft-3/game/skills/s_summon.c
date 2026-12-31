@@ -648,10 +648,6 @@ BZ_ABILITY_PROC(CAbilityForceOfNature) {
     if (spell && spell->code == MAKEFOURCC('A','E','f','n')) {
         spellTarget_t target = call && call->target ? *call->target :
             MAKE(spellTarget_t, .type = SPELL_TARGET_NONE);
-        if (msg == A_SPELL_TARGET_MODE) {
-            if (call) ((abilityCall_t *)call)->spell_entity_target_mode = true;
-            return true;
-        }
         /* spell_approach_range dispatches with a NULL caster and seeds the
          * field from the authored Rng value. Do not pass that query through
          * generic spell handling, which expects a live unit. */
