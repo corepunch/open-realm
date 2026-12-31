@@ -2718,7 +2718,7 @@ static void G_CustomizeEntity(uint32_t player, edict_t const *ent, entityState_t
         if (relation == SELECT_RELATION_ENEMY) {
             state->flags |= EF_HOSTILE;
         } else {
-            if (G_PlayerTreatsPlayerAsAlly(player, ent->s.player))
+            if (G_PlayerRelation(player, ent->s.player) == SELECT_RELATION_FRIEND)
                 state->flags |= EF_ALLIED;
             if (relation == SELECT_RELATION_NEUTRAL && hoverable)
                 state->flags |= EF_NEUTRAL;

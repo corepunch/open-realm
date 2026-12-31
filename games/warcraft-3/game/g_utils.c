@@ -766,3 +766,15 @@ bool G_PlayerTreatsPlayerAsAlly(uint32_t source, uint32_t other) {
     if (source == other) return true;
     return (level.alliances[source][other] & (1u << ALLIANCE_PASSIVE)) != 0;
 }
+
+selectionRelation_t G_PlayerRelation(uint32_t source, uint32_t other) {
+    if (source >= MAX_PLAYERS || other >= MAX_PLAYERS) return SELECT_RELATION_ENEMY;
+    if (source == other) return SELECT_RELATION_FRIEND;
+    if (!G_PlayerTreatsPlayerAsAlly(source, other)) return SELECT_RELATION_ENEMY;
+    if (other == PLAYER_NEUTRAL_PASSIVE || other == PLAYER_NEUTRAL_AGGRESSIVE ||
+        other == PLAYER_NEUTRAL_VICTIM || other == PLAYER_NEUTRAL_EXTRA ||
+        (level.mapinfo && (level.mapinfo->players[other].playerType == kPlayerTypeNeutral ||
+                           level.mapinfo->players[other].playerType == kPlayerTypeNone)))
+        return SELECT_RELATION_NEUTRAL;
+    return SELECT_RELATION_FRIEND;
+}

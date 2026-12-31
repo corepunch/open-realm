@@ -483,6 +483,21 @@ TEST(wc3_combat, automatic_acquisition_ignores_invulnerable_units) {
     T_ASSERT(G_FindNearestEnemy(attacker, 128.0f) == target);
 }
 
+TEST(wc3_combat, automatic_acquisition_does_not_attack_neutral_passive_units) {
+    edict_t *neutral, *enemy, *attacker;
+
+    setup_test_world();
+    neutral = make_combat_unit(MAKEFOURCC('n','s','h','e'), 420.0f, 0.0f, 0.0f);
+    enemy = make_combat_unit(MAKEFOURCC('h','f','o','o'), 250.0f, 80.0f, 0.0f);
+    attacker = make_combat_unit(MAKEFOURCC('h','f','o','o'), 250.0f, 50.0f, 0.0f);
+    neutral->s.player = PLAYER_NEUTRAL_PASSIVE;
+    enemy->s.player = 1;
+    attacker->s.player = 0;
+    gi.LinkEntity(neutral); gi.LinkEntity(enemy); gi.LinkEntity(attacker);
+
+    T_ASSERT(G_FindNearestEnemy(attacker, 128.0f) == enemy);
+}
+
 TEST(wc3_combat, hidden_owner_transferred_unit_cannot_be_acquired_or_attacked) {
     edict_t *cairne, *tauren;
     mapInfo_t *mapinfo;
@@ -691,6 +706,28 @@ TEST(wc3_combat, explicit_attack_continues_against_allied_target) {
     attacker->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_STRUCTURE;
     target->targtype = TARG_STRUCTURE;
     G_SetPlayerAlliance(&game.clients[0].ps, &game.clients[1].ps, ALLIANCE_PASSIVE, true);
+
+    T_ASSERT(S_OrderAttack(attacker, target));
+    attacker->currentmove->think(attacker);
+
+    T_ASSERT(attacker->goalentity == target);
+    T_ASSERT(attacker->currentmove && attacker->currentmove->proc == CAbilityAttack);
+}
+
+TEST(wc3_combat, explicit_attack_continues_against_neutral_passive_target) {
+    edict_t *attacker, *target;
+
+    setup_test_world();
+    attacker = make_combat_unit(MAKEFOURCC('h','f','o','o'), 500.0f, 0.0f, 0.0f);
+    target = make_combat_unit(MAKEFOURCC('n','s','h','e'), 420.0f, 60.0f, 0.0f);
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    attacker->s.player = 0;
+    target->s.player = PLAYER_NEUTRAL_PASSIVE;
+    attacker->unit_state->attack1.type = ATK_NORMAL;
+    attacker->unit_state->attack1.range = 100.0f;
+    attacker->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    target->targtype = TARG_GROUND;
+    G_InitPlayerAlliances(level.mapinfo);
 
     T_ASSERT(S_OrderAttack(attacker, target));
     attacker->currentmove->think(attacker);

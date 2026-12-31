@@ -6624,6 +6624,38 @@ TEST(wc3_api, neutral_passive_relation_can_be_revoked_at_runtime) {
     T_EQ(G_SelectionRelation(0, &ent), SELECT_RELATION_ENEMY);
 }
 
+TEST(wc3_api, player_relationship_distinguishes_neutral_passive_from_allies) {
+    mapInfo_t *mapinfo = (mapInfo_t *)level.mapinfo;
+
+    G_InitPlayerAlliances(level.mapinfo);
+    T_EQ(G_PlayerRelation(0, PLAYER_NEUTRAL_PASSIVE), SELECT_RELATION_NEUTRAL);
+    T_EQ(G_PlayerRelation(PLAYER_NEUTRAL_PASSIVE, PLAYER_NEUTRAL_PASSIVE), SELECT_RELATION_FRIEND);
+
+    mapinfo->players[3].playerType = kPlayerTypeNeutral;
+    G_InitPlayerAlliances(level.mapinfo);
+    T_EQ(G_PlayerRelation(0, 3), SELECT_RELATION_NEUTRAL);
+
+    mapinfo->players[0].playerType = kPlayerTypeHuman;
+    mapinfo->players[1].playerType = kPlayerTypeHuman;
+    G_SetPlayerAlliance(test_player(0), test_player(1), ALLIANCE_PASSIVE, true);
+    T_EQ(G_PlayerRelation(0, 1), SELECT_RELATION_FRIEND);
+    T_EQ(G_SelectionRelation(0, &(edict_t){ .s = { .player = 1 } }), SELECT_RELATION_NEUTRAL);
+    G_SetPlayerAlliance(test_player(0), test_player(1), ALLIANCE_SHARED_CONTROL, true);
+    T_EQ(G_SelectionRelation(0, &(edict_t){ .s = { .player = 1 } }), SELECT_RELATION_FRIEND);
+}
+
+TEST(wc3_api, customize_entity_marks_neutral_passive_without_allied_flag) {
+    entityState_t state = { .number = 7, .model = 11 };
+    edict_t ent = { .svflags = SVF_MONSTER, .s = { .player = PLAYER_NEUTRAL_PASSIVE } };
+    ent.health.value = 100.0f;
+    G_InitPlayerAlliances(level.mapinfo);
+
+    globals.CustomizeEntity(0, &ent, &state);
+    T_ASSERT(state.flags & EF_NEUTRAL);
+    T_ASSERT(!(state.flags & EF_ALLIED));
+    T_ASSERT(!(state.flags & EF_HOSTILE));
+}
+
 TEST(wc3_api, customize_entity_marks_shared_control_hover_relation_friendly) {
     entityState_t state = { .number = 7, .model = 11 };
     edict_t ent = { .svflags = SVF_MONSTER, .s = { .player = 1 } };
