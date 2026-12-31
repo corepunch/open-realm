@@ -634,6 +634,10 @@ void SCR_GamepadSelectionCircle(vec2_t center, float radius, bool visible) {
     gamepad_selection_visible = visible;
 }
 
+#ifdef BZ_TESTS
+bool SCR_TestGamepadSelectionCircleVisible(void) { return gamepad_selection_visible; }
+#endif
+
 bool SCR_GamepadNavigate(int direction, vec2_t from, vec2_t *to) {
     bool found = false;
     bool wrapped = false;

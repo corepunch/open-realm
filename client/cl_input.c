@@ -4,6 +4,9 @@
 
 #include <stdlib.h>
 #include <strings.h>
+#ifdef BZ_TESTS
+bool SCR_TestGamepadSelectionCircleVisible(void);
+#endif
 #ifdef __EMSCRIPTEN__
 #include "port/web/src/web_gamepad.h"
 #endif
@@ -725,6 +728,7 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
     }
     if (!gamepad.a) return;
     gamepad.a = false;
+    SCR_GamepadSelectionCircle(mouse.origin, 0, false);
     if (gamepad.start_a_chord) {
         CL_GamepadStartAFinish(time);
         gamepad.start_a_chord = false;
@@ -759,7 +763,6 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
         gamepad.last_a_released = 0;
         return;
     }
-    SCR_GamepadSelectionCircle(mouse.origin, 0, false);
     if (CL_GamepadModal()) {
         gamepad.last_a_released = 0;
         return;
@@ -4262,6 +4265,50 @@ TEST(client_input, gamepad_radial_target_recenters_after_server_cursor_update) {
     cls.state = old_state;
     cls.key_dest = old_dest;
     cl.playerstate.client_ui_state = old_ui;
+}
+
+TEST(client_input, gamepad_paint_circle_hides_when_start_a_releases) {
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    viewDef_t old_view = cl.viewDef;
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+    bool old_pointer_down = gamepad_a_pointer_down;
+    bool old_release_pending = gamepad_a_release_pending;
+    bool old_cancel_release = gamepad_a_cancel_release;
+    bool old_radial_active = SCR_GamepadRadialActive();
+    uint32_t const now = SDL_GetTicks();
+
+    SCR_GamepadRadialCancel();
+    gamepad = (__typeof__(gamepad)){ .a = true, .a_pressed = now - 250 };
+    gamepad_a_pointer_down = gamepad_a_release_pending = gamepad_a_cancel_release = false;
+    cls.state = ca_active; cls.key_dest = key_game;
+    input.focus = true;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    re.GetWindowSize = CL_TestWindowSize;
+    re.EntitiesInRect = CL_TestNoEntitiesInRect;
+    mouse.origin = (vec2_t){ 300, 200 };
+
+    CL_GamepadPaintFrame();
+    T_ASSERT(gamepad.paint);
+    T_ASSERT(SCR_TestGamepadSelectionCircleVisible());
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, true, now);
+    CL_GamepadRole(SDL_CONTROLLER_BUTTON_A, false, now + 10);
+    T_ASSERT(!SCR_TestGamepadSelectionCircleVisible());
+
+    gamepad = old_gamepad;
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.viewDef = old_view;
+    cls.state = old_state;
+    cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
+    gamepad_a_pointer_down = old_pointer_down;
+    gamepad_a_release_pending = old_release_pending;
+    gamepad_a_cancel_release = old_cancel_release;
+    if (old_radial_active) SCR_GamepadRadialOpen();
 }
 
 TEST(client_input, gamepad_lb_x_runs_attack_without_right_click_in_either_press_order) {
