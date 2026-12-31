@@ -904,6 +904,27 @@ TEST(wc3_combat, attack_button_accepts_allied_unit) {
     T_ASSERT(attacker->goalentity == friendly);
 }
 
+TEST(wc3_combat, attack_button_accepts_neutral_passive_unit) {
+    edict_t *clent = &g_edicts[0];
+    edict_t *attacker = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0.0f, 0.0f);
+    edict_t *neutral = alloc_test_unit(MAKEFOURCC('n','s','h','e'), 100.0f, 0.0f);
+
+    clent->s.player = 0;
+    attacker->s.player = 0;
+    neutral->s.player = PLAYER_NEUTRAL_PASSIVE;
+    neutral->targtype = TARG_GROUND;
+    attacker->unit_state->attack1.type = ATK_NORMAL;
+    attacker->unit_state->attack1.targetsAllowed = WC3_TARGET_FLAG_GROUND;
+    attacker->selected = 1 << clent->client->ps.number;
+    neutral->svflags |= SVF_MONSTER;
+    neutral->health.value = 100.0f;
+    neutral->health.max_value = 100.0f;
+    G_InitPlayerAlliances(level.mapinfo);
+
+    T_ASSERT(attack_menu_selecttarget(clent, neutral));
+    T_ASSERT(attacker->goalentity == neutral);
+}
+
 TEST(wc3_combat, attack_button_does_not_order_unit_to_attack_itself) {
     edict_t *clent = &g_edicts[0];
     edict_t *unit = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 0.0f, 0.0f);
