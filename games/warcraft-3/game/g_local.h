@@ -280,7 +280,7 @@ typedef enum {
     ALLIANCE_SHARED_VISION_FORCED = 9,
 } PLAYERALLIANCE;
 
-/* Recipient-relative relationship used by selection color and command-authority presentation. */
+/* Recipient-relative relationship used by target masks and presentation. */
 typedef enum {
     SELECT_RELATION_FRIEND,
     SELECT_RELATION_NEUTRAL,
@@ -4248,6 +4248,7 @@ void G_InitPlayerAlliances(mapInfo_t const *);
 void G_SetPlayerAlliance(player_t const *, player_t const *, PLAYERALLIANCE, bool);
 bool G_GetPlayerAlliance(player_t const *, player_t const *, PLAYERALLIANCE);
 bool G_PlayerTreatsPlayerAsAlly(uint32_t, uint32_t);
+selectionRelation_t G_PlayerRelation(uint32_t, uint32_t);
 
 // m_unit.c
 bool unit_issueorder(edict_t *, cstring_t, vec2_t const *);

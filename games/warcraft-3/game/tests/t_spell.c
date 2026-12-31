@@ -1701,7 +1701,6 @@ TEST(wc3_spell, aura_targets_follow_source_team_alliances_and_neutral_mask) {
     ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
     ((mapInfo_t *)level.mapinfo)->players[2].playerType = kPlayerTypeHuman;
     ((mapInfo_t *)level.mapinfo)->players[3].playerType = kPlayerTypeHuman;
-    ((mapInfo_t *)level.mapinfo)->players[PLAYER_NEUTRAL_PASSIVE].playerType = kPlayerTypeNeutral;
     G_SetPlayerAlliance(&game.clients[1].ps, &game.clients[2].ps, ALLIANCE_PASSIVE, true);
     source->s.player = 1;
     source->unit_state->ranks[0] = MAKE(heroability_t, .code = ally_code, .level = 1);
@@ -1716,6 +1715,8 @@ TEST(wc3_spell, aura_targets_follow_source_team_alliances_and_neutral_mask) {
     ally->targtype = enemy->targtype = neutral->targtype = neutral_outside_mask->targtype = TARG_GROUND;
     ally->unit_state->armor_value = enemy->unit_state->armor_value = neutral->unit_state->armor_value = neutral_outside_mask->unit_state->armor_value = 2.0f;
 
+    T_ASSERT(!S_SpellIsFriend(source, neutral));
+    T_ASSERT(!S_SpellIsEnemy(source, neutral));
     T_FEQ(S_DevotionArmorBonus(ally), 4.0f, 0.001f);
     T_FEQ(S_DevotionArmorBonus(enemy), 0.0f, 0.001f);
     T_FEQ(S_DevotionArmorBonus(neutral), 7.0f, 0.001f);

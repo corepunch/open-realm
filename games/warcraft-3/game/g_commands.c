@@ -463,6 +463,7 @@ bool G_IsEntitySelected(gameClient_t *client, edict_t *ent) {
 selectionRelation_t G_SelectionRelation(uint32_t viewer, edict_t const *ent) {
     uint32_t owner;
     uint32_t alliances;
+    selectionRelation_t relation;
 
     if (!ent) {
         return SELECT_RELATION_ENEMY;
@@ -474,10 +475,9 @@ selectionRelation_t G_SelectionRelation(uint32_t viewer, edict_t const *ent) {
     if (viewer >= MAX_PLAYERS || owner >= MAX_PLAYERS) {
         return SELECT_RELATION_ENEMY;
     }
+    relation = G_PlayerRelation(viewer, owner);
+    if (relation == SELECT_RELATION_ENEMY) return relation;
     alliances = level.alliances[viewer][owner];
-    if (!G_PlayerTreatsPlayerAsAlly(viewer, owner)) {
-        return SELECT_RELATION_ENEMY;
-    }
     if (alliances & ((1u << ALLIANCE_SHARED_CONTROL) |
                      (1u << ALLIANCE_SHARED_ADVANCED_CONTROL))) {
         return SELECT_RELATION_FRIEND;
