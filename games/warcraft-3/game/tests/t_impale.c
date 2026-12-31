@@ -75,15 +75,18 @@ TEST(wc3_spell, impale_approach_range_query_accepts_null_caster) {
 
 TEST(wc3_spell, crypt_lord_impale_uses_entity_target_mode_and_entity_position) {
     slkTestData_t *rows = parse_slk_string(impale_slk), *old;
-    edict_t *caster, *target, *wave = NULL;
+    edict_t *caster, *target, *ally, *wave = NULL;
     abilityitem_t item;
     abilityCall_t call;
     spellTarget_t spell_target;
 
     reset_entities(); setup_test_world();
     old = G_SetSLKRows("AbilityData", rows);
+    ((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
     caster = impale_unit(0, 0, 0, TARG_GROUND);
     target = impale_unit(300, 400, 1, TARG_GROUND);
+    ally = impale_unit(300, 400, 0, TARG_GROUND);
     item = S_AbilityItem(MAKEFOURCC('A','U','i','m'));
     call = MAKE(abilityCall_t, .item = &item);
     T_ASSERT(S_AbilityMessage(caster, A_SPELL_TARGET_MODE, &call));
@@ -93,6 +96,8 @@ TEST(wc3_spell, crypt_lord_impale_uses_entity_target_mode_and_entity_position) {
     call.target = &spell_target;
     T_ASSERT(S_AbilityMessage(caster, A_VALIDATE, &call));
     T_ASSERT(S_AbilityMessage(caster, A_EXECUTE, &call));
+    spell_target.entity = ally;
+    T_ASSERT(!S_AbilityMessage(caster, A_VALIDATE, &call));
     FILTER_EDICTS(ent, ent->think == impale_wave_think) { wave = ent; break; }
     T_NOT_NULL(wave);
     if (wave) {

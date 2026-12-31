@@ -340,6 +340,8 @@ static bool impale_validate(edict_t *caster, spellTarget_t target, abilityitem_t
     uint32_t level;
     vec2_t point;
     if (!caster || !spell || !impale_target_point(target, &point)) return false;
+    if (target.type == SPELL_TARGET_UNIT &&
+        !S_SpellAllowsTarget(spell->code, caster, target.entity)) return false;
     level = S_SpellLevel(caster, spell->code);
     return Vector2_distance(&caster->s.origin2, &point) > 0.0f &&
            S_SpellData(spell->code, level, 1) > 0.0f &&
