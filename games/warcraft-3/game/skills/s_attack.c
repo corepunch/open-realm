@@ -1764,11 +1764,14 @@ bool S_OrderAttackGround(edict_t *unit, vec2_t const *point) {
 bool attack_menu_selecttarget(edict_t *ent, edict_t *target) {
     bool destructable = G_DestructableIsAttackable(target);
     bool issued = false;
+    selectionRelation_t const relation = ent && target ?
+        G_PlayerRelation(ent->s.player, target->s.player) : SELECT_RELATION_ENEMY;
 
-    /* Explicit Attack may force-fire on friendly units and buildings.  Smart
-     * right-click attack selection remains enemy-only. */
+    /* Explicit Attack may force-fire on friendly and neutral units/buildings.
+     * Smart right-click attack selection remains enemy-only. */
     if (!destructable && (!S_SpellIsAliveTarget(target) ||
-        (!S_SpellIsEnemy(ent, target) && !S_SpellIsFriend(ent, target)))) {
+        (!S_SpellIsEnemy(ent, target) && !S_SpellIsFriend(ent, target) &&
+         relation != SELECT_RELATION_NEUTRAL))) {
         return false;
     }
     FOR_CONTROLLABLE_SELECTED_UNITS(ent->client, e) {
