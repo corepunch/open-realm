@@ -1,5 +1,7 @@
 #include "s_skills.h"
 
+static umove_t water_elemental_cast_move = { "spell", ai_idle, unit_stand, CAbilityWaterElemental };
+
 /* A separate, saveable controller owns each summoned Lava Spawn's successful-hit
  * count, generation and pending split deadline. Idle controllers have no think
  * callback: combat is event-driven, not an every-frame scan. The live entity
@@ -462,6 +464,7 @@ BZ_SIMPLE_SPELL_PROC(AbilityWaterElemental) {
     }
 #endif
     if (!caster || !unit_id || !count) return;
+    unit_setmove(caster, &water_elemental_cast_move);
     loc.x += cosf(caster->s.angle) * distance;
     loc.y += sinf(caster->s.angle) * distance;
     FOR_LOOP(i, count) {
@@ -470,6 +473,9 @@ BZ_SIMPLE_SPELL_PROC(AbilityWaterElemental) {
                           loc.y + sinf(angle) * MAX(32.0f, caster->collision) };
         edict_t *summon = S_SummonAbilityAt(caster, spell->code, unit_id, &spawn, duration);
         if (!summon) continue;
+        /* S_SummonAt establishes a ready stand state after spawn. Restore the
+         * authored birth lifecycle for this spell's newly created elementals. */
+        if (summon->birth) summon->birth(summon);
         if (G_FindUnitUnstuckPosition(summon, &spawn, &summon->s.origin2)) {
             summon->s.origin.x = summon->s.origin2.x;
             summon->s.origin.y = summon->s.origin2.y;
