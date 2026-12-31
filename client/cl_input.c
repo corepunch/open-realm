@@ -84,7 +84,8 @@ typedef struct {
 } gamepadState_t;
 static gamepadState_t gamepad;
 static bool gamepad_a_pointer_down, gamepad_a_release_pending, gamepad_a_cancel_release;
-#define CL_GAMEPAD_MOUSE_ID UINT32_C(0xfffffffe)
+/* SDL normalizes pushed mouse events' `which`; reserve an unused click count to tag ours. */
+#define CL_GAMEPAD_MOUSE_CLICKS UINT8_C(0xfe)
 static void CL_GamepadCancelARelease(void);
 static void CL_GamepadHandleARelease(SDL_Event *event);
 
@@ -398,9 +399,9 @@ static void CL_GamepadDispatchPointer(uint32_t type, uint8_t button, int x, int 
         event.motion.x = x;
         event.motion.y = y;
     } else {
-        event.button.which = CL_GAMEPAD_MOUSE_ID;
         event.button.button = button;
         event.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+        event.button.clicks = CL_GAMEPAD_MOUSE_CLICKS;
         event.button.x = x;
         event.button.y = y;
     }
@@ -421,7 +422,7 @@ static void CL_GamepadCancelARelease(void) {
 
 static void CL_GamepadHandleARelease(SDL_Event *event) {
     if (!event || event->type != SDL_MOUSEBUTTONUP || event->button.button != SDL_BUTTON_LEFT ||
-        event->button.which != CL_GAMEPAD_MOUSE_ID || !gamepad_a_release_pending) return;
+        event->button.clicks != CL_GAMEPAD_MOUSE_CLICKS || !gamepad_a_release_pending) return;
     if (gamepad_a_cancel_release) event->button.x = event->button.y = -1;
     gamepad_a_pointer_down = false;
     gamepad_a_release_pending = false;
@@ -717,8 +718,8 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
         gamepad.painted_count = 0;
         gamepad.paint = gamepad.paint_additive = gamepad.paint_remove = false;
         if (gamepad.lt) gamepad.lt_used = true;
-        if (SCR_GamepadRadialActive()) return;
         gamepad.a_origin = mouse.origin;
+        if (SCR_GamepadRadialActive()) return;
         if (CL_GamepadModal()) {
             gamepad_a_pointer_down = true;
             CL_GamepadDispatchPointer(SDL_MOUSEBUTTONDOWN, SDL_BUTTON_LEFT,
@@ -736,7 +737,8 @@ static void CL_GamepadFaceA(bool down, uint32_t time) {
         gamepad.start_a_pressed = 0;
         return;
     }
-    if (gamepad_a_pointer_down) {
+    if (gamepad_a_pointer_down && !(gamepad_a_cancel_release && gamepad_a_release_pending &&
+                                    CL_GamepadPointTargetActive())) {
         gamepad_a_release_pending = true;
         if (CL_GamepadModal())
             CL_GamepadDispatchPointer(SDL_MOUSEBUTTONUP, SDL_BUTTON_LEFT,
@@ -4550,8 +4552,8 @@ TEST(client_input, gamepad_reset_cancels_pending_modal_a_release) {
     gamepad_a_pointer_down = true;
     gamepad_a_release_pending = true;
     gamepad_a_cancel_release = false;
-    event = (SDL_Event){ .button = { .type = SDL_MOUSEBUTTONUP, .which = CL_GAMEPAD_MOUSE_ID,
-        .button = SDL_BUTTON_LEFT, .x = 400, .y = 300 } };
+    event = (SDL_Event){ .button = { .type = SDL_MOUSEBUTTONUP, .button = SDL_BUTTON_LEFT,
+        .clicks = CL_GAMEPAD_MOUSE_CLICKS, .x = 400, .y = 300 } };
     T_EQ(SDL_PushEvent(&event), 1);
     CL_GamepadReset();
     T_ASSERT(gamepad_a_cancel_release);
@@ -4570,6 +4572,67 @@ TEST(client_input, gamepad_reset_cancels_pending_modal_a_release) {
     gamepad_a_release_pending = old_release_pending;
     gamepad_a_cancel_release = old_cancel_release;
     mouse = old_mouse;
+}
+
+TEST(client_input, gamepad_cancelled_modal_release_does_not_block_point_target_a) {
+    __typeof__(gamepad) old_gamepad = gamepad;
+    __typeof__(input) old_input = input;
+    mouseEvent_t old_mouse = mouse;
+    refExport_t old_re = re;
+    uint32_t old_cursor_flags = cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS];
+    int old_state = cls.state, old_dest = cls.key_dest, old_ui = cl.playerstate.client_ui_state;
+    bool old_pointer_down = gamepad_a_pointer_down;
+    bool old_release_pending = gamepad_a_release_pending;
+    bool old_cancel_release = gamepad_a_cancel_release;
+    SDL_Event event;
+    bool down_seen = false, up_seen = false;
+
+    T_EQ(SDL_InitSubSystem(SDL_INIT_EVENTS), 0);
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SCR_GamepadRadialCancel();
+    gamepad = (__typeof__(gamepad)){0};
+    gamepad_a_pointer_down = true;
+    gamepad_a_release_pending = true;
+    gamepad_a_cancel_release = true;
+    cls.state = ca_active;
+    cls.key_dest = key_game;
+    input.focus = true;
+    cl.playerstate.client_ui_state = CLIENT_UI_GAME;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = CURSOR_INPUT_LOCATION_POINT;
+    re.GetWindowSize = CL_TestWindowSize;
+    mouse.origin = (vec2_t){ 320, 240 };
+    T_ASSERT(!CL_GamepadModal());
+    T_ASSERT(CL_GamepadPointTargetActive());
+
+    event = (SDL_Event){ .button = { .type = SDL_MOUSEBUTTONUP, .button = SDL_BUTTON_LEFT,
+        .clicks = CL_GAMEPAD_MOUSE_CLICKS, .x = 400, .y = 300 } };
+    T_EQ(SDL_PushEvent(&event), 1);
+
+    CL_GamepadFaceA(true, 100);
+    CL_GamepadFaceA(false, 110);
+    while (SDL_PollEvent(&event)) {
+        CL_GamepadHandleARelease(&event);
+        if (event.type != SDL_MOUSEBUTTONDOWN && event.type != SDL_MOUSEBUTTONUP) continue;
+        if (event.button.clicks != CL_GAMEPAD_MOUSE_CLICKS || event.button.button != SDL_BUTTON_LEFT) continue;
+        if (event.type == SDL_MOUSEBUTTONDOWN && event.button.x == 320 && event.button.y == 240) down_seen = true;
+        if (event.type == SDL_MOUSEBUTTONUP && event.button.x == 320 && event.button.y == 240) up_seen = true;
+    }
+    T_ASSERT(down_seen);
+    T_ASSERT(up_seen);
+
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_QuitSubSystem(SDL_INIT_EVENTS);
+    gamepad = old_gamepad;
+    input = old_input;
+    mouse = old_mouse;
+    re = old_re;
+    cl.playerstate.stats[UI_PLAYERSTAT_CURSOR_FLAGS] = old_cursor_flags;
+    cls.state = old_state;
+    cls.key_dest = old_dest;
+    cl.playerstate.client_ui_state = old_ui;
+    gamepad_a_pointer_down = old_pointer_down;
+    gamepad_a_release_pending = old_release_pending;
+    gamepad_a_cancel_release = old_cancel_release;
 }
 
 TEST(client_input, minimap_sdl_click_drag_release_over_hud) {
