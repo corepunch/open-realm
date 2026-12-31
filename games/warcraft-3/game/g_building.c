@@ -1078,6 +1078,18 @@ static uint32_t G_PlayerHeroCount(gameClient_t *client) {
     return count;
 }
 
+/* Recruitment reserves a player-wide hero slot as soon as a trainee enters
+ * any producer queue. Keep these reservations out of G_PlayerHeroCount so
+ * queued heroes do not prematurely advance Requires1/Requires2 tier checks. */
+static uint32_t G_PlayerHeroRecruitmentCount(gameClient_t *client) {
+    uint32_t count = 0;
+
+    if (!client) return 0;
+    FILTER_EDICTS(ent, ent->inuse && ent->data.UnitBalance && ent->s.player == client->ps.number &&
+                         G_UnitIsHero(ent) && !(ent->aiflags & AI_ILLUSION)) count++;
+    return count;
+}
+
 static bool G_UnitTypeIsHero(uint32_t type_id) {
     UnitBalance_t const *balance = G_UnitBalance(type_id);
     return G_BalanceIsHero(balance);
@@ -1279,7 +1291,7 @@ static bool G_RequirementsSatisfied(gameClient_t *client, uint32_t type_id, stri
                                      reason, reason_size)) return false;
     if (!G_UnitTypeIsHero(type_id)) return true;
     hero_count = G_PlayerHeroCount(client);
-    if (hero_count >= WC3_PLAYER_HERO_LIMIT) {
+    if (G_PlayerHeroRecruitmentCount(client) >= WC3_PLAYER_HERO_LIMIT) {
         if (reason && reason_size) snprintf(reason, reason_size, "Maximum of %u Heroes reached.", WC3_PLAYER_HERO_LIMIT);
         return false;
     }
