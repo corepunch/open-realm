@@ -398,6 +398,7 @@ TEST(wc3_ability_lifecycle, blizzard_stock_zero_duration_keeps_all_six_waves) {
     slkTestData_t *rows = parse_slk_string(review_slk), *old = G_SetSLKRows("AbilityData", rows);
     bool cast = S_CastPointTargetSpell(caster, FS_SLKKey("AHbz"), &enemy->s.origin2);
     edict_t *thinker = review_thinker(caster);
+    T_ASSERT(caster->currentmove && !strcmp(caster->currentmove->animation, "spell"));
     /* Six authored waves now have two deadlines each: shard presentation,
      * then the fixed 0.8-second damage phase. */
     FOR_LOOP(i, 12) {
@@ -826,6 +827,7 @@ TEST(wc3_ability_lifecycle, mass_teleport_delays_caps_and_excludes_allies_and_st
     building->s.flags |= EF_BUILDING;
 
     T_ASSERT(S_CastUnitTargetSpell(caster, FS_SLKKey("AHmt"), target));
+    T_ASSERT(caster->currentmove && !strcmp(caster->currentmove->animation, "spell"));
     edict_t *thinker = review_thinker(caster);
     T_NOT_NULL(thinker); T_ASSERT(G_UnitHasFlag(target, UNIT_FLAG_PAUSED)); T_FEQ(caster->s.origin2.x, 0, .001f);
     level.time = thinker->freetime - 1; G_RunEntity(thinker);

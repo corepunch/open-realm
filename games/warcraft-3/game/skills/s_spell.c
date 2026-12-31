@@ -720,6 +720,8 @@ bool S_SummonIsDispelImmune(edict_t const *unit) {
     return item.ability && item.ability->proc == CAbilityAnimateDead;
 }
 
+static umove_t spell_channel_cast_move = { "spell", ai_idle, NULL, NULL };
+
 void S_SpellCancelChannel(edict_t *caster) {
     channel_t *cast = G_GetChannel(caster);
     uint32_t code;
@@ -732,6 +734,8 @@ void S_SpellCancelChannel(edict_t *caster) {
         abilityCall_t call = MAKE(abilityCall_t, .item = &item);
         if (item.ability) S_AbilityMessage(caster, A_CANCEL, &call);
     }
+    if (caster->currentmove == &spell_channel_cast_move && caster->stand)
+        caster->stand(caster);
 }
 
 /* Delayed ability helpers that retain edict pointers use channel_t as a save-safe
@@ -929,9 +933,18 @@ static void spell_publish_channel_cast(edict_t *caster, uint32_t code, spellTarg
 }
 
 /* Start channel: lock caster in place and record the origin for movement-cancel. */
+static bool spell_channel_uses_cast_animation(uint32_t code) {
+    abilityitem_t item = S_AbilityItem(code);
+    return item.ability && (item.ability->proc == CAbilityBlizzard ||
+                            item.ability->proc == CAbilityMassTeleport);
+}
+
 static void spell_begin_channel(edict_t *caster, abilityitem_t const *item, spellTarget_t const *target) {
     channel_t *cast;
-    if (caster->stand) caster->stand(caster);
+    if (spell_channel_uses_cast_animation(item->code))
+        unit_setmove(caster, &spell_channel_cast_move);
+    else if (caster->stand)
+        caster->stand(caster);
     cast = G_AddChannel(caster);
     cast->serial++;
     cast->code = item->code;
