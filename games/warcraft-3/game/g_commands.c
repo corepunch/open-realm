@@ -1291,7 +1291,8 @@ CLIENTCOMMAND(Smart) {
          * walkable surface from falling back to the queued ground move. */
         if (queued && have_click_point && G_DestructableIsWalkable(target) &&
             !G_DestructableAcceptsSmartAttack(ent, target)) continue;
-        bool const lumber_tree = target->targtype == TARG_TREE && S_HarvestCanLumber(ent);
+        bool const lumber_tree = target->targtype == TARG_TREE &&
+            (S_HarvestCanLumber(ent) || S_WispHarvestCanLumber(ent));
         if (G_IssueUnitTargetOrder(ent, "smart", target, queued, client->ps.number)) {
             if (G_UnitHasRally(ent)) rallied = true;
             if (lumber_tree) lumber_tree_accepted = true;

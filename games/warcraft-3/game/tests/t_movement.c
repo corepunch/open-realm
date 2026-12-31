@@ -2397,6 +2397,50 @@ TEST(wc3_movement, smart_lumber_tree_target_sends_yellow_glow_indicator) {
     free_slk_rows(rows);
 }
 
+TEST(wc3_movement, smart_wisp_lumber_tree_target_sends_yellow_glow_indicator) {
+    slkTestData_t *rows = parse_slk_string(slk_wisp_harvest_test_data);
+    slkTestData_t *old_abilities = G_SetSLKRows("AbilityData", rows);
+    void (*old_write)(pfWriteType_t, void const *) = gi.Write;
+    void (*old_unicast)(edict_t *) = gi.unicast;
+    edict_t *clent = &g_edicts[0];
+    gameClient_t *client = clent->client;
+    edict_t *wisp, *tree;
+    char tree_number[16];
+    cstring_t command[] = { "smart", tree_number, "96", "0" };
+
+    setup_test_world();
+    memset(&smart_indicator_capture, 0, sizeof(smart_indicator_capture));
+    smart_indicator_capture_active = false;
+    gi.Write = movement_capture_indicator_write;
+    gi.unicast = movement_capture_indicator_unicast;
+    wisp = make_moving_unit(0.0f, 0.0f);
+    wisp->data.UnitAbilities = &wisp_harvest_abilities;
+    wisp->s.player = client->ps.number;
+    tree = make_harvest_tree(96.0f, 0.0f, 100.0f);
+    G_SetClientConnected(clent, true);
+    G_SelectEntity(client, wisp);
+    snprintf(tree_number, sizeof(tree_number), "%u", (unsigned)tree->s.number);
+
+    G_ClientCommand(clent, 4, command);
+
+    T_ASSERT(wisp->goalentity == tree);
+    T_ASSERT(smart_indicator_capture.count >= 4);
+    T_EQ(smart_indicator_capture.type[0], PF_BYTE);
+    T_EQ(smart_indicator_capture.value[0], svc_temp_entity);
+    T_EQ(smart_indicator_capture.type[1], PF_BYTE);
+    T_EQ(smart_indicator_capture.value[1], TE_ENTITY_INDICATOR);
+    T_EQ(smart_indicator_capture.type[2], PF_LONG);
+    T_EQ(smart_indicator_capture.value[2], -(int32_t)tree->s.number);
+    T_EQ(smart_indicator_capture.type[3], PF_LONG);
+    T_EQ((uint32_t)smart_indicator_capture.value[3], 0xff00ffffu);
+    T_EQ(smart_indicator_capture.recipient, clent);
+
+    gi.Write = old_write;
+    gi.unicast = old_unicast;
+    G_SetSLKRows("AbilityData", old_abilities);
+    free_slk_rows(rows);
+}
+
 /* Entity picking wins over the terrain trace on a bridge. Preserve that
  * traced point so rejected bridge Smart attack semantics can still become the
  * same formation-aware ground move as an ordinary SmartPoint click. */
