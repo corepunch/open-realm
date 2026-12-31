@@ -721,6 +721,7 @@ bool S_SummonIsDispelImmune(edict_t const *unit) {
 }
 
 static umove_t spell_channel_cast_move = { "spell", ai_idle, NULL, NULL };
+static umove_t spell_support_cast_move = { "spell", ai_idle, unit_stand, NULL };
 
 void S_SpellCancelChannel(edict_t *caster) {
     channel_t *cast = G_GetChannel(caster);
@@ -933,15 +934,18 @@ static void spell_publish_channel_cast(edict_t *caster, uint32_t code, spellTarg
 }
 
 /* Start channel: lock caster in place and record the origin for movement-cancel. */
-static bool spell_channel_uses_cast_animation(uint32_t code) {
+static bool spell_code_uses_cast_animation(uint32_t code) {
     abilityitem_t item = S_AbilityItem(code);
     return item.ability && (item.ability->proc == CAbilityBlizzard ||
-                            item.ability->proc == CAbilityMassTeleport);
+                            item.ability->proc == CAbilityMassTeleport ||
+                            item.ability->proc == CAbilityHeal ||
+                            item.ability->proc == CAbilityInnerFire ||
+                            item.ability->proc == CAbilityDispelMagic);
 }
 
 static void spell_begin_channel(edict_t *caster, abilityitem_t const *item, spellTarget_t const *target) {
     channel_t *cast;
-    if (spell_channel_uses_cast_animation(item->code))
+    if (spell_code_uses_cast_animation(item->code))
         unit_setmove(caster, &spell_channel_cast_move);
     else if (caster->stand)
         caster->stand(caster);
@@ -951,6 +955,12 @@ static void spell_begin_channel(edict_t *caster, abilityitem_t const *item, spel
     cast->origin = caster->s.origin2;
     if (item->ability->proc == CAbilityChannel)
         spell_publish_channel_cast(caster, item->code, target);
+}
+
+static void spell_begin_cast_animation(edict_t *caster, abilityitem_t const *item, spellTarget_t const *target) {
+    if (!caster || !item || !item->ability || !spell_code_uses_cast_animation(item->code)) return;
+    if (item->ability->flags & AB_CHANNEL) spell_begin_channel(caster, item, target);
+    else unit_setmove(caster, &spell_support_cast_move);
 }
 
 /* Pre-execute common work: spend mana, start cooldown, then Mana Flare probes. */
@@ -1053,8 +1063,7 @@ static bool spell_execute_unit_target(spellUnitTargetParams_t const *params, edi
     spell_commit(params->caster, params->code, params->level, active_approach, params->source_item);
     bool const blocked = !S_SpellShieldImpactDeferred(params->code) &&
         S_TryBlockSpellShield(params->caster, params->code, params->target);
-    if (!blocked && (params->spell->flags & AB_CHANNEL))
-        spell_begin_channel(params->caster, &item, &st);
+    if (!blocked) spell_begin_cast_animation(params->caster, &item, &st);
     if (!blocked) spell_publish_effect(params->caster, params->code, st);
     bool const executed = blocked || S_AbilityMessage(params->caster, A_EXECUTE, &call);
     if (executed && params->source_item) G_CompleteItemUse(params->caster, params->source_item);
@@ -1080,8 +1089,7 @@ static bool spell_execute_point_target(edict_t *clent, edict_t *caster, uint32_t
                               .source_item_spawn_time = source_item_spawn_time);
 
     spell_commit(caster, code, level, active_approach, source_item);
-    if (spell->flags & AB_CHANNEL)
-        spell_begin_channel(caster, &item, &st);
+    spell_begin_cast_animation(caster, &item, &st);
     spell_publish_effect(caster, code, st);
     bool const executed = S_AbilityMessage(caster, A_EXECUTE, &call);
     if (executed && source_item) {
@@ -1596,9 +1604,7 @@ bool S_CastNoTargetSpell(edict_t *caster, uint32_t code) {
                 S_SpellNumber(code, ABILITY_NUMBER_COST, level), (unsigned)S_SpellCooldownReady(caster, code));
 
     spell_commit(caster, code, level, NULL, NULL);
-    if (spell->flags & AB_CHANNEL) {
-        spell_begin_channel(caster, &item, &target);
-    }
+    spell_begin_cast_animation(caster, &item, &target);
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
     return true;
@@ -1626,7 +1632,7 @@ bool S_CastPointTargetSpell(edict_t *caster, uint32_t code, vec2_t const *point)
     if (!spell_message(caster, A_VALIDATE, &item, &target)) return false;
 
     spell_commit(caster, code, level, NULL, NULL);
-    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, &item, &target);
+    spell_begin_cast_animation(caster, &item, &target);
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
     return true;
@@ -1653,7 +1659,7 @@ bool S_CastUnitTargetSpell(edict_t *caster, uint32_t code, edict_t *unit) {
 
     spell_commit(caster, code, level, NULL, NULL);
     if (!S_SpellShieldImpactDeferred(code) && S_TryBlockSpellShield(caster, code, unit)) return true;
-    if (spell->flags & AB_CHANNEL) spell_begin_channel(caster, &item, &target);
+    spell_begin_cast_animation(caster, &item, &target);
     spell_publish_effect(caster, code, target);
     spell_message(caster, A_EXECUTE, &item, &target);
     return true;
