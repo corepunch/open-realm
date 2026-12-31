@@ -2698,8 +2698,6 @@ static bool move_selection_order(edict_t *clent, vec2_t const *location, bool sm
     edict_t *units[MAX_SELECTED_ENTITIES];
     moveSlot_t reserved[MAX_SELECTED_ENTITIES];
     vec2_t center;
-    vec2_t confirmation = *location;
-    bool have_confirmation = false;
     bool issued = false;
     uint32_t num_units = move_collect_selected(clent->client, units, MAX_SELECTED_ENTITIES, &center);
     float spacing = move_slot_spacing(units, num_units);
@@ -2738,10 +2736,6 @@ static bool move_selection_order(edict_t *clent, vec2_t const *location, bool sm
             CM_ClosestPathablePointForRadiusFlags(location, ent->collision, M_UnitStaticPathingFlags(ent), &target);
         }
         reserved[i] = (moveSlot_t){ target, ent->collision };
-        if (!have_confirmation) {
-            confirmation = target;
-            have_confirmation = true;
-        }
         /* Route immediate and Shift input through the same order admission,
          * FIFO, active-order tracking and JASS notification as script orders. */
         bool const queued = clent->client->menu.order_queued;
@@ -2754,7 +2748,7 @@ static bool move_selection_order(edict_t *clent, vec2_t const *location, bool sm
             ent->goalentity->route->shared_goal = route_waypoint;
         issued = true;
     }
-    if (issued) G_SendPointConfirmation(clent, &confirmation, false);
+    if (issued) G_SendPointConfirmation(clent, location, false);
     return issued;
 }
 
