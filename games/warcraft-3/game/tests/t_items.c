@@ -2691,7 +2691,7 @@ TEST(wc3_items, neutral_tavern_stocks_and_hires_hero_sellunits) {
     static UnitAbilities_t const tavern_abilities = { .abilList = "Aneu,Asud" };
     static UnitProfile_t tavern_profile = { .sellUnits = "Nalc" };
     uint32_t const hero_id = MAKEFOURCC('N','a','l','c');
-    edict_t *player, *patron, *tavern, *altar, *tier2, *tier3, *hired = NULL;
+    edict_t *player, *patron, *tavern, *altar, *tier2, *tier3, *queued_hero, *hired = NULL;
     gameClient_t *client;
     gameCommandButton_t buttons[4];
     shopItemButtonsParams_t button_params;
@@ -2813,6 +2813,13 @@ TEST(wc3_items, neutral_tavern_stocks_and_hires_hero_sellunits) {
     T_ASSERT(!G_ShopPurchaseUnit(player, tavern, hero_id));
     tier3 = alloc_test_unit(MAKEFOURCC('h','c','a','s'), 384, 0);
     tier3->s.player = 0;
+    queued_hero = alloc_test_unit(hero_id, 384, 32);
+    queued_hero->s.player = 0;
+    G_SetUnitFlag(queued_hero, UNIT_FLAG_TRAINING, true);
+    button_count = G_GetShopButtons(&button_params);
+    T_ASSERT(button_count && buttons[0].disabled); /* A queued altar hero reserves the final slot. */
+    T_ASSERT(!G_ShopPurchaseUnit(player, tavern, hero_id));
+    G_FreeEdict(queued_hero); /* Cancelling training releases its reservation. */
     T_ASSERT(G_ShopPurchaseUnit(player, tavern, hero_id));
 
     T_ASSERT(G_AddUnitStock(tavern, hero_id, 1, 1));

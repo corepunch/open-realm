@@ -4389,7 +4389,7 @@ TEST(wc3_building, hero_train_requirements_follow_owner_hero_tiers) {
         "C;Y2;X4;K\"hcas\"\n"
         "E\n";
     gameClient_t *client = &game.clients[0];
-    edict_t *producer, *hero1, *hero2, *hero3, *keep, *castle;
+    edict_t *producer, *second_producer, *hero1, *hero2, *hero3, *keep, *castle;
     UnitProfile_t producer_profile = { .trains = "H001" };
     slkTestData_t *balance_rows = parse_slk_string(balance_slk);
     slkTestData_t *profile_rows = parse_slk_string(profile_slk);
@@ -4403,6 +4403,9 @@ TEST(wc3_building, hero_train_requirements_follow_owner_hero_tiers) {
     producer = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 0, 0);
     producer->data.UnitProfile = &producer_profile;
     producer->s.player = client->ps.number;
+    second_producer = alloc_test_unit(MAKEFOURCC('h','b','a','r'), 64, 0);
+    second_producer->data.UnitProfile = &producer_profile;
+    second_producer->s.player = client->ps.number;
     T_EQ(G_GetTrainCommandState(client, producer, hero, reason, sizeof(reason)), BUILD_COMMAND_AVAILABLE);
 
     hero1 = alloc_test_unit(hero, 0, 0); hero1->s.player = client->ps.number;
@@ -4420,8 +4423,20 @@ TEST(wc3_building, hero_train_requirements_follow_owner_hero_tiers) {
     T_EQ(G_GetTrainCommandState(client, producer, hero, reason, sizeof(reason)), BUILD_COMMAND_AVAILABLE);
 
     hero3 = alloc_test_unit(hero, 0, 0); hero3->s.player = client->ps.number;
+    /* An accepted trainee reserves a slot toward the player-wide cap before
+     * it finishes, even though it must not advance the completed-hero tier. */
+    G_SetUnitFlag(hero3, UNIT_FLAG_TRAINING, true);
+    producer->build = hero3;
     T_EQ(G_GetTrainCommandState(client, producer, hero, reason, sizeof(reason)), BUILD_COMMAND_DISABLED);
     T_STREQ(reason, "Maximum of 3 Heroes reached.");
+    T_EQ(G_GetTrainCommandState(client, second_producer, hero, reason, sizeof(reason)), BUILD_COMMAND_DISABLED);
+    T_STREQ(reason, "Maximum of 3 Heroes reached.");
+    T_ASSERT(!G_HeroRecruitmentAllowed(client, hero, reason, sizeof(reason)));
+    T_STREQ(reason, "Maximum of 3 Heroes reached.");
+    T_ASSERT(G_CancelTrainingQueueItem(producer, 0, true));
+    T_EQ(G_GetTrainCommandState(client, producer, hero, reason, sizeof(reason)), BUILD_COMMAND_AVAILABLE);
+    T_EQ(G_GetTrainCommandState(client, second_producer, hero, reason, sizeof(reason)), BUILD_COMMAND_AVAILABLE);
+    T_ASSERT(G_HeroRecruitmentAllowed(client, hero, reason, sizeof(reason)));
 
     G_TestPopAbilityConfig();
     G_SetProfileRows(old_profile); G_SetSLKRows("UnitBalance", old_balance);
