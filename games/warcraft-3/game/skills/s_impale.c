@@ -327,11 +327,21 @@ void impale_wave_think(edict_t *wave) {
 
 /* The timed BUim stun and DataD lift begin independently at wave impact;
  * neither persists on the wave once the wave finishes travelling. */
+static bool impale_target_point(spellTarget_t target, vec2_t *point) {
+    if (!point) return false;
+    if (target.type == SPELL_TARGET_POINT) *point = target.point;
+    else if (target.type == SPELL_TARGET_UNIT && target.entity && target.entity->inuse)
+        *point = target.entity->s.origin2;
+    else return false;
+    return true;
+}
+
 static bool impale_validate(edict_t *caster, spellTarget_t target, abilityitem_t const *spell) {
     uint32_t level;
-    if (!caster || !spell || target.type != SPELL_TARGET_POINT) return false;
+    vec2_t point;
+    if (!caster || !spell || !impale_target_point(target, &point)) return false;
     level = S_SpellLevel(caster, spell->code);
-    return Vector2_distance(&caster->s.origin2, &target.point) > 0.0f &&
+    return Vector2_distance(&caster->s.origin2, &point) > 0.0f &&
            S_SpellData(spell->code, level, 1) > 0.0f &&
            S_SpellData(spell->code, level, 2) > 0.0f;
 }
@@ -345,12 +355,19 @@ BZ_ABILITY_PROC(CAbilityImpale) {
     abilityitem_t const *spell = call ? call->item : NULL;
     impaleWave_t *state;
     edict_t *wave;
+    vec2_t target_point;
     vec2_t offset;
     float direction_len;
     uint32_t level;
+    if (msg == A_SPELL_TARGET_MODE) {
+        if (call && spell && spell->code == MAKEFOURCC('A','U','i','m'))
+            ((abilityCall_t *)call)->spell_entity_target_mode = true;
+        return true;
+    }
     if (msg == A_VALIDATE) return impale_validate(ent, target, spell);
     if (msg != A_EXECUTE) return CAbilitySimpleSpell(ent, msg, call);
     if (!impale_validate(ent, target, spell)) return false;
+    if (!impale_target_point(target, &target_point)) return false;
     level = S_SpellLevel(ent, spell->code);
     wave = G_Spawn();
     if (!wave) return false;
@@ -362,8 +379,8 @@ BZ_ABILITY_PROC(CAbilityImpale) {
     wave->s.origin2 = ent->s.origin2;
     wave->svflags |= SVF_NOCLIENT;
     state->origin = ent->s.origin2;
-    offset = Vector2_sub(&target.point, &state->origin);
-    direction_len = Vector2_distance(&target.point, &state->origin);
+    offset = Vector2_sub(&target_point, &state->origin);
+    direction_len = Vector2_distance(&target_point, &state->origin);
     state->direction = Vector2_scale(&offset, 1.0f / direction_len);
     state->distance = S_SpellData(spell->code, level, 1);
     state->duration = S_SpellData(spell->code, level, 2);

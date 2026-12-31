@@ -44,6 +44,12 @@ static bool spell_cursor_splat_seen;
 static bool spell_cursor_image_clear;
 static float spell_cursor_capture_radius;
 
+static bool spell_cursor_stale_entity_target(edict_t *clent, edict_t *target) {
+    (void)clent;
+    (void)target;
+    return false;
+}
+
 static void spell_cursor_capture_write(pfWriteType_t type, void const *data) {
     if (type == PF_BYTE) {
         spell_cursor_splat_seen = *(int32_t const *)data == svc_cursor_splat;
@@ -91,7 +97,11 @@ static edict_t *spell_cursor_test_begin(slkTestData_t **rows, slkTestData_t **ol
     spell_cursor_image_clear = false;
     spell_cursor_capture_radius = 0.0f;
     gi.Write = spell_cursor_capture_write;
+    /* Opening a point spell must replace callbacks left by an earlier target
+     * mode; Select gives the entity callback precedence over the point path. */
+    clent->client->menu.on_entity_selected = spell_cursor_stale_entity_target;
     G_ClientCommand(clent, 2, (cstring_t[]){ "button", "AEbl" });
+    T_NULL(clent->client->menu.on_entity_selected);
     return clent;
 }
 
@@ -7246,7 +7256,7 @@ TEST(wc3_spell, force_of_nature_consumes_required_area_trees_for_treants) {
 	T_EQ(spell.ability->target_type, SPELL_TARGET_POINT);
 	target_mode = MAKE(abilityCall_t, .item = &spell);
 	spell.ability->proc(caster, A_SPELL_TARGET_MODE, &target_mode);
-	T_ASSERT(target_mode.spell_entity_target_mode);
+	T_ASSERT(!target_mode.spell_entity_target_mode);
 	((mapInfo_t *)level.mapinfo)->players[0].playerType = kPlayerTypeHuman;
 
 	for (rank = 1; rank <= 3; rank++) {
