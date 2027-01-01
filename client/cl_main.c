@@ -48,6 +48,7 @@ static uint32_t cl_last_packet_time = 0;
 static uint32_t cl_realtime = 0;
 static uint32_t cl_connect_started, cl_connect_retry;
 static uint32_t cl_connect_attempt;
+static uint32_t cl_connect_requests;
 
 uint32_t CL_RealTime(void) { return cl_realtime; }
 
@@ -457,6 +458,7 @@ static void CL_LANRefreshServers(void) {
     memset(&adr, 0, sizeof(adr));
     adr.type = NA_BROADCAST;
     adr.port = htons(port);
+    fprintf(stderr, "LAN client: sending discovery broadcast port=%u\n", (unsigned)port);
     Netchan_OutOfBandPrint(NS_CLIENT, adr, "info");
 }
 
@@ -480,6 +482,8 @@ static void CL_LANConnectServer(uint32_t index) {
         return;
     }
     game = &cl_lan_servers[index];
+    fprintf(stderr, "LAN client: selected host=%s address=%s port=%u\n",
+            game->hostname, game->address, (unsigned)port);
     Cvar_Set("connect", game->address);
     CL_Connect(game->address, port);
 }
@@ -541,6 +545,10 @@ update:
     if (!game->hostname[0]) {
         snprintf(game->hostname, sizeof(game->hostname), "%s", "OpenWarcraft3");
     }
+    fprintf(stderr, "LAN client: discovered host=%s address=%s map=%s players=%u/%u slots=%u speed=%u\n",
+            game->hostname, game->address, game->mapname,
+            (unsigned)game->players, (unsigned)game->maxPlayers,
+            (unsigned)game->slots, (unsigned)game->speed);
 }
 
 static void CL_UICvarSet(cstring_t name, cstring_t value) {
@@ -1482,12 +1490,31 @@ void CL_ConnectionlessPacket(netadr_t const *from, sizeBuf_t *msg) {
     if (strcmp(command, "client_connect")) {
         return;
     }
+    if (from->type == NA_IP) {
+        fprintf(stderr,
+                "LAN client: received client_connect from=%s protocol=%d attempt=%u state=%d expected_attempt=%u elapsed_ms=%u\n",
+                NET_AdrToString(from), protocol, attempt, (int)cls.state,
+                cl_connect_attempt, cl_realtime - cl_connect_started);
+    }
     if (protocol != BZ_PROTOCOL_VERSION) {
-        fprintf(stderr, "CL_ConnectionlessPacket: server protocol %d does not match %d\n", protocol, BZ_PROTOCOL_VERSION);
+        fprintf(stderr, "CL_ConnectionlessPacket: server protocol %d does not match %d (from %s)\n",
+                protocol, BZ_PROTOCOL_VERSION, NET_AdrToString(from));
         return;
     }
-    if (attempt && (cls.state != ca_connecting || attempt != cl_connect_attempt ||
-                    !NET_CompareAdr(from, &cls.netchan.remote_address))) return;
+    if (attempt && cls.state != ca_connecting) {
+        fprintf(stderr, "LAN client: ignoring connect reply because state=%d, expected connecting\n", (int)cls.state);
+        return;
+    }
+    if (attempt && attempt != cl_connect_attempt) {
+        fprintf(stderr, "LAN client: ignoring connect reply with stale attempt=%u expected=%u\n",
+                attempt, cl_connect_attempt);
+        return;
+    }
+    if (attempt && !NET_CompareAdr(from, &cls.netchan.remote_address)) {
+        fprintf(stderr, "LAN client: ignoring connect reply from unexpected peer=%s expected=%s\n",
+                NET_AdrToString(from), NET_AdrToString(&cls.netchan.remote_address));
+        return;
+    }
 
     /* Q2 resets the client at the new connection boundary. The server sends
      * the complete configstring/baseline stream again, so old media indices
@@ -1498,6 +1525,11 @@ void CL_ConnectionlessPacket(netadr_t const *from, sizeBuf_t *msg) {
     MSG_WriteString(&cls.netchan.message, "new");
     if (cls.state < ca_connected) {
         cls.state = ca_connected;
+    }
+    if (from->type == NA_IP) {
+        fprintf(stderr,
+                "LAN client: accepted host reply peer=%s; queued new; waiting for signon packets requests=%u elapsed_ms=%u\n",
+                NET_AdrToString(from), cl_connect_requests, cl_realtime - cl_connect_started);
     }
 }
 
@@ -1600,7 +1632,21 @@ static void CL_ReadPacketMessage(netadr_t const *from, sizeBuf_t *msg, int lengt
     }
     if (Netchan_IsSequenced(&cls.netchan)) {
         /* Q2 netchan: only the connected server's sequenced packets count, and stale or duplicated ones are dropped. */
-        if (!NET_CompareAdr(from, &cls.netchan.remote_address) || !Netchan_Process(&cls.netchan, msg)) return;
+        if (!NET_CompareAdr(from, &cls.netchan.remote_address)) {
+            if (from->type == NA_IP && (cls.state == ca_connecting || cls.state == ca_connected))
+                fprintf(stderr, "LAN client: dropping signon packet from unexpected peer=%s expected=%s\n",
+                        NET_AdrToString(from), NET_AdrToString(&cls.netchan.remote_address));
+            return;
+        }
+        if (!Netchan_Process(&cls.netchan, msg)) {
+            if (from->type == NA_IP && (cls.state == ca_connecting || cls.state == ca_connected))
+                fprintf(stderr, "LAN client: dropping stale/invalid signon packet peer=%s length=%d\n",
+                        NET_AdrToString(from), length);
+            return;
+        }
+        if (from->type == NA_IP && cls.state == ca_connected)
+            fprintf(stderr, "LAN client: received signon packet peer=%s length=%d sequence=%u\n",
+                    NET_AdrToString(from), length, cls.netchan.incoming_sequence);
     }
     CL_ParseServerMessage(msg);
 }
@@ -1683,6 +1729,13 @@ static void CL_CheckTimeout(void) {
     if (cl_realtime - cl_last_packet_time <= CL_TIMEOUT_MSEC) {
         return;
     }
+    if (cls.netchan.remote_address.type == NA_IP) {
+        fprintf(stderr,
+                "LAN client: established connection stalled peer=%s state=%d silent_ms=%u connect_elapsed_ms=%u requests=%u\n",
+                NET_AdrToString(&cls.netchan.remote_address), (int)cls.state,
+                cl_realtime - cl_last_packet_time, cl_realtime - cl_connect_started,
+                cl_connect_requests);
+    }
     CL_Disconnect("Connection to host timed out.", true);
 }
 
@@ -1716,10 +1769,15 @@ static void CL_SanitizeUserinfoValue(cstring_t in, string_t out, uint32_t out_si
 static void CL_SendConnectRequest(netadr_t address) {
     UINAME name;
     CL_SanitizeUserinfoValue(Cvar_String("name", "Player"), name, sizeof(name));
-    if (address.type == NA_IP)
+    if (address.type == NA_IP) {
+        cl_connect_requests++;
+        fprintf(stderr,
+                "LAN client: sending connect request number=%u peer=%s protocol=%u attempt=%u elapsed_ms=%u\n",
+                cl_connect_requests, NET_AdrToString(&address), BZ_PROTOCOL_VERSION,
+                cl_connect_attempt, cl_realtime - cl_connect_started);
         Netchan_OutOfBandPrint(NS_CLIENT, address, "connect %d %u\n\\name\\%s", BZ_PROTOCOL_VERSION,
                               cl_connect_attempt, name[0] ? name : "Player");
-    else
+    } else
         Netchan_OutOfBandPrint(NS_CLIENT, address, "connect %d\n\\name\\%s", BZ_PROTOCOL_VERSION, name[0] ? name : "Player");
 }
 
@@ -1729,6 +1787,12 @@ static void CL_SendConnectRequest(netadr_t address) {
 static void CL_ResendConnect(void) {
     if (cls.state != ca_connecting || cls.netchan.remote_address.type == NA_LOOPBACK) return;
     if (cl_realtime - cl_connect_started > CL_TIMEOUT_MSEC) {
+        if (cls.netchan.remote_address.type == NA_IP) {
+            fprintf(stderr,
+                    "LAN client: connect timed out peer=%s elapsed_ms=%u requests=%u; no accepted client_connect reply\n",
+                    NET_AdrToString(&cls.netchan.remote_address),
+                    cl_realtime - cl_connect_started, cl_connect_requests);
+        }
         CL_Disconnect(cls.netchan.remote_address.type == NA_EOS ? "Internet host connection timed out." : "Connection to host timed out.", true);
     } else if (cl_realtime - cl_connect_retry >= 1000) {
         cl_connect_retry = cl_realtime;
@@ -1767,6 +1831,7 @@ void CL_Connect(cstring_t host, unsigned short port) {
     cl_connect_started = cl_connect_retry = cl_realtime;
     uint32_t const attempt = (uint32_t)SDL_GetPerformanceCounter();
     cl_connect_attempt = attempt ? attempt : 1;
+    cl_connect_requests = 0;
     CL_SendConnectRequest(adr);
     if (adr.type == NA_LOOPBACK)
         fprintf(stderr, "CL_Connect: connecting to local server via loopback\n");

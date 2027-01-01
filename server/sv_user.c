@@ -25,8 +25,14 @@ static int SV_SignonStart(int argc, cstring_t *argv, uint32_t count) {
 /* Q2-style request pacing bounds UDP packets and avoids flooding the receiver during registration. */
 void SV_Configstrings_f(client_t *cl, int argc, cstring_t *argv) {
     int start = SV_SignonStart(argc, argv, MAX_CONFIGSTRINGS);
+    int page_start = start;
     uint32_t limit = SV_SignonLimit(&cl->netchan);
-    if (cl->state != cs_connected || start < 0) return;
+    if (cl->state != cs_connected || start < 0) {
+        fprintf(stderr, "LAN server: rejected configstrings request client=%ld peer=%s state=%d start=%d argc=%d\n",
+                (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address),
+                (int)cl->state, start, argc);
+        return;
+    }
     if (!cl->edict) cl->edict = SV_ClientEdict(cl);
     for (; start < MAX_CONFIGSTRINGS; start++) {
         if (!*sv.configstrings[start]) continue;
@@ -39,6 +45,10 @@ void SV_Configstrings_f(client_t *cl, int argc, cstring_t *argv) {
     else snprintf(next, sizeof(next), "configstrings %d", start);
     MSG_WriteByte(&cl->netchan.message, svc_mirror);
     MSG_WriteString(&cl->netchan.message, next);
+    fprintf(stderr,
+            "LAN server: signon configstrings client=%ld peer=%s requested=%d next=%s queued_bytes=%u limit=%u out_sequence=%u time=%u\n",
+            (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address), page_start,
+            next, cl->netchan.message.cursize, limit, cl->netchan.outgoing_sequence, svs.realtime);
     Netchan_Transmit(NS_SERVER, &cl->netchan);
 }
 
@@ -46,8 +56,14 @@ void SV_Configstrings_f(client_t *cl, int argc, cstring_t *argv) {
 void SV_Baselines_f(client_t *cl, int argc, cstring_t *argv) {
     entityState_t empty = { 0 }, base;
     int start = SV_SignonStart(argc, argv, ge->num_edicts);
+    int page_start = start;
     uint32_t limit = SV_SignonLimit(&cl->netchan);
-    if (cl->state != cs_connected || start < 0) return;
+    if (cl->state != cs_connected || start < 0) {
+        fprintf(stderr, "LAN server: rejected baselines request client=%ld peer=%s state=%d start=%d argc=%d\n",
+                (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address),
+                (int)cl->state, start, argc);
+        return;
+    }
     if (!sv.baselines) {
         fprintf(stderr, "SV_Baselines_f: missing map baselines\n");
         SV_DropClient(cl);
@@ -70,6 +86,10 @@ void SV_Baselines_f(client_t *cl, int argc, cstring_t *argv) {
     else snprintf(next, sizeof(next), "baselines %d", start);
     MSG_WriteByte(&cl->netchan.message, svc_mirror);
     MSG_WriteString(&cl->netchan.message, next);
+    fprintf(stderr,
+            "LAN server: signon baselines client=%ld peer=%s requested=%d next=%s queued_bytes=%u limit=%u out_sequence=%u time=%u\n",
+            (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address), page_start,
+            next, cl->netchan.message.cursize, limit, cl->netchan.outgoing_sequence, svs.realtime);
     Netchan_Transmit(NS_SERVER, &cl->netchan);
 }
 
@@ -87,6 +107,10 @@ void SV_Begin_f(client_t *cl, int argc, cstring_t *argv) {
                 (long)(cl - svs.clients),
                 (unsigned)playernum);
     }
+    fprintf(stderr,
+            "LAN server: signon begin client=%ld peer=%s name=%s player=%u lobby_slot=%u time=%u\n",
+            (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address), cl->name,
+            (unsigned)cl->playernum, (unsigned)cl->lobby_slot, svs.realtime);
     cl->state = cs_spawned;
     cl->lastframe = (uint32_t)-1;
     ge->ClientBegin(cl->edict);
@@ -111,6 +135,10 @@ void SV_PlayerInfo_f(client_t *cl, int argc, cstring_t *argv) {
 void SV_New_f(client_t *cl, int argc, cstring_t *argv) {
     (void)argc;
     (void)argv;
+
+    fprintf(stderr, "LAN server: signon new client=%ld peer=%s name=%s server_state=%d client_state=%d time=%u\n",
+            (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address), cl->name,
+            (int)sv.state, (int)cl->state, svs.realtime);
 
     if (sv.state == ss_lobby) {
         SV_LobbyWriteSetup(cl);

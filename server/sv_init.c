@@ -484,6 +484,10 @@ client_t *SV_FindClientByAddr(netadr_t const *from) {
 }
 
 static void SV_ReplyConnect(client_t const *cl) {
+    fprintf(stderr,
+            "LAN server: sending client_connect client=%ld peer=%s attempt=%u state=%d elapsed_ms=%u\n",
+            (long)(cl - svs.clients), NET_AdrToString(&cl->netchan.remote_address),
+            cl->connect_attempt, (int)cl->state, svs.realtime - cl->lastmessage);
     if (cl->connect_attempt)
         Netchan_OutOfBandPrint(NS_SERVER, cl->netchan.remote_address, "client_connect %d %u",
                               BZ_PROTOCOL_VERSION, cl->connect_attempt);
@@ -503,15 +507,26 @@ void SV_DirectConnect(netadr_t const *from, cstring_t userinfo, uint32_t attempt
      * pre-created this address. Re-send the idempotent handshake response so
      * the client cannot remain on the loading plaque waiting for `new`. */
     if ((existing = SV_FindClientByAddr(from))) {
-        if (existing->state == cs_zombie) return;
+        if (existing->state == cs_zombie) {
+            fprintf(stderr, "LAN server: ignoring connect request from zombie peer=%s\n", NET_AdrToString(from));
+            return;
+        }
         /* A retry belongs to the same session, even if it arrives after
          * signon or the lobby-to-game transition. */
         if (attempt && existing->connect_attempt == attempt) {
+            fprintf(stderr,
+                    "LAN server: repeated connect request client=%ld peer=%s attempt=%u incoming_sequence=%u state=%d\n",
+                    (long)(existing - svs.clients), NET_AdrToString(from), attempt,
+                    existing->netchan.incoming_sequence, (int)existing->state);
             if (!existing->netchan.incoming_sequence) SV_ReplyConnect(existing);
             return;
         }
         /* client_connect starts a new session on both ends: the client restarts its netchan when it reads the reply,
          * so the slot's must restart too, or each side drops the other's packets as stale. */
+        fprintf(stderr,
+                "LAN server: restarting connection client=%ld peer=%s old_attempt=%u new_attempt=%u state=%d\n",
+                (long)(existing - svs.clients), NET_AdrToString(from), existing->connect_attempt,
+                attempt, (int)existing->state);
         Netchan_Reset(&existing->netchan);
         SV_ResetDeltaBase(existing);
         existing->lastmessage = svs.realtime;
@@ -521,12 +536,14 @@ void SV_DirectConnect(netadr_t const *from, cstring_t userinfo, uint32_t attempt
     }
     if ((Cvar_Integer("online_mode", 0) && from->type != NA_EOS && from->type != NA_LOOPBACK) ||
         (from->type == NA_EOS && sv.state != ss_lobby)) {
-        fprintf(stderr, "SV_DirectConnect: Internet games admit lobby members before match start\n");
+        fprintf(stderr, "SV_DirectConnect: rejecting peer=%s: Internet games admit lobby members before match start (state=%d online_mode=%d)\n",
+                NET_AdrToString(from), (int)sv.state, Cvar_Integer("online_mode", 0));
         return;
     }
     cl = SV_AllocClientSlot(&clientnum);
     if (!cl) {
-        fprintf(stderr, "SV_DirectConnect: server full\n");
+        fprintf(stderr, "SV_DirectConnect: rejecting peer=%s: server full clients=%u max=%u state=%d\n",
+                NET_AdrToString(from), svs.num_clients, MAX_CLIENTS, (int)sv.state);
         return;
     }
     memset(cl, 0, sizeof(*cl));
@@ -539,11 +556,16 @@ void SV_DirectConnect(netadr_t const *from, cstring_t userinfo, uint32_t attempt
     cl->netchan.remote_address = *from;
     SZ_Init(&cl->netchan.message, cl->netchan.message_buf, MAX_MSGLEN);
     if (sv.state == ss_lobby && !SV_LobbyAssignClient(clientnum, false)) {
-        fprintf(stderr, "SV_DirectConnect: no open lobby slot for %s\n", NET_AdrToString(from));
+        fprintf(stderr, "SV_DirectConnect: rejecting peer=%s client=%u name=%s: no open lobby slot\n",
+                NET_AdrToString(from), clientnum, cl->name);
         memset(cl, 0, sizeof(*cl));
         SV_TrimClientSlots();
         return;
     }
+    fprintf(stderr,
+            "LAN server: accepted client=%u peer=%s name=%s attempt=%u state=%d lobby_slot=%u time=%u\n",
+            clientnum, NET_AdrToString(from), cl->name, attempt, (int)cl->state,
+            cl->lobby_slot, svs.realtime);
     SV_ReplyConnect(cl);
     SV_LobbyBroadcastSetup();
 }

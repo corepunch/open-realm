@@ -97,8 +97,13 @@ void SV_ConnectionlessPacket(netadr_t const *from, sizeBuf_t *msg) {
     }
     sscanf(payload, "%31s %d %u", command, &protocol, &attempt);
     if (!strcmp(command, "connect")) {
+        fprintf(stderr,
+                "LAN server: connect request peer=%s protocol=%d attempt=%u state=%d userinfo_bytes=%u time=%u\n",
+                from ? NET_AdrToString(from) : "unknown", protocol, attempt, (int)sv.state,
+                status ? (unsigned)strlen(status) : 0u, svs.realtime);
         if (protocol != BZ_PROTOCOL_VERSION) {
-            fprintf(stderr, "SV_ConnectionlessPacket: client protocol %d does not match %d\n", protocol, BZ_PROTOCOL_VERSION);
+            fprintf(stderr, "SV_ConnectionlessPacket: client protocol %d does not match %d (peer=%s)\n",
+                    protocol, BZ_PROTOCOL_VERSION, from ? NET_AdrToString(from) : "unknown");
             return;
         }
         fprintf(stderr,
