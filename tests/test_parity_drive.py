@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import signal
+import sys
 import tempfile
 import time
 import unittest
@@ -221,27 +222,58 @@ class ParityDriveTest(unittest.TestCase):
         pid = int((self.fake / f'pid-{instance}').read_text())
         try:
             os.kill(pid, 0)
-            stat = Path(f'/proc/{pid}/stat').read_text()
         except (ProcessLookupError, FileNotFoundError):
             return False
-        return stat.rsplit(')', 1)[1].split()[0] != 'Z'
+        state = self.process_state(pid)
+        return state != 'Z' if state else True
+
+    @staticmethod
+    def process_state(pid):
+        try:
+            raw = Path(f'/proc/{pid}/stat').read_text()
+            return raw.rsplit(')', 1)[1].split()[0]
+        except (OSError, IndexError):
+            try:
+                result = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], text=True,
+                                         capture_output=True, check=False)
+            except OSError:
+                return None
+            return result.stdout.strip()[:1] or None
 
     def test_zombie_game_counts_as_stopped(self):
-        # A game nobody reaps stays a zombie; status must not report it and stop must not wait it out.
+        # A grandchild nobody reaps stays a zombie; inspect it without Popen reaping it.
         self.attach()
-        zombie = subprocess.Popen(['true'])
+        keeper_script = (
+            'import os, sys\n'
+            'child = os.fork()\n'
+            'if child == 0: os._exit(0)\n'
+            'print(child, flush=True)\n'
+            'sys.stdin.readline()\n'
+            'os.waitpid(child, 0)\n'
+        )
+        keeper = subprocess.Popen([sys.executable, '-c', keeper_script], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
         deadline = time.monotonic() + 10
-        while Path(f'/proc/{zombie.pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z':
-            self.assertLess(time.monotonic(), deadline, 'child never exited')
-            time.sleep(0.05)
         try:
-            (self.state / 'pid').write_text(f'{zombie.pid}\n')
+            child_line = keeper.stdout.readline()
+            self.assertTrue(child_line, 'zombie keeper did not publish its child PID')
+            zombie_pid = int(child_line)
+            while True:
+                state = self.process_state(zombie_pid)
+                self.assertIsNotNone(state, 'cannot read child process state via /proc or ps')
+                if state == 'Z':
+                    break
+                self.assertLess(time.monotonic(), deadline, 'child never exited')
+                time.sleep(0.05)
+            (self.state / 'pid').write_text(f'{zombie_pid}\n')
             self.assertNotEqual(self.drive('status').returncode, 0)
             started = time.monotonic()
             self.assertEqual(self.drive('stop').returncode, 0)
             self.assertLess(time.monotonic() - started, 1.5, 'stop waited for a zombie')
         finally:
-            zombie.wait()
+            keeper.stdin.write('\n')
+            keeper.stdin.flush()
+            keeper.communicate(timeout=5)
 
     def test_run_rejects_invalid_wait(self):
         self.attach()
@@ -258,8 +290,10 @@ class ParityDriveTest(unittest.TestCase):
         slot = '  client lobby slot 1: occupied=1 client=1 type=human name="guest"\n'
         (self.state / 'game.log').write_text(slot)
         self.assertEqual(self.drive('mark').returncode, 0)
+        started = time.monotonic()
         result = self.drive('waitlog', '1', 'slot 1: occupied=1 .*name="guest"')
         self.assertNotEqual(result.returncode, 0, 'a slot line from before the mark must not count')
+        self.assertGreaterEqual(time.monotonic() - started, 1, 'waitlog cut the timeout short')
         with open(self.state / 'game.log', 'a') as log:
             log.write('noise\n' + slot)
         self.assertEqual(self.drive('waitlog', '1', 'slot 1: occupied=1 .*name="guest"').returncode, 0)
@@ -267,9 +301,21 @@ class ParityDriveTest(unittest.TestCase):
     def test_failed_start_stops_the_game(self):
         (self.fake / 'silent').touch()
         self.env['WC3_DRIVE_TIMEOUT'] = '1'
-        result = self.drive('start', '-roc')
+        started = time.monotonic()
+        start = subprocess.Popen([str(DRIVE), 'start', '-roc'], env=self.env,
+                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pid_marker = self.fake / 'pid-state'
+        deadline = time.monotonic() + 10
+        while not pid_marker.exists() and start.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not pid_marker.exists():
+            stdout, stderr = start.communicate(timeout=15)
+            self.fail(f'fake game never reached startup before timeout; stdout={stdout!r}; stderr={stderr!r}')
+        stdout, stderr = start.communicate(timeout=15)
+        result = subprocess.CompletedProcess(start.args, start.returncode, stdout, stderr)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('start failed', result.stderr)
+        self.assertGreaterEqual(time.monotonic() - started, 1, 'start cut the timeout short')
         self.assertFalse(self.alive('state'))
         self.assertTrue((self.state / 'game.log').exists(), 'the log stays for diagnosis')
 
