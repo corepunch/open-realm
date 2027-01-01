@@ -773,8 +773,7 @@ selectionRelation_t G_PlayerRelation(uint32_t source, uint32_t other) {
     if (!G_PlayerTreatsPlayerAsAlly(source, other)) return SELECT_RELATION_ENEMY;
     if (other == PLAYER_NEUTRAL_PASSIVE || other == PLAYER_NEUTRAL_AGGRESSIVE ||
         other == PLAYER_NEUTRAL_VICTIM || other == PLAYER_NEUTRAL_EXTRA ||
-        (level.mapinfo && (level.mapinfo->players[other].playerType == kPlayerTypeNeutral ||
-                           level.mapinfo->players[other].playerType == kPlayerTypeNone)))
+        (level.mapinfo && level.mapinfo->players[other].playerType == kPlayerTypeNeutral))
         return SELECT_RELATION_NEUTRAL;
     return SELECT_RELATION_FRIEND;
 }
