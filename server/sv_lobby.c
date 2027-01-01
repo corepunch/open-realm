@@ -317,6 +317,30 @@ bool SV_LobbyAssignClient(uint32_t clientnum, bool host) {
     return false;
 }
 
+/* A guest may change only the race of the lobby slot assigned to its own client. */
+bool SV_LobbySetClientRace(client_t *cl, playerRace_t race) {
+    uint32_t clientnum;
+    lobbySlot_t *slot;
+
+    if (!cl || !svs.lobby.active || sv.state != ss_lobby ||
+        race < kPlayerRaceNone || race > kPlayerRaceNightElf ||
+        cl < svs.clients || cl >= svs.clients + svs.num_clients || cl->state != cs_connected) {
+        return false;
+    }
+    clientnum = (uint32_t)(cl - svs.clients);
+    if (cl->lobby_slot >= svs.lobby.slot_count) return false;
+    slot = &svs.lobby.slots[cl->lobby_slot];
+    if (!slot->visible || !slot->occupied || slot->type != LOBBY_SLOT_HUMAN ||
+        slot->client != clientnum) {
+        return false;
+    }
+    if (slot->race != race) {
+        slot->race = race;
+        svs.lobby.revision++;
+    }
+    return true;
+}
+
 void SV_LobbyWriteSetup(client_t *cl) {
     uint8_t payload_buf[MAX_MSGLEN];
     sizeBuf_t payload;

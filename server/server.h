@@ -170,6 +170,7 @@ void SV_LobbyInit(cstring_t mapFilename);
 void SV_LobbyClientInit(client_t *cl, cstring_t userinfo);
 void SV_LobbyRemoveClient(uint32_t clientnum);
 bool SV_LobbyAssignClient(uint32_t clientnum, bool host);
+bool SV_LobbySetClientRace(client_t *client, playerRace_t race);
 void SV_ApplyLobbySettings(mapInfo_t *info);
 void SV_LobbyBroadcastSetup(void);
 void SV_LobbyWriteSetup(client_t *cl);
