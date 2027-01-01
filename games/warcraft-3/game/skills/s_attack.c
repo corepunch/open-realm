@@ -1765,7 +1765,7 @@ bool attack_menu_selecttarget(edict_t *ent, edict_t *target) {
     bool destructable = G_DestructableIsAttackable(target);
     bool issued = false;
     selectionRelation_t const relation = ent && target ?
-        G_PlayerRelation(ent->s.player, target->s.player) : SELECT_RELATION_ENEMY;
+        G_SelectionRelation(ent->s.player, target) : SELECT_RELATION_ENEMY;
 
     /* Explicit Attack may force-fire on friendly and neutral units/buildings.
      * Smart right-click attack selection remains enemy-only. */
