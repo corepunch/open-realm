@@ -1,6 +1,7 @@
 #include "g_local.h"
 
 #include <errno.h>
+#include <stdlib.h>
 
 #define GAMECACHE_FILE_MAGIC "ORGCACHE"
 #define GAMECACHE_FILE_VERSION 2
@@ -21,6 +22,12 @@ typedef struct {
 
 static gameCacheMemorySlot_t gamecache_memory[MAX_GAMECACHE_MEMORY_CACHES];
 static char gamecache_scope_identity[33];
+
+/* Share the kill-XP diagnostics switch with campaign handoff logging so a
+ * single opt-in trace follows XP from a kill through a cached Hero restore. */
+static bool G_GameCacheKillXPDebugEnabled(void) {
+    return gi.CvarString && atoi(gi.CvarString("wc3_kill_xp_debug", "0")) != 0;
+}
 
 /* A map change in one campaign keeps its scope; starting a different map or
  * restoring a different named save must not reuse the old campaign cache from
@@ -522,20 +529,33 @@ static bool G_GameCacheSaveDisk(gameCache_t *cache) {
 
 bool G_GameCacheSave(gameCache_t *cache) {
     gameCacheStorageMode_t const mode = G_GameCacheStorageMode();
-    if (mode != GAMECACHE_STORAGE_DISABLED && !G_GameCacheCheckScope()) return false;
+    bool saved = false;
+    if (mode != GAMECACHE_STORAGE_DISABLED && !G_GameCacheCheckScope()) {
+        if (G_GameCacheKillXPDebugEnabled()) {
+            fprintf(stderr, "WC3 kill XP: campaign-save campaign=%s result=failed reason=scope\n",
+                    cache ? cache->campaign : "");
+        }
+        return false;
+    }
 
     if (mode == GAMECACHE_STORAGE_DISABLED) {
-        if (!cache || !cache->campaign[0]) return false;
-        cache->dirty = false;
-        return true;
+        if (cache && cache->campaign[0]) {
+            cache->dirty = false;
+            saved = true;
+        }
+    } else if (mode == GAMECACHE_STORAGE_MEMORY) {
+        saved = G_GameCacheMemorySave(cache);
+        if (saved) cache->dirty = false;
+    } else {
+        saved = G_GameCacheSaveDisk(cache);
+        if (saved) saved = G_GameCacheMemorySave(cache);
     }
-    if (mode == GAMECACHE_STORAGE_MEMORY) {
-        if (!G_GameCacheMemorySave(cache)) return false;
-        cache->dirty = false;
-        return true;
+    if (G_GameCacheKillXPDebugEnabled()) {
+        fprintf(stderr, "WC3 kill XP: campaign-save campaign=%s mode=%u entries=%u result=%s\n",
+                cache ? cache->campaign : "", (unsigned)mode,
+                cache ? cache->num_entries : 0, saved ? "ok" : "failed");
     }
-    if (!G_GameCacheSaveDisk(cache)) return false;
-    return G_GameCacheMemorySave(cache);
+    return saved;
 }
 
 static void G_GameCacheRemoveAt(gameCache_t *cache, uint32_t index) {
@@ -638,6 +658,12 @@ bool G_GameCacheStoreUnit(gameCache_t *cache, cstring_t mission, cstring_t key, 
         saved->inventory[i].charges = G_GetItem(item)->charges;
     }
     cache->dirty = true;
+    if (G_GameCacheKillXPDebugEnabled() && G_UnitIsHero(unit)) {
+        fprintf(stderr,
+                "WC3 kill XP: campaign-store campaign=%s mission=%s key=%s rawcode=%08x level=%u xp=%u\n",
+                cache->campaign, mission, key, unit->class_id,
+                saved->hero.level, saved->hero.xp);
+    }
     return true;
 }
 
@@ -671,10 +697,26 @@ edict_t *G_GameCacheRestoreUnit(gameCache_t const *cache, cstring_t mission, cst
     gameCacheUnit_t const *saved;
     edict_t *unit;
 
-    if (!entry || !location) return NULL;
+    if (!entry || !location) {
+        if (G_GameCacheKillXPDebugEnabled()) {
+            fprintf(stderr,
+                    "WC3 kill XP: campaign-restore-miss campaign=%s mission=%s key=%s player=%u reason=%s\n",
+                    cache ? cache->campaign : "", mission ? mission : "", key ? key : "",
+                    player, entry ? "no-location" : "cache-miss");
+        }
+        return NULL;
+    }
     saved = &entry->value.unit;
     unit = SP_SpawnAtLocation(saved->class_id, player, location);
-    if (!unit) return NULL;
+    if (!unit) {
+        if (G_GameCacheKillXPDebugEnabled()) {
+            fprintf(stderr,
+                    "WC3 kill XP: campaign-restore-failed campaign=%s mission=%s key=%s player=%u reason=spawn rawcode=%08x cached_level=%u cached_xp=%u\n",
+                    cache->campaign, mission, key, player, saved->class_id,
+                    saved->hero.level, saved->hero.xp);
+        }
+        return NULL;
+    }
     unit->s.angle = DEG2RAD(facing);
     if (G_UnitIsHero(unit)) BZ_WC3_SCORE_LOG("score hero lifecycle event=restore owner=%u rawcode=%08x entity=%u cached_level=%u cached_xp=%u",
         player, unit->class_id, unit->s.number, saved->hero.level, saved->hero.xp);
@@ -686,6 +728,13 @@ edict_t *G_GameCacheRestoreUnit(gameCache_t const *cache, cstring_t mission, cst
     memcpy(unit->unit_state->ranks, saved->abilities, sizeof(unit->unit_state->ranks));
     S_AuraProviderOwnershipChanged(unit);
     G_RecomputeHeroStats(unit);
+    if (G_GameCacheKillXPDebugEnabled() && G_UnitIsHero(unit)) {
+        fprintf(stderr,
+                "WC3 kill XP: campaign-restore campaign=%s mission=%s key=%s player=%u rawcode=%08x cached_level=%u cached_xp=%u restored_level=%u restored_xp=%u\n",
+                cache->campaign, mission, key, player, unit->class_id,
+                saved->hero.level, saved->hero.xp, unit->unit_state->hero.level,
+                unit->unit_state->hero.xp);
+    }
     unit->health = saved->health;
     /* RestoreUnit creates a fresh living entity; a cached dead Hero must not
      * remain at zero health or Human09 cannot issue its opening movement. */
