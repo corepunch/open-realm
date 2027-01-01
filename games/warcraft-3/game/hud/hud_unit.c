@@ -867,6 +867,10 @@ static bool G_AbilityCommandMatchesMorphSource(edict_t const *ent, uint32_t rawc
     /* Non-morph abilities may use DataA and UnitID independently. Treat them
      * as morph metadata only when both references identify actual unit rows. */
     if (!source || source->id != source_id || !target || target->id != target_id) return true;
+    /* Bear Form is a toggle and its target row also authors Abrf so the bear
+     * can return to the normal Druid form. Other morph commands stay source-only. */
+    if (rawcode == MAKEFOURCC('A','b','r','f') && ent &&
+        ent->class_id == MAKEFOURCC('e','d','c','m')) return true;
     return ent->class_id == source_id;
 }
 
