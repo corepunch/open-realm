@@ -9597,11 +9597,14 @@ TEST(wc3_api, gamecache_restore_preserves_hero_progression) {
         "  call FlushGameCache(c)\n"
         "  call SetHeroLevel(h, 2, false)\n"
         "  call SelectHeroSkill(h, 'AHhb')\n"
+        "  call SuspendHeroXP(h, true)\n"
         "  call BJassAssert(StoreUnit(c, \"Human01\", \"Arthas\", h), \"StoreUnit failed\")\n"
         "  set restoredHero = RestoreUnit(c, \"Human01\", \"Arthas\", Player(0), 128.0, 64.0, 90.0)\n"
         "  call BJassAssert(restoredHero != null, \"RestoreUnit returned null\")\n"
         "  call BJassAssert(GetHeroLevel(restoredHero) == 2, \"hero level was not restored\")\n"
         "  call BJassAssert(GetHeroXP(restoredHero) == 200, \"hero XP was not restored\")\n"
+        "  call AddHeroXP(restoredHero, 100, false)\n"
+        "  call BJassAssert(GetHeroXP(restoredHero) == 300, \"restored hero XP remained suspended\")\n"
         "  call BJassAssert(GetUnitAbilityLevel(restoredHero, 'AHhb') == 1, \"learned rank was not restored\")\n"
         "endfunction\n"));
 
@@ -9616,7 +9619,8 @@ TEST(wc3_api, gamecache_restore_preserves_hero_progression) {
     }
     T_NOT_NULL(restored);
     T_EQ((int)restored->unit_state->hero.level, 2);
-    T_EQ((int)restored->unit_state->hero.xp, 200);
+    T_EQ((int)restored->unit_state->hero.xp, 300);
+    T_ASSERT(!restored->unit_state->hero.suspend_xp);
     T_EQ((int)restored->unit_state->hero.skillpoints, 1);
     T_EQ((int)restored->unit_state->ranks[0].code, (int)MAKEFOURCC('A','H','h','b'));
     T_EQ((int)restored->unit_state->ranks[0].level, 1);

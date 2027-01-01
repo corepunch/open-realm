@@ -660,9 +660,9 @@ bool G_GameCacheStoreUnit(gameCache_t *cache, cstring_t mission, cstring_t key, 
     cache->dirty = true;
     if (G_GameCacheKillXPDebugEnabled() && G_UnitIsHero(unit)) {
         fprintf(stderr,
-                "WC3 kill XP: campaign-store campaign=%s mission=%s key=%s rawcode=%08x level=%u xp=%u\n",
+                "WC3 kill XP: campaign-store campaign=%s mission=%s key=%s rawcode=%08x level=%u xp=%u suspended=%u\n",
                 cache->campaign, mission, key, unit->class_id,
-                saved->hero.level, saved->hero.xp);
+                saved->hero.level, saved->hero.xp, (unsigned)saved->hero.suspend_xp);
     }
     return true;
 }
@@ -725,15 +725,19 @@ edict_t *G_GameCacheRestoreUnit(gameCache_t const *cache, cstring_t mission, cst
         G_HeroApplyLevel(unit, saved->hero.level);
     }
     unit->unit_state->hero = saved->hero;
+    /* XP suspension is a mission-level campaign rule. Do not carry a prior
+     * map's level cap into the next map; its triggers may establish a new cap. */
+    unit->unit_state->hero.suspend_xp = false;
     memcpy(unit->unit_state->ranks, saved->abilities, sizeof(unit->unit_state->ranks));
     S_AuraProviderOwnershipChanged(unit);
     G_RecomputeHeroStats(unit);
     if (G_GameCacheKillXPDebugEnabled() && G_UnitIsHero(unit)) {
         fprintf(stderr,
-                "WC3 kill XP: campaign-restore campaign=%s mission=%s key=%s player=%u rawcode=%08x cached_level=%u cached_xp=%u restored_level=%u restored_xp=%u\n",
+                "WC3 kill XP: campaign-restore campaign=%s mission=%s key=%s player=%u rawcode=%08x cached_level=%u cached_xp=%u cached_suspended=%u restored_level=%u restored_xp=%u restored_suspended=%u\n",
                 cache->campaign, mission, key, player, unit->class_id,
-                saved->hero.level, saved->hero.xp, unit->unit_state->hero.level,
-                unit->unit_state->hero.xp);
+                saved->hero.level, saved->hero.xp, (unsigned)saved->hero.suspend_xp,
+                unit->unit_state->hero.level, unit->unit_state->hero.xp,
+                (unsigned)unit->unit_state->hero.suspend_xp);
     }
     unit->health = saved->health;
     /* RestoreUnit creates a fresh living entity; a cached dead Hero must not
