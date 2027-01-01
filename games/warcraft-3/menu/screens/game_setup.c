@@ -75,6 +75,7 @@ typedef struct {
     bool chat_line_own[GAME_SETUP_CHAT_LINES];
     uint32_t num_chat_lines;
     bool applying_lobby;
+    uint32_t local_slot;
     gameSetupSlotRow_t slots[MAX_PLAYERS];
     gameSetupSlotConfig_t configs[MAX_PLAYERS];
 } gameSetupState_t;
@@ -220,15 +221,16 @@ static void GameSetup_UpdateStartButton(void) {
     }
 }
 
-static void GameSetup_UpdateSlotControlState(gameSetupSlotRow_t *row) {
+static void GameSetup_UpdateSlotControlState(gameSetupSlotRow_t *row, uint32_t slot) {
     bool const host = GameSetup_IsHost();
+    bool const local_guest = GameSetup_IsLanGuest() && slot == setup.local_slot;
     bool const fixed = GameSetup_FixedPlayerSettings();
 
     if (!row || !row->frames.PlayerSlot) {
         return;
     }
     UI_SetEnabled(row->frames.NameMenu, host);
-    UI_SetEnabled(row->frames.RaceMenu, host);
+    UI_SetEnabled(row->frames.RaceMenu, host || local_guest);
     UI_SetEnabled(row->frames.TeamButton, host && !fixed);
     UI_SetEnabled(row->frames.ColorButton, host && !fixed);
 }
@@ -718,7 +720,7 @@ static void GameSetup_DrawSlotConfig(uint32_t row_index) {
                  (unsigned)(config->color % 16));
         GameSetup_SetBackdropTexture(row->frames.ColorButtonValue, color_path, false);
     }
-    GameSetup_UpdateSlotControlState(row);
+    GameSetup_UpdateSlotControlState(row, row_index);
     UI_SetHidden(row->frames.PlayerSlot, false);
 }
 
@@ -1145,7 +1147,10 @@ void GameSetup_SetSlotType(uint32_t slot, uint32_t value) {
 }
 
 void GameSetup_SetSlotRace(uint32_t slot, uint32_t value) {
-    if (!GameSetup_IsHost()) {
+    bool const host = GameSetup_IsHost();
+    bool const local_guest = GameSetup_IsLanGuest() && slot == setup.local_slot;
+
+    if (!host && !local_guest) {
         return;
     }
     if (slot >= MAX_PLAYERS || !setup.configs[slot].visible || value > kPlayerRaceNightElf) {
@@ -1153,7 +1158,13 @@ void GameSetup_SetSlotRace(uint32_t slot, uint32_t value) {
     }
     setup.configs[slot].race = (playerRace_t)value;
     GameSetup_DrawSlotConfig(slot);
-    GameSetup_PublishSlot(slot);
+    if (host) {
+        GameSetup_PublishSlot(slot);
+    } else if (mi.ServerCommand) {
+        char command[32];
+        snprintf(command, sizeof(command), "lobby_race %u\n", value);
+        mi.ServerCommand(command);
+    }
 }
 
 void GameSetup_CycleSlotTeam(uint32_t slot) {
@@ -1192,6 +1203,7 @@ void GameSetup_UpdateLobbySetup(lobbyState_t const *state) {
     if (setup.skirmish) {
         return; /* the solo screen owns its choices; Start publishes them, so no echo can apply */
     }
+    setup.local_slot = state->local_slot;
     changed_map = strcmp(setup.map_path, state->map_path) != 0;
     setup.applying_lobby = true;
     if (changed_map || !setup.ready) {

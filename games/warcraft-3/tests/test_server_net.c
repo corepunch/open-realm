@@ -2449,6 +2449,46 @@ TEST(server_net, udp_lobby_to_game_restarts_both_netchans) {
     test_mapinfo = NULL;
 }
 
+TEST(server_net, lobby_guest_can_change_only_its_own_race) {
+    uint8_t data[32];
+    sizeBuf_t command = { data, sizeof(data), 0, 0 };
+    client_t *guest;
+
+    reset_server_state(2);
+    svs.num_clients = 2;
+    sv.state = ss_lobby;
+    svs.lobby.active = true;
+    svs.lobby.slot_count = 2;
+    svs.lobby.slots[0] = (lobbySlot_t){ .visible = true, .occupied = true, .client = 0,
+        .type = LOBBY_SLOT_HUMAN, .race = kPlayerRaceHuman };
+    svs.lobby.slots[1] = (lobbySlot_t){ .visible = true, .occupied = true, .client = 1,
+        .type = LOBBY_SLOT_HUMAN, .race = kPlayerRaceOrc };
+    svs.clients[0].state = cs_connected;
+    svs.clients[0].lobby_slot = 0;
+    SZ_Init(&svs.clients[0].netchan.message, svs.clients[0].netchan.message_buf, MAX_MSGLEN);
+    svs.clients[1].state = cs_connected;
+    svs.clients[1].lobby_slot = 1;
+    svs.clients[1].netchan.remote_address.type = NA_LOOPBACK;
+    SZ_Init(&svs.clients[1].netchan.message, svs.clients[1].netchan.message_buf, MAX_MSGLEN);
+    guest = &svs.clients[1];
+
+    MSG_WriteString(&command, "lobby_race 4");
+    SV_ExecuteUserCommand(&command, guest);
+    T_EQ(svs.lobby.slots[1].race, kPlayerRaceNightElf);
+    T_EQ(svs.lobby.slots[0].race, kPlayerRaceHuman);
+
+    SZ_Clear(&command);
+    MSG_WriteString(&command, "lobby_race 9");
+    SV_ExecuteUserCommand(&command, guest);
+    T_EQ(svs.lobby.slots[1].race, kPlayerRaceNightElf);
+
+    guest->lobby_slot = 0; /* Slot ownership still has to match the server assignment. */
+    SZ_Clear(&command);
+    MSG_WriteString(&command, "lobby_race 2");
+    SV_ExecuteUserCommand(&command, guest);
+    T_EQ(svs.lobby.slots[0].race, kPlayerRaceHuman);
+}
+
 /* A client that reconnects from the same address gets client_connect again and restarts its netchan; the server must
  * restart the slot's netchan with it, and forget which snapshots the old session acknowledged. */
 TEST(server_net, udp_same_port_reconnect_restarts_server_netchan) {

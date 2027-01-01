@@ -184,6 +184,16 @@ static void SV_LobbySayClient_f(client_t *cl, int argc, cstring_t *argv) {
     SV_LobbyBroadcastChatFrom(SV_ClientIndex(cl), cl->name, text);
 }
 
+static void SV_LobbyRaceClient_f(client_t *cl, int argc, cstring_t *argv) {
+    char *end;
+    long value;
+
+    if (argc != 2 || !argv[1] || !argv[1][0]) return;
+    value = strtol(argv[1], &end, 10);
+    if (*end || value < kPlayerRaceNone || value > kPlayerRaceNightElf) return;
+    if (SV_LobbySetClientRace(cl, (playerRace_t)value)) SV_LobbyBroadcastSetup();
+}
+
 /* Quake 2 SV_Disconnect_f: the client announces it is leaving. This used to fall through to the game as an
  * unknown ClientCommand, so the slot stayed spawned and the game never learned the player was gone. */
 void SV_Disconnect_f(client_t *cl, int argc, cstring_t *argv) {
@@ -205,6 +215,7 @@ ucmd_t ucmds[] = {
     { "nodelta", SV_NoDelta_f },
     { "disconnect", SV_Disconnect_f },
     { "lobby_say", SV_LobbySayClient_f },
+    { "lobby_race", SV_LobbyRaceClient_f },
     { NULL }
 };
 
