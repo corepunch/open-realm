@@ -312,8 +312,22 @@ static void SV_ProcessPacket(netadr_t *from, sizeBuf_t *net_message, int r) {
     client_t *client = SV_FindClientByAddr(from);
     if (client && client->state != cs_zombie && client->state != cs_free) {
         if (Netchan_IsSequenced(&client->netchan)) {
-            if (!Netchan_Process(&client->netchan, net_message)) return;
+            if (!Netchan_Process(&client->netchan, net_message)) {
+                if (client->state == cs_connected && from->type == NA_IP) {
+                    fprintf(stderr,
+                            "LAN server: dropped invalid/stale pre-spawn packet client=%ld peer=%s length=%d incoming_sequence=%u outgoing_sequence=%u time=%u\n",
+                            (long)(client - svs.clients), NET_AdrToString(from), r,
+                            client->netchan.incoming_sequence, client->netchan.outgoing_sequence, svs.realtime);
+                }
+                return;
+            }
             SV_AcknowledgeFrames(client);
+        }
+        if (client->state == cs_connected && from->type == NA_IP) {
+            fprintf(stderr,
+                    "LAN server: accepted pre-spawn packet client=%ld peer=%s length=%d incoming_sequence=%u outgoing_sequence=%u time=%u\n",
+                    (long)(client - svs.clients), NET_AdrToString(from), r,
+                    client->netchan.incoming_sequence, client->netchan.outgoing_sequence, svs.realtime);
         }
         client->lastmessage = svs.realtime;
         SV_ParseClientMessage(net_message, client);
@@ -331,7 +345,11 @@ static void SV_CheckTimeouts(void) {
         if ((cl->state != cs_connected && cl->state != cs_spawned) || !Netchan_IsSequenced(&cl->netchan) ||
             svs.realtime - cl->lastmessage <= BZ_LOBBY_TIMEOUT_MSEC)
             continue;
-        fprintf(stderr, "SV_CheckTimeouts: lobby client %u (%s) timed out\n", i, NET_AdrToString(&cl->netchan.remote_address));
+        fprintf(stderr,
+                "LAN server: lobby client timed out client=%u peer=%s name=%s state=%d lobby_slot=%u silent_ms=%u incoming_sequence=%u outgoing_sequence=%u\n",
+                i, NET_AdrToString(&cl->netchan.remote_address), cl->name, (int)cl->state,
+                (unsigned)cl->lobby_slot, svs.realtime - cl->lastmessage,
+                cl->netchan.incoming_sequence, cl->netchan.outgoing_sequence);
         SV_DropClient(cl);
     }
 }
