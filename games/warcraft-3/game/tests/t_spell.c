@@ -1715,7 +1715,8 @@ TEST(wc3_spell, aura_targets_follow_source_team_alliances_and_neutral_mask) {
     ally->targtype = enemy->targtype = neutral->targtype = neutral_outside_mask->targtype = TARG_GROUND;
     ally->unit_state->armor_value = enemy->unit_state->armor_value = neutral->unit_state->armor_value = neutral_outside_mask->unit_state->armor_value = 2.0f;
 
-    T_ASSERT(!S_SpellIsFriend(source, neutral));
+    T_EQ(G_PlayerRelation(source->s.player, neutral->s.player), SELECT_RELATION_NEUTRAL);
+    T_ASSERT(S_SpellIsFriend(source, neutral));
     T_ASSERT(!S_SpellIsEnemy(source, neutral));
     T_FEQ(S_DevotionArmorBonus(ally), 4.0f, 0.001f);
     T_FEQ(S_DevotionArmorBonus(enemy), 0.0f, 0.001f);
@@ -6317,6 +6318,8 @@ TEST(wc3_spell, sorceress_spells_start_spell_animation) {
     edict_t *ally = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 40, 0);
     edict_t *enemy = alloc_test_unit(MAKEFOURCC('h','f','o','o'), 80, 0);
     caster->s.player = ally->s.player = 0;
+    ((mapInfo_t *)level.mapinfo)->players[1].playerType = kPlayerTypeHuman;
+    G_SetPlayerAlliance(&game.clients[0].ps, &game.clients[1].ps, ALLIANCE_PASSIVE, false);
     enemy->s.player = 1;
     ally->svflags = enemy->svflags = SVF_MONSTER;
     ally->targtype = enemy->targtype = TARG_GROUND;

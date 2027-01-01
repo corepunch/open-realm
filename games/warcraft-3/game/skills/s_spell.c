@@ -385,18 +385,39 @@ bool S_SpellIsAliveTarget(edict_t *target) {
     return G_UnitIsWorldActive(target) && (target->svflags & SVF_MONSTER) && !M_IsDead(target);
 }
 
+/* Spell friendship follows passive alliances even for neutral owners. */
 bool S_SpellIsEnemy(edict_t *caster, edict_t *target) {
+    uint32_t owner;
+
     if (!caster || !target || caster->s.player >= MAX_PLAYERS || target->s.player >= MAX_PLAYERS) {
         return false;
     }
-    return G_PlayerRelation(caster->s.player, target->s.player) == SELECT_RELATION_ENEMY;
+    owner = target->s.player;
+    if (caster->s.player == owner) {
+        return false;
+    }
+    if (owner < PLAYER_NEUTRAL_AGGRESSIVE && level.mapinfo &&
+        level.mapinfo->players[owner].playerType == kPlayerTypeNone) {
+        return false;
+    }
+    return !G_PlayerTreatsPlayerAsAlly(caster->s.player, owner);
 }
 
 bool S_SpellIsFriend(edict_t *caster, edict_t *target) {
+    uint32_t owner;
+
     if (!caster || !target || caster->s.player >= MAX_PLAYERS || target->s.player >= MAX_PLAYERS) {
         return false;
     }
-    return G_PlayerRelation(caster->s.player, target->s.player) == SELECT_RELATION_FRIEND;
+    owner = target->s.player;
+    if (caster->s.player == owner) {
+        return true;
+    }
+    if (owner < PLAYER_NEUTRAL_AGGRESSIVE && level.mapinfo &&
+        level.mapinfo->players[owner].playerType == kPlayerTypeNone) {
+        return false;
+    }
+    return G_PlayerTreatsPlayerAsAlly(caster->s.player, owner);
 }
 
 bool S_SpellTargetHasToken(cstring_t targets, cstring_t full, cstring_t short_name) {
