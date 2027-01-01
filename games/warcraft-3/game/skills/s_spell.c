@@ -941,9 +941,9 @@ static void spell_begin_channel(edict_t *caster, abilityitem_t const *item, spel
 }
 
 static void spell_begin_cast_animation(edict_t *caster, abilityitem_t const *item, spellTarget_t const *target) {
-    if (!caster || !item || !item->ability || !spell_code_uses_cast_animation(item->code)) return;
+    if (!caster || !item || !item->ability) return;
     if (item->ability->flags & AB_CHANNEL) spell_begin_channel(caster, item, target);
-    else unit_setmove(caster, &spell_support_cast_move);
+    else if (spell_code_uses_cast_animation(item->code)) unit_setmove(caster, &spell_support_cast_move);
 }
 
 /* Pre-execute common work: spend mana, start cooldown, then Mana Flare probes. */
