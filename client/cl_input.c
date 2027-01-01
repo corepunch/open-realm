@@ -4473,6 +4473,8 @@ TEST(client_input, gamepad_start_tap_opens_menu_and_start_rb_uses_chord) {
 
 TEST(client_input, gamepad_start_x_toggles_console_and_start_a_is_consumed) {
     __typeof__(gamepad) old_gamepad = gamepad;
+    refExport_t old_re = re;
+    rect_t old_viewport = cl.viewDef.viewport;
     keydest_t const old_dest = cls.key_dest;
     bool const old_pointer_down = gamepad_a_pointer_down;
     bool const old_release_pending = gamepad_a_release_pending;
@@ -4481,6 +4483,8 @@ TEST(client_input, gamepad_start_x_toggles_console_and_start_a_is_consumed) {
     char saved_hold[16];
     strlcpy(saved_hold, old_hold ? old_hold : "550", sizeof(saved_hold));
 
+    re.GetWindowSize = CL_TestWindowSize;
+    cl.viewDef.viewport = (rect_t){0};
     gamepad = (__typeof__(gamepad)){ .status_panel_mode = true };
     gamepad_a_pointer_down = gamepad_a_release_pending = gamepad_a_cancel_release = false;
     Cvar_Set("cl_gamepad_start_a_hold_ms", "550");
@@ -4528,6 +4532,8 @@ TEST(client_input, gamepad_start_x_toggles_console_and_start_a_is_consumed) {
     CL_GamepadRole(SDL_CONTROLLER_BUTTON_X, false, 1020);
     CL_GamepadRole(SDL_CONTROLLER_BUTTON_START, false, 1030);
 
+    re = old_re;
+    cl.viewDef.viewport = old_viewport;
     gamepad = old_gamepad;
     gamepad_a_pointer_down = old_pointer_down;
     gamepad_a_release_pending = old_release_pending;
