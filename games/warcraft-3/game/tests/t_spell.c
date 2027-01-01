@@ -9608,17 +9608,24 @@ TEST(wc3_spell, bear_form_hides_normal_form_spells_and_uses_reverse_button_art) 
         "C;Y3;X1;K\"edcm\"\nC;Y3;X2;K\"Units\\Creeps\\Medivh\\Medivh.mdx\"\n"
         "C;Y3;X3;K1\nC;Y3;X4;K1\nE\n";
     char const roar_data[] =
-        "ID;PWXL;N;EBB;Y2;X8\n"
+        "ID;PWXL;N;EBB;Y3;X32\n"
         "C;Y1;X1;K\"alias\"\nC;Y1;X2;K\"code\"\nC;Y1;X3;K\"levels\"\n"
         "C;Y1;X4;K\"targs1\"\nC;Y1;X5;K\"Area1\"\nC;Y1;X6;K\"Dur1\"\n"
-        "C;Y1;X7;K\"DataA1\"\nC;Y1;X8;K\"BuffID1\"\n"
+        "C;Y1;X7;K\"DataA1\"\nC;Y1;X8;K\"BuffID1\"\nC;Y1;X32;K\"UnitID1\"\n"
         "C;Y2;X1;K\"Aroa\"\nC;Y2;X2;K\"Aroa\"\nC;Y2;X3;K1\n"
         "C;Y2;X4;K\"air,ground,friend,self\"\nC;Y2;X5;K300\nC;Y2;X6;K30\n"
-        "C;Y2;X7;K0.25\nC;Y2;X8;K\"Broa\"\nE\n";
+        "C;Y2;X7;K0.25\nC;Y2;X8;K\"Broa\"\n"
+        "C;Y3;X1;K\"Abrf\"\nC;Y3;X2;K\"Abrf\"\nC;Y3;X3;K1\n"
+        "C;Y3;X7;K\"edoc\"\nC;Y3;X32;K\"edcm\"\nE\n";
     char const roar_art[] =
         "[Aroa]\nArt=ReplaceableTextures\\CommandButtons\\BTNRoar.blp\n"
         "Buttonpos=0,2\nTip=Roar\n";
+    char const balance_data[] =
+        "ID;PWXL;N;EBB;Y3;X2\nC;Y1;X1;K\"unitBalanceID\"\nC;Y1;X2;K\"spd\"\n"
+        "C;Y2;X1;K\"edoc\"\nC;Y2;X2;K270\n"
+        "C;Y3;X1;K\"edcm\"\nC;Y3;X2;K270\nE\n";
     slkTestData_t *ui_rows, *old_ui;
+    slkTestData_t *balance_rows = parse_slk_string(balance_data), *old_balance = G_SetSLKRows("UnitBalance", balance_rows);
     slkTestData_t *roar_rows = parse_slk_string(roar_data), *old_roar = G_SetSLKRows("AbilityData", roar_rows);
     /* Stock Bear Form omits Roar; TFT exposes it through Mark of the Claw. */
     static UnitAbilities_t const bear_abilities = { .abilList = "Abrf,Ara2,Arej" };
@@ -9724,6 +9731,8 @@ TEST(wc3_spell, bear_form_hides_normal_form_spells_and_uses_reverse_button_art) 
     T_STREQ(bear->animation_request, "morph alternate");
     G_SetSLKRows("UnitUI", old_ui);
     free_slk_rows(ui_rows);
+    G_SetSLKRows("UnitBalance", old_balance);
+    free_slk_rows(balance_rows);
     G_SetSLKRows("AbilityData", old_roar);
     free_slk_rows(roar_rows);
     G_TestPopAbilityConfig();
