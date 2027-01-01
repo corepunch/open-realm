@@ -31,9 +31,14 @@ fail() { echo "wc3_drive: $*" >&2; exit 1; }
 alive() {
     local stat
     kill -0 "$1" 2>/dev/null || return 1
-    stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
-    stat=${stat##*) }
-    [[ ${stat%% *} != Z ]]
+    if stat=$(cat "/proc/$1/stat" 2>/dev/null); then
+        stat=${stat##*) }
+        [[ ${stat%% *} != Z ]]
+    else
+        stat=$(ps -o stat= -p "$1" 2>/dev/null) || return 0
+        [[ -n $stat ]] || return 0
+        [[ $stat != Z* ]]
+    fi
 }
 attach() {
     [[ -s $state/env ]] || fail 'not running (use start)'
@@ -41,9 +46,15 @@ attach() {
     unset WAYLAND_DISPLAY
 }
 # Milliseconds since the epoch; EPOCHREALTIME's separator follows the locale.
-now_ms() { local t=${EPOCHREALTIME//[.,]/}; echo $((t / 1000)); }
+now_ms() {
+    if [[ -n ${EPOCHREALTIME:-} ]]; then
+        local t=${EPOCHREALTIME//[.,]/}; echo $((t / 1000))
+    else
+        python3 -c 'import time; print(int(time.time() * 1000))'
+    fi
+}
 xdo() { xdotool "$@" || fail "xdotool $1 failed"; }
-logsize() { stat -c %s "$log" 2>/dev/null || echo 0; }
+logsize() { [[ -f $log ]] && wc -c < "$log" | tr -d '[:space:]' || echo 0; }
 since() { tail -c +"$(($1 + 1))" "$log" 2>/dev/null; }
 # console TEXT [PATTERN [MILLISECONDS]]: type TEXT into the console, wait up to MILLISECONDS (default 10000) for a
 # log line matching PATTERN (or 0.5 s without one) and print what the game logged meanwhile.
@@ -88,13 +99,18 @@ start)
     export OPENREALM_UI_TEST=${OPENREALM_UI_TEST:-1} WC3DATA
     # The console opens with the key that types ` on a US keyboard; pin that layout so a desktop's
     # XKB_DEFAULT_* settings (e.g. de, fr) cannot remap it on the private display.
-    XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_VARIANT= XKB_DEFAULT_OPTIONS= setsid gamescope --backend headless -W "$W" -H "$H" -r 30 -- "$0" _inner "$@" +set vid_fullscreen 0 \
+    if command -v setsid >/dev/null 2>&1; then
+        session=(setsid)
+    else
+        session=(python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])')
+    fi
+    XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_VARIANT= XKB_DEFAULT_OPTIONS= "${session[@]}" gamescope --backend headless -W "$W" -H "$H" -r 30 -- "$0" _inner "$@" +set vid_fullscreen 0 \
         > "$log" 2>&1 < /dev/null &
     pid=$!
     echo "$pid" > "$state/pid"
-    end=$((SECONDS + ${WC3_DRIVE_TIMEOUT:-60}))
+    end=$(($(now_ms) + ${WC3_DRIVE_TIMEOUT:-60} * 1000))
     until grep -aq 'OpenWarcraft3 initialized' "$log"; do
-        if [[ $SECONDS -ge $end ]] || ! kill -0 "$pid" 2>/dev/null; then
+        if [[ $(now_ms) -ge $end ]] || ! alive "$pid"; then
             tail -5 "$log" >&2
             "$0" stop >/dev/null  # kill the whole process group; the log stays for diagnosis
             fail "start failed, log: $log"
@@ -148,10 +164,10 @@ uiwait)
 mark) logsize > "$state/mark" ;;
 waitlog)
     [[ ${1:-} =~ ^[0-9]+$ && $# -ge 2 ]] || fail 'usage: waitlog SECONDS REGEX...'
-    limit=$1; shift; re=$*; end=$((SECONDS + limit))
+    limit=$1; shift; re=$*; end=$(($(now_ms) + limit * 1000))
     from=$(cat "$state/mark" 2>/dev/null || echo 0)
     until since "$from" | grep -aqE -- "$re"; do
-        [[ $SECONDS -lt $end ]] || fail "waitlog: no log line matching '$re' after ${limit}s"
+        [[ $(now_ms) -lt $end ]] || fail "waitlog: no log line matching '$re' after ${limit}s"
         sleep 0.25
     done
     since "$from" | grep -aE -- "$re" | tail -1 ;;
